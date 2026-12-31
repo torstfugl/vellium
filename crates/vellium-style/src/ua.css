@@ -101,7 +101,7 @@ button, input, select, textarea {
   display: inline-block;
   margin: 0;
   color: black;
-  font: 400 13.3333px Arial, "Liberation Sans", sans-serif;
+  font: 400 13.333333px Arial, "Liberation Sans", sans-serif;
   text-align: start;
   letter-spacing: normal;
   word-spacing: normal;
@@ -303,10 +303,26 @@ select {
   background-color: light-dark(#efefef, #6b6b6b);
 }
 select:not([multiple], [size]:not([size="0"], [size="1"], [size=""])) { overflow: clip !important; }
-select:is([multiple], [size]:not([size="0"], [size="1"], [size=""])) { background-color: light-dark(white, #3b3b3b); vertical-align: text-bottom; }
-optgroup { font-weight: bold; }
-option { font-weight: normal; }
+optgroup { display: block; font-weight: bold; }
+option { display: block; font-weight: normal; }
 optgroup:disabled, option:disabled, optgroup:disabled option { color: light-dark(#808080, #aaa); }
+/* A list box, whose options are boxes in the page. */
+select:is([multiple], [size]:not([size="0"], [size="1"], [size=""])) {
+  overflow: hidden scroll;
+  white-space: nowrap;
+  background-color: light-dark(white, #3b3b3b);
+  vertical-align: text-bottom;
+  & :is(option, optgroup) { line-height: normal; }
+  & option, & > optgroup::before { min-height: 1.2em; padding: 0 2px 1px; }
+  & > optgroup::before { content: attr(label); display: block; }
+  & > optgroup > option { padding-inline-start: 20px; }
+  & hr { margin: .5em 0 0; border: none; }
+  & option:checked { color: light-dark(#101010, white); background-color: light-dark(#cecece, #545454); }
+  &:disabled option, & :is(option:disabled, optgroup:disabled > option) { color: light-dark(#808080, #aaa); }
+  &:focus option:checked { color: light-dark(white, #3b3b3b) !important; background-color: light-dark(#1967d2, #99c8ff) !important; }
+  &:focus :is(option:disabled, optgroup:disabled > option):checked { background-color: light-dark(#c8c8c8, rgb(59 59 59 / 30%)) !important; }
+  &:focus option:state(-vellium-active) { outline: auto 1px light-dark(#101010, #eee); outline-offset: -1px; }
+}
 button:disabled, input:disabled, textarea:disabled {
   color: #545454;
   border-color: rgb(118 118 118 / 30%);
@@ -316,7 +332,7 @@ input:disabled:is([type=checkbox i], [type=radio i], [type=file i]) { background
 [part=-webkit-file-upload-button]:disabled { color: rgb(16 16 16 / 30%); }
 select:disabled { opacity: .7; color: light-dark(#808080, #aaa); border-color: rgb(118 118 118 / 30%); }
 ::placeholder { color: #757575; }
-:focus-visible { outline: auto 1px #101010; }
+:focus-visible { outline: auto 1px light-dark(#101010, #eee); }
 :any-link:focus-visible { outline-offset: 1px; }
 input:is([type=checkbox i], [type=radio i]):focus-visible { outline-offset: 2px; }
 iframe:focus-visible { outline: none; }

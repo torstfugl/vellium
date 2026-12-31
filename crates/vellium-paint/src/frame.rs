@@ -1694,10 +1694,16 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
                 }
             }
             if outline.ring {
-                // A light line around it shows it on a dark page.
+                // A light line around it shows it on a dark page, and a dark one
+                // around the light ring of a dark color scheme on a light page.
+                let gray = |value: u8| {
+                    let value = f32::from(value) / 255.0;
+                    crate::PaintColor::srgb([value, value, value, 1.0])
+                };
+                let is_dark = outline.side.color == gray(0xee);
                 let light = BorderSide {
                     width: RING_LIGHT + 1.0,
-                    color: crate::PaintColor::srgb([1.0; 4]),
+                    color: gray(if is_dark { 0x10 } else { 0xff }),
                     ..outline.side
                 };
                 self.border(shape.inset([-RING_LIGHT; 4]), [light; 4]);

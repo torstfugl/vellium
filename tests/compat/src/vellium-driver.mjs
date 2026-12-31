@@ -466,16 +466,16 @@ export class VelliumDriver extends AppDriver {
     await this._pointer("move", x, y);
   }
 
-  async down(x, y) {
+  async down(x, y, modifiers = {}) {
     await this.move(x, y);
     this._held = 1;
-    await this._pointer("down", x, y, { clickCount: 1 });
+    await this._pointer("down", x, y, { clickCount: 1, modifiers: encodeModifiers(platformModifiers(modifiers)) });
   }
 
-  async up(x, y) {
+  async up(x, y, modifiers = {}) {
     await this.move(x, y);
     this._held = 0;
-    await this._pointer("up", x, y, { clickCount: 1 });
+    await this._pointer("up", x, y, { clickCount: 1, modifiers: encodeModifiers(platformModifiers(modifiers)) });
   }
 
   _pointer(kind, x, y, extra = {}) {

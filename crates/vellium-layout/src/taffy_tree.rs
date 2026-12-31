@@ -631,16 +631,26 @@ impl BoxTree<'_> {
             }
             _ => return None,
         };
+        // A list box is as high as its rows, whatever is in it.
+        let rows = match self[id].rows {
+            Some(rows) if !block => rows.count as f32 * self.row_height(id).unwrap_or(rows.empty),
+            _ => 0.0,
+        };
+        let block = block || rows > 0.0;
         // As in Chromium, a subgrid counts what is in it all the same.
         let inline = inline && self.subgrid(id).is_none();
         if !inline && !block {
             return None;
         }
+        let css = self[id].css.as_deref()?;
         let contents = crate::css::size_of_contained(css);
         // A menu still has its arrow and a line.
         let least = match &self[id].content {
             Content::Control(control) => control.empty_menu(),
-            _ => Size::ZERO,
+            _ => Size {
+                width: 0.0,
+                height: rows,
+            },
         };
         let calcs = Rc::clone(&self.calcs);
         let resolve = |handle, basis| calcs.resolve(handle, basis);
@@ -680,6 +690,28 @@ impl BoxTree<'_> {
                 .height
                 .or(block.then_some(empty.height)),
         })
+    }
+
+    /// The height of the highest row of a list box.
+    fn row_height(&mut self, id: Id) -> Option<f32> {
+        let mut highest: Option<f32> = None;
+        let mut pending = self[id].children.clone();
+        while let Some(row) = pending.pop() {
+            // A group is a label and its options.
+            if self[row].footing == Footing::Group {
+                pending.extend_from_slice(&self[row].children);
+                continue;
+            }
+            let input = LayoutInput {
+                run_mode: taffy::RunMode::ComputeSize,
+                axis: taffy::RequestedAxis::Vertical,
+                available_space: Size::MAX_CONTENT,
+                ..LayoutInput::HIDDEN
+            };
+            let height = self.compute_child_layout(row, input).size.height;
+            highest = Some(highest.map_or(height, |highest| highest.max(height)));
+        }
+        highest
     }
 
     /// Whether all items of a flex box with one row stretch to its height,

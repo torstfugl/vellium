@@ -51,12 +51,12 @@ const launch = (pack, { width, height }) => VelliumDriver.launch({
 
 /**
  * Runs `use` with a driver of each on the page, Chromium first, and gives what it returned for each.
- * With `allow` in the options the page may reach those hosts, and `folders` are copied beside it by their names.
+ * With `allow` in the options the page may reach those hosts, `folders` are copied beside it by their names, and `args` go to Chromium.
  */
-export function inBoth(html, use, { allow, folders, ...size } = {}) {
+export function inBoth(html, use, { allow, folders, args, ...size } = {}) {
   size = { width: 640, height: 480, ...size };
   return withPage(html, async (distDir, pack) =>
-    [await run(await ChromiumDriver.launch({ distDir, ...size }), use), await run(await launch(pack, size), use)], { allow, folders });
+    [await run(await ChromiumDriver.launch({ distDir, args, ...size }), use), await run(await launch(pack, size), use)], { allow, folders });
 }
 
 /** The same with Vellium alone, for what Chromium does outside the page. */

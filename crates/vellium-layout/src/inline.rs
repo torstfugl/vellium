@@ -2228,7 +2228,7 @@ impl BoxTree<'_> {
             let height = (computed.size.height + margin.top + margin.bottom).max(0.0);
             let resolve = |calc, basis| self.calcs.resolve(calc, basis);
             match self[child].footing {
-                Footing::Text => {}
+                Footing::Text | Footing::Group => {}
                 Footing::Button => {
                     // One with an icon that is a block, for example.
                     let below = style.padding.bottom.resolve_or_zero(basis, resolve)

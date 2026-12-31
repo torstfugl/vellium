@@ -174,6 +174,8 @@ pub(crate) enum Footing {
     Border,
     /// The bottom of its margin, whatever is in it, as for a bar.
     Margin,
+    /// A group in a list box, whose rows count there.
+    Group,
 }
 
 /// The parts of a [`BoxNode`] that few boxes have. To write one of them, even if
@@ -224,6 +226,8 @@ pub(crate) struct RareParts {
     pub anchored: Option<Box<Anchored>>,
     /// What a fieldset knows of the legend on its border, its first child.
     pub legend: Option<Box<crate::fieldset::Legend>>,
+    /// How many of its rows a list box is high.
+    pub rows: Option<crate::controls::Rows>,
 }
 
 impl RareParts {
@@ -254,6 +258,7 @@ impl RareParts {
         subgrid: None,
         anchored: None,
         legend: None,
+        rows: None,
     };
     const NONE: &Self = &Self::EMPTY;
 }

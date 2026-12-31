@@ -198,28 +198,6 @@ pub(crate) fn control_art(
                 ));
             }
         }
-        Kind::List => {
-            let row_height = control.row_height();
-            let color = if has(state, State::FOCUS) && !disabled {
-                PaintColor::srgb(0.20, 0.40, 0.80, 1.0)
-            } else {
-                gray(206)
-            };
-            for row in control.selected_rows() {
-                paths.push(filled(
-                    rounded_rect(
-                        Rect::new(
-                            0.0,
-                            row as f32 * row_height,
-                            content_box.size.width,
-                            row_height,
-                        ),
-                        0.0,
-                    ),
-                    color,
-                ));
-            }
-        }
         _ => {}
     }
     if paths.is_empty() {

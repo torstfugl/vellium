@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 import { shared } from "./related-realms.js";
-import { connectedInputTarget, dispatchSelect, Document, Element, elementChain, embeddingFrame, implementsNode, nativeRead, readScrollOffset, recordScroll, textControl } from "./document.js";
+import { connectedInputTarget, dispatchSelect, Document, Element, elementChain, embeddingFrame, hasLayout, implementsNode, nativeRead, readScrollOffset, recordScroll, textControl } from "./document.js";
 import { dispatchTrustedEvent, Event, runDispatchTask } from "./events.js";
 import type { CSSStyleDeclaration } from "./style.js";
 
@@ -195,6 +195,17 @@ function scrollIntoView(target: Element, arg: boolean | IntoView = true,
     }
     if (viewport || options?.container === "nearest") break;
   }
+}
+
+/** Scrolls one scroll container alone, as far as it takes to show what is right in it. */
+export function revealIn(scroller: Element, target: Element): void {
+  if (!hasLayout(scroller)) return;
+  const port = nativeRead(scroller, 16) as { y: number; height: number } | undefined;
+  const [box] = nativeRead(target, 2) as { y: number; height: number }[];
+  if (port === undefined || box === undefined) return;
+  const dy = delta(box.y, box.y + box.height, port.y, port.y + port.height, "nearest");
+  const { left, top } = offset(scroller);
+  if (dy !== 0) write(scroller, { left, top: Math.round(top + dy) });
 }
 
 /** Chromium scrolls from this close to an edge on. */

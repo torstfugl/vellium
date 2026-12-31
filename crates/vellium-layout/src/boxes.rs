@@ -319,6 +319,17 @@ impl<'a, 'b> Builder<'a, 'b> {
                 Footing::Border
             }
             Some("progress" | "meter") => Footing::Margin,
+            Some("select") => {
+                self.tree[id].rows = crate::controls::list_rows(
+                    self.document,
+                    self.cascade,
+                    self.tree.fonts,
+                    owner,
+                    &css,
+                );
+                Footing::Margin
+            }
+            Some("optgroup") => Footing::Group,
             _ => Footing::Text,
         };
         if css.get_display().inside() == DisplayInside::Table {
@@ -355,7 +366,13 @@ impl<'a, 'b> Builder<'a, 'b> {
             self.tree[id].label = Some(label);
         }
         self.append_pseudo(id, owner, PseudoElement::Before, &mut tokens, flex_or_grid);
-        self.collect_children(owner, css, flex_or_grid, &mut tokens, id, false);
+        let is_option = self.document.html_element(owner) == Some("option");
+        if is_option && crate::controls::in_list_box(self.document, owner) {
+            self.flush_inline(id, owner, css, &mut tokens);
+            crate::controls::add_option_label(self.tree, self.document, id, owner, css.clone());
+        } else {
+            self.collect_children(owner, css, flex_or_grid, &mut tokens, id, false);
+        }
         self.append_pseudo(id, owner, PseudoElement::After, &mut tokens, flex_or_grid);
         self.flush_inline(id, owner, css, &mut tokens);
         if flex_or_grid {
@@ -400,7 +417,7 @@ impl<'a, 'b> Builder<'a, 'b> {
                 .is_some_and(|old| style::servo_arc::Arc::ptr_eq(old, css));
         if !is_plain
             // The first legend in a fieldset stands on its border.
-            || matches!(self.document.html_element(owner), Some("fieldset" | "legend"))
+            || matches!(self.document.html_element(owner), Some("fieldset" | "legend" | "option"))
             || self.document.top_layer_order(owner).is_some()
         {
             return None;

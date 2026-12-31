@@ -794,11 +794,14 @@ impl<'c> Dirty<'_, 'c> {
     }
 
     /// Whether the nearest box around a node is a select, which has the room for
-    /// the text of its options also while they are hidden.
+    /// the text of its options also while they are hidden, or an option in a list
+    /// box, which shows all of its text.
     fn is_in_select(&self, node: NodeId) -> bool {
         std::iter::successors(Some(node), |&node| self.document.flat_parent(node))
             .find(|node| self.principals.contains_key(node))
-            .is_some_and(|node| self.document.html_element(node) == Some("select"))
+            .is_some_and(|node| {
+                matches!(self.document.html_element(node), Some("select" | "option"))
+            })
     }
 
     fn numbers_siblings(&self, node: NodeId) -> bool {
@@ -811,6 +814,7 @@ impl<'c> Dirty<'_, 'c> {
         let parent = self.document.parent(node);
         let around = parent.and_then(|parent| self.principals.get(&parent));
         around.is_some_and(|&id| matches!(self.boxes[id].content, Content::Container))
+            && parent.is_some_and(|parent| self.document.html_element(parent) != Some("option"))
             && self
                 .document
                 .computed_style(node)

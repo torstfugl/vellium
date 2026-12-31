@@ -378,15 +378,15 @@ fn relate(
     if let Some(target) = targets("aria-activedescendant").first() {
         node.set_active_descendant(*target);
     }
-    if doc.control_state(id).bits() & ElementState::OPEN.bits() != 0
-        && let Some(target) = marked(doc, id).and_then(&resolve)
-    {
+    let has_marked = node.role() == Role::ListBox && doc.html_element(id) == Some("select")
+        || doc.control_state(id).bits() & ElementState::OPEN.bits() != 0;
+    if has_marked && let Some(target) = marked(doc, id).and_then(&resolve) {
         node.set_active_descendant(target);
     }
 }
 
-/// The option that is marked in the open list of a select, or in that of an
-/// input, which is in the tree over the page.
+/// The option that the keys of a list box go on from, or that is marked in the
+/// open list of a select or of an input, which is in the tree over the page.
 fn marked(doc: &Document, control: NodeId) -> Option<NodeId> {
     let list = if doc.html_element(control) == Some("select") {
         control

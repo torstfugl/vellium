@@ -101,7 +101,8 @@ pub(crate) fn lists_blocks(document: &Document, boxes: &Boxes, id: Id) -> bool {
         && node.parent.is_some_and(|parent| {
             !boxes[parent].content.holds_cells() && boxes[parent].kind != FragmentKind::Viewport
         })
-        && document.html_element(node.owner) != Some("legend")
+        // An option in a list box shows its text and not what is in it.
+        && !matches!(document.html_element(node.owner), Some("legend" | "option"))
 }
 
 /// The splice for changes to the children of the element with the box

@@ -84,13 +84,44 @@ test("typing finds options by how they start", () => {
   assert.equal(events.at(-1), "change Äpfel");
 });
 
-test("a disabled select and one that shows its options have no list to choose from", () => {
-  for (const attributes of [{ disabled: "" }, { multiple: "" }, { size: "3" }]) {
+test("keys do nothing to a disabled select", () => {
+  for (const attributes of [{ disabled: "" }, { disabled: "", multiple: "" }]) {
     const { select, events, press } = setup(["a", "b"], attributes);
     select.selectedIndex = 0;
     assert.equal(press("ArrowDown"), 0, JSON.stringify(attributes));
     assert.deepEqual(events, []);
   }
+});
+
+test("an option that comes to a list box has the others looked at no more than once", () => {
+  const document = installDOM({}, undefined, { url: "https://app.test/" });
+  const HTMLOptionElement = document.createElement("option").constructor;
+  const { get, ...rest } = Object.getOwnPropertyDescriptor(HTMLOptionElement.prototype, "selected");
+  let looks = 0;
+  Object.defineProperty(HTMLOptionElement.prototype, "selected", { ...rest, get() { looks++; return get.call(this); } });
+  try {
+    const select = document.createElement("select");
+    select.size = 5;
+    for (let i = 0; i < 500; i++) select.append(document.createElement("option"));
+    assert.ok(looks < 5000, `${looks} looks`);
+    assert.equal(select.selectedIndex, -1);
+    select.size = 1;
+    assert.equal(select.selectedIndex, 0);
+  } finally {
+    Object.defineProperty(HTMLOptionElement.prototype, "selected", { ...rest, get });
+  }
+});
+
+test("keys select in a list box, from an anchor on and apart from the selection", () => {
+  const { select, events, press } = setup(["a", "!b", "c", "d", "e"], { multiple: "" });
+  const steps = [["ArrowDown", {}, "a"], ["ArrowDown", { shiftKey: true }, "ac"], ["ArrowDown", { ctrlKey: true }, "ac"], ["ArrowDown", { ctrlKey: true }, "ac"], [" ", { ctrlKey: true }, "ace"],
+    ["ArrowUp", {}, "d"], ["Home", { shiftKey: true }, "acd"], ["End", {}, "e"], ["a", { ctrlKey: true }, "acde"], ["c", {}, "c"]];
+  for (const [key, modifiers, expected] of steps) {
+    press(key, 2000, modifiers);
+    assert.equal([...select.selectedOptions].map(option => option.value).join(""), expected, `${key} ${JSON.stringify(modifiers)}`);
+  }
+  // The keys that only move the end tell the page nothing.
+  assert.equal(events.length, 2 * (steps.length - 2));
 });
 
 test("showPicker says why it can not open the list", () => {

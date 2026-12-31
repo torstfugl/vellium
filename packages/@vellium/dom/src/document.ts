@@ -41,7 +41,8 @@ import { consumeUserActivation, hasTransientActivation } from "./activation.js";
 import { closePopup } from "./control-popup.js";
 import { controlOf, inputAround, syncControl } from "./input-controls.js";
 import type { HostOS } from "./navigator-identity.js";
-import { openList, selectKey } from "./select-list.js";
+import { endListBox, listBoxStops, selectAllIn, selectedInListBox } from "./list-box.js";
+import { isListBox, openList, selectBlurred, selectKey } from "./select-list.js";
 import { openSuggestions, watchSuggestions } from "./suggestions.js";
 import { isDateType, sanitizeDate } from "./input-values.js";
 import { computedStyle, CSSStyleDeclaration, type InlineStyle, type StyleChanges } from "./style.js";
@@ -2545,6 +2546,7 @@ function setLocalFocus(document: Document, next: FocusTarget | null, preventScro
     journalFor(previous)?.record(Opcode.Focus, nodeId(previous), FocusFlags.Blur, 0);
     publishSelection(document);
     if (textControl(previous)) commitChange(previous, time);
+    else if (implementsNode(previous, HTMLSelectElement)) selectBlurred(previous);
     if (revision !== state.focusRevision) return;
     if (!silentBlur) dispatchTrustedEvent(previous, new FocusEvent("blur", { relatedTarget: next, composed: true }), time);
     const relatedTarget = revision === state.focusRevision ? next : null;
@@ -2649,6 +2651,7 @@ function applyWindowState(document: Document, focused: boolean, visible: boolean
   const active = state.active;
   if (!focused) {
     if (active !== null) {
+      if (implementsNode(active, HTMLSelectElement)) selectBlurred(active);
       dispatchTrustedEvent(active, new FocusEvent("blur", { composed: true }), time);
       dispatchTrustedEvent(active, new FocusEvent("focusout", { bubbles: true, composed: true }), time);
     }
@@ -3586,7 +3589,7 @@ function selectFor(option: HTMLOptionElement): HTMLSelectElement | null {
     parent?.localName === "optgroup" && implementsNode(parent.parentElement, HTMLSelectElement) ? parent.parentElement : null;
 }
 
-const selectionState: unique symbol = sharedSymbol("document.selectionState") as typeof selectionState;
+export const selectionState: unique symbol = sharedSymbol("document.selectionState") as typeof selectionState;
 export const chooseOption: unique symbol = sharedSymbol("document.chooseOption") as typeof chooseOption;
 const resetOption: unique symbol = sharedSymbol("document.resetOption") as typeof resetOption;
 
@@ -3611,8 +3614,16 @@ export class HTMLOptionElement extends HTMLElement {
   set defaultSelected(value: boolean) { this.toggleAttribute("selected", Boolean(value)); }
   get selected(): boolean { return this.#selected ?? this.defaultSelected; }
   set selected(value: boolean) {
+    const before = this.selected;
     this[selectionState](Boolean(value), true);
-    selectFor(this)?.updateSelection(this.selected ? this : undefined);
+    this.#tellSelect(before !== this.selected);
+  }
+
+  #tellSelect(changed: boolean): void {
+    const select = selectFor(this);
+    if (select === null) return;
+    select.updateSelection(this.selected ? this : undefined);
+    if (changed && isListBox(select)) selectedInListBox(select, this.selected ? this : null, !select.multiple);
   }
 
   [selectionState](selected: boolean, dirty = false): void {
@@ -3631,12 +3642,13 @@ export class HTMLOptionElement extends HTMLElement {
     stateOn(this, ElementState.Selected, this.selected);
   }
 
-  override [attributeChanged](name: string, _oldValue?: string | null): void {
+  override [attributeChanged](name: string, oldValue?: string | null): void {
     super[attributeChanged](name);
     if (name === "selected" && !this.#dirty) {
+      const before = this.#selected ?? oldValue != null;
       this.#selected = null;
       stateOn(this, ElementState.Selected, this.selected);
-      selectFor(this)?.updateSelection(this.selected ? this : undefined);
+      this.#tellSelect(before !== this.selected);
     }
     if (name === "disabled") {
       const select = selectFor(this);
@@ -3705,11 +3717,19 @@ export class HTMLOptionsCollection extends HTMLCollection<HTMLOptionElement> {
   }
 }
 
+/** Tells the page that the user selected other options. */
+export function dispatchChange(select: HTMLSelectElement, input: boolean, time?: number): void {
+  formHooks.changed(select);
+  formHooks.touched(select, true);
+  if (input) dispatchTrustedEvent(select, new Event("input", { bubbles: true, composed: true }), time);
+  dispatchTrustedEvent(select, new Event("change", { bubbles: true }), time);
+}
+
 export class HTMLSelectElement extends HTMLElement {
   #options?: HTMLOptionsCollection;
   #selected?: HTMLCollection<HTMLOptionElement>;
-  /** The option that was selected when the options were last looked through. */
-  #chosen?: HTMLOptionElement;
+  /** The option that was selected when the options were last looked through, or null for none. */
+  #chosen?: HTMLOptionElement | null;
   declare name: string;
   declare disabled: boolean;
   declare multiple: boolean;
@@ -3737,7 +3757,8 @@ export class HTMLSelectElement extends HTMLElement {
   set selectedIndex(value: number) {
     const target = optionsIn(this)[value | 0] ?? null;
     for (const option of optionsIn(this)) option[selectionState](option === target, option === target);
-    writeValue(this, target?.value ?? "");
+    if (isListBox(this)) selectedInListBox(this, target, true);
+    else writeValue(this, target?.value ?? "");
   }
 
   get value(): string { return optionsIn(this).find(option => option.selected)?.value ?? ""; }
@@ -3747,10 +3768,21 @@ export class HTMLSelectElement extends HTMLElement {
   }
 
   /** An option, or something in one, came or went. As long as the one that is selected stays, no other becomes it. */
-  childChanged(child: Node): void {
-    const stays = this.#chosen?.selected === true && selectFor(this.#chosen) === this;
-    if (stays && nodeState(child).type !== TEXT && !(implementsNode(child, HTMLOptionElement) && (!child.selected || child === this.#chosen)) || !stays) this.updateSelection();
+  childChanged(child: Node, inserted: boolean): void {
+    const stays = this.#chosen === null ? this.size > 1 && !this.multiple : this.#chosen?.selected === true && selectFor(this.#chosen) === this;
+    const comes = inserted && implementsNode(child, HTMLOptionElement) && child.selected ? child : undefined;
+    if (stays && nodeState(child).type !== TEXT && !(implementsNode(child, HTMLOptionElement) && (!child.selected || child === this.#chosen)) || !stays) this.updateSelection(comes);
     else formHooks.changed(this);
+    listBoxStops(this);
+    if (!inserted || !isListBox(this)) return;
+    const options = implementsNode(child, HTMLOptionElement) ? [child] : implementsNode(child, Element) && child.localName === "optgroup" ? childrenOf(child) : [];
+    for (const option of options) if (implementsNode(option, HTMLOptionElement) && option.selected) selectedInListBox(this, option, !this.multiple);
+  }
+
+  /** It came with all of its options. */
+  parsed(): void {
+    this.updateSelection();
+    if (isListBox(this) && this.selectedIndex >= 0) selectedInListBox(this, null, false);
   }
 
   updateSelection(preferred?: HTMLOptionElement): void {
@@ -3759,7 +3791,7 @@ export class HTMLSelectElement extends HTMLElement {
     const options = optionsIn(this);
     const selected = preferred ?? options.findLast(option => option.selected);
     const target = selected ?? (this.size <= 1 ? options.find(option => !option.disabled && !(option.parentElement !== this && option.parentElement!.hasAttribute("disabled"))) : undefined);
-    this.#chosen = target;
+    this.#chosen = target ?? null;
     for (const option of options) if (option.selected !== (option === target)) option[selectionState](option === target);
   }
 
@@ -3768,10 +3800,7 @@ export class HTMLSelectElement extends HTMLElement {
     if (option.selected) return false;
     for (const each of optionsIn(this)) each[selectionState](each === option, each === option);
     writeValue(this, option.value);
-    formHooks.changed(this);
-    formHooks.touched(this, true);
-    dispatchTrustedEvent(this, new Event("input", { bubbles: true, composed: true }), time);
-    dispatchTrustedEvent(this, new Event("change", { bubbles: true }), time);
+    dispatchChange(this, true, time);
     return true;
   }
 
@@ -3786,7 +3815,10 @@ export class HTMLSelectElement extends HTMLElement {
   override [attributeChanged](name: string, _oldValue?: string | null): void {
     super[attributeChanged](name);
     // Of several selected options the first stays, when only one can.
-    if (name === "size" || name === "multiple") this.updateSelection(this.options.item(this.selectedIndex) ?? undefined);
+    if (name === "size" || name === "multiple") {
+      endListBox(this);
+      this.updateSelection(this.options.item(this.selectedIndex) ?? undefined);
+    }
   }
 
   [resetControl](): void {
@@ -4169,15 +4201,18 @@ function keyClick(element: HTMLElement, time: number): void {
   }), time);
 }
 
+/** Clicks the first submit button of a form, as Enter does. False if it has none. */
+export function clickSubmitter(form: HTMLFormElement, time: number): boolean {
+  const submitter = [...knownDescendants(form.getRootNode())].find((node): node is HTMLButtonElement | HTMLInputElement =>
+    isSubmitter(node) && node.form === form);
+  if (submitter !== undefined && !disabledControl(submitter)) keyClick(submitter, time);
+  return submitter !== undefined;
+}
+
 function implicitSubmit(element: HTMLInputElement, time: number): void {
   const form = element.form;
   if (form === null) return;
-  const controls = [...knownDescendants(form.getRootNode())];
-  const submitter = controls.find((node): node is HTMLButtonElement | HTMLInputElement =>
-    isSubmitter(node) && node.form === form);
-  if (submitter !== undefined) {
-    if (!disabledControl(submitter)) keyClick(submitter, time);
-  } else if (!controls.some(node => implementsNode(node, HTMLInputElement) && node !== element &&
+  if (!clickSubmitter(form, time) && ![...knownDescendants(form.getRootNode())].some(node => implementsNode(node, HTMLInputElement) && node !== element &&
       node.form === form && (editableInputTypes.has(node.type) || isDateType(node.type)))) {
     submitForm(form, null, time);
   }
@@ -4812,7 +4847,9 @@ export function editFocusedDocument(root: Document, command: string, time: numbe
 /** Run a desktop menu's editing default on the current focus. */
 export function menuEdit(document: Document, command: string, time: number, target = focusedElement(document)): boolean {
   if (command === "selectAll" && (target === null || !textControl(target))) {
-    if (target === focusedElement(document)) selectAllContents(document, target, time);
+    if (target !== focusedElement(document)) return false;
+    if (target !== null && implementsNode(target, HTMLSelectElement) && isListBox(target)) selectAllIn(target, time);
+    else selectAllContents(document, target, time);
     return false;
   }
   if (target === null) return false;
@@ -4868,7 +4905,7 @@ export function keyboardDefault(document: Document, target: Element, key: Keyboa
     if (handled !== undefined) return handled;
   }
   if (!key.isComposing && target === focusedElement(document) && implementsNode(target, HTMLSelectElement) && target.isConnected && !disabledControl(target) &&
-      selectKey(target, key, time, text)) return true;
+      selectKey(target, key, time, text, documents.get(document)!.platform?.mac === true)) return true;
   const word = (key.key === "ArrowLeft" || key.key === "ArrowRight") && !key.metaKey &&
     (documents.get(document)!.platform?.mac ? key.altKey && !key.ctrlKey : key.ctrlKey && !key.altKey);
   if (!key.isComposing && key.type === "keydown" && (!key.altKey || word) && target === focusedElement(document) &&
@@ -5764,7 +5801,7 @@ function treeChanged(parent: Node, child: Node, inserted: boolean): void {
   if (made.selects) {
     for (let node: Node | null = parent; node !== null; node = node.parentNode) {
       if (implementsNode(node, HTMLSelectElement)) {
-        node.childChanged(child);
+        node.childChanged(child, inserted);
         break;
       }
     }
@@ -7797,7 +7834,7 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
     for (const root of state.packedEditingRoots) updateEditability(root, isEditable(root.parentElement));
     delete state.packedEditingRoots;
   }
-  for (const select of state.packedSelects ?? []) select.updateSelection();
+  for (const select of state.packedSelects ?? []) select.parsed();
   delete state.packedSelects;
   observeListenerFlags(state.view, flags => state.journal?.record(Opcode.Listeners, 0, flags, 0));
   if (options?.url !== undefined) state.url = options.url;
@@ -8202,7 +8239,7 @@ function fillParsed(document: Document, journal: Journal | null, element: Elemen
     journal?.record(Opcode.Insert, parent.id, childId, 0);
     if (parent.editable) updateEditability(item, true);
   }
-  if (localName === "select" && implementsNode(element, HTMLSelectElement)) element.updateSelection();
+  if (localName === "select" && implementsNode(element, HTMLSelectElement)) element.parsed();
   return element;
 }
 

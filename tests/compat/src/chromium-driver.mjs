@@ -201,14 +201,24 @@ export class ChromiumDriver extends AppDriver {
     await this._page.mouse.move(x, y);
   }
 
-  async down(x, y) {
+  async down(x, y, modifiers = {}) {
     await this._page.mouse.move(x, y);
-    await this._page.mouse.down();
+    await this._holding(modifiers, () => this._page.mouse.down());
   }
 
-  async up(x, y) {
+  async up(x, y, modifiers = {}) {
     await this._page.mouse.move(x, y);
-    await this._page.mouse.up();
+    await this._holding(modifiers, () => this._page.mouse.up());
+  }
+
+  async _holding(modifiers, act) {
+    const held = formatKeyChord("", platformModifiers(modifiers)).split("+").filter(Boolean);
+    for (const key of held) await this._page.keyboard.down(key);
+    try {
+      await act();
+    } finally {
+      for (const key of held.reverse()) await this._page.keyboard.up(key);
+    }
   }
 
   async drag(from, to, steps = 5) {
@@ -219,19 +229,8 @@ export class ChromiumDriver extends AppDriver {
   }
 
   async wheel(x, y, dx, dy, modifiers = {}) {
-    modifiers = platformModifiers(modifiers);
     await this._page.mouse.move(x, y);
-    const held = [];
-    if (modifiers.ctrl) held.push("Control");
-    if (modifiers.shift) held.push("Shift");
-    if (modifiers.alt) held.push("Alt");
-    if (modifiers.meta) held.push("Meta");
-    for (const k of held) await this._page.keyboard.down(k);
-    try {
-      await this._page.mouse.wheel(dx, dy);
-    } finally {
-      for (const k of held.reverse()) await this._page.keyboard.up(k);
-    }
+    await this._holding(modifiers, () => this._page.mouse.wheel(dx, dy));
   }
 
   async type(text) {

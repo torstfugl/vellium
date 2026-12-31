@@ -15,7 +15,8 @@ import { editingKey } from "./editing/typing.js";
 import { scrollByKey } from "./keyboard-scroll.js";
 import { closePopup, pointerInPopup, popupIn } from "./control-popup.js";
 import { controlOf } from "./input-controls.js";
-import { openList } from "./select-list.js";
+import { dragListBox, listBoxAround, pressListBox, releaseListBox } from "./list-box.js";
+import { disabledRow, openList } from "./select-list.js";
 import { openSuggestions } from "./suggestions.js";
 import { dragSlider, pressSlider, releaseSlider } from "./range-input.js";
 import type { SliderDrag } from "./range-input.js";
@@ -80,6 +81,7 @@ type Pointer = {
   selection: PointerSelection | DocumentPress | null;
   slider: SliderDrag | null;
   grip: GripDrag | null;
+  listBox: HTMLSelectElement | null;
   /** The press landed on selected text, which keeps its selection until the release. */
   onSelection: boolean;
   buttons: number;
@@ -103,6 +105,9 @@ const CONTEXT_MENU_BUTTON = 2;
 const DOUBLE_CLICK_MS = 500;
 const DOUBLE_CLICK_TOLERANCE = 2;
 const pointerEvents = { bubbles: true, cancelable: true, composed: true };
+
+/** As in Chromium, a disabled option or group gets no mouse events either. */
+const takesNoPress = (element: Element) => disabledControl(element) || disabledRow(element);
 
 class InputController {
   readonly pointers = new Map<number, Pointer>();
@@ -284,7 +289,7 @@ class InputController {
     let pointer = this.pointers.get(id);
     if (pointer === undefined) {
       if (stale || type === "pointercancel" || type === "pointerup") return false;
-      pointer = { hover: [], hoverRemoved: false, active: [], down: null, clickPress: null, auxPress: null, selection: null, slider: null, grip: null, buttons: 0,
+      pointer = { hover: [], hoverRemoved: false, active: [], down: null, clickPress: null, auxPress: null, selection: null, slider: null, grip: null, listBox: null, buttons: 0,
         onSelection: false, suppressMouse: false, scrollbar: false, capture: null, pendingCapture: null, scrolls: null, last: null, fields: null };
       this.pointers.set(id, pointer);
     }
@@ -383,7 +388,7 @@ class InputController {
     if (pressed && fields.isPrimary) popoverHooks.pointer(this.document, type as "pointerdown", target ?? this.document);
     if (pressed && fields.isPrimary) pointer.suppressMouse = canceled;
     const mouse = fields.isPrimary && !pointer.suppressMouse;
-    const disabled = target !== null && elementChain(target).some(disabledControl);
+    const disabled = target !== null && elementChain(target).some(takesNoPress);
     if (target !== null && mouse && type === "pointermove" && !touch) {
       canceled = !dispatchTrustedEvent(target, new MouseEvent("mousemove", { ...init, ...pointerEvents, ...movement, button: 0 }), time) || canceled;
     }
@@ -409,6 +414,7 @@ class InputController {
           if (focused.hasAttribute("list")) openSuggestions(focused, time);
         }
         if (fields.isPrimary && focused !== null && implementsNode(focused, HTMLSelectElement) && elementChain(target).includes(focused)) openList(focused, time);
+        if (fields.isPrimary) pointer.listBox = pressListBox(elementChain(target), fields, touch, this.os === "macos");
         if (!touch && pointer.slider === null && dragSource(target) === null && carried === null) {
           pointer.selection = beginPointerSelection(this.document, target, fields.x, fields.y, detail, fields.shiftKey);
           if (pointer.selection === null && !elementChain(target).some(el =>
@@ -426,6 +432,8 @@ class InputController {
       // A disabled field gets no mouse events and can still be resized. The press moves the focus all the same.
       if (gripped) pointer.grip = pressGrip(target, fields.x, fields.y);
       if (pointer.grip === null) focusFromPointer(this.document, target, time);
+      // A press on a disabled option selects nothing, but a drag from there on does.
+      if (fields.isPrimary && fields.button === 0) pointer.listBox = listBoxAround(elementChain(target))?.select ?? null;
     }
     if (pressed && canceled && !touch && target?.isConnected) startTabAt(this.document, target);
     // Windows opens the context menu on release. macOS also recognizes a
@@ -439,6 +447,11 @@ class InputController {
     if (type === "pointerup" && fields.isPrimary) popoverHooks.pointer(this.document, "pointerup", target ?? this.document);
     if (type === "pointermove" && mouse && pointer.grip !== null) dragGrip(pointer.grip, fields.x, fields.y);
     if (type === "pointermove" && mouse && pointer.slider !== null) dragSlider(pointer.slider, fields.x, time);
+    if (type === "pointermove" && mouse && pointer.listBox !== null) {
+      dragListBox(pointer.listBox, elementChain(target));
+      pointer.scrolls ??= pointer.listBox;
+      this.autoscroll(pointer);
+    }
     if (type === "pointermove" && mouse && (fields.buttons & 1) !== 0 && pointer.selection !== null) {
       this.select(pointer.selection, pointer.capture ?? hit, fields, time);
       pointer.scrolls ??= pointer.capture ?? hit ?? this.document.documentElement;
@@ -447,15 +460,20 @@ class InputController {
     if (released) {
       if (fields.isPrimary) this.drag.disarm();
       if (pointer.slider !== null) releaseSlider(pointer.slider, time);
+      const listBox = type === "pointerup" && fields.button === 0 ? pointer.listBox : null;
+      // As in Chromium, a release beside its options counts after the click.
+      const onListBox = listBox !== null && !disabled && elementChain(target).includes(listBox);
+      if (onListBox) releaseListBox(listBox, time);
       pointer.slider = null;
       pointer.grip = null;
+      if (fields.button === 0) pointer.listBox = null;
       const selected = pointer.selection;
       pointer.selection = pointer.scrolls = null;
       pointer.pendingCapture = null;
       this.capture(pointer, fields, time);
-      if (type === "pointerup" && fields.button === 0 && fields.isPrimary && target?.isConnected && pointer.down?.isConnected && !disabled) {
+      if (type === "pointerup" && fields.button === 0 && fields.isPrimary && target?.isConnected && pointer.down?.isConnected) {
         const clickTarget = captured === target ? target : elementChain(target).find(node => flatTreeContains(node, pointer.down!));
-        if (clickTarget !== undefined && !elementChain(clickTarget).some(disabledControl)) {
+        if (clickTarget !== undefined && !elementChain(clickTarget).some(takesNoPress)) {
           const press = pointer.clickPress;
           const count = fields.clickCount ?? (press?.target === clickTarget ? detail : 1);
           const clickInit = { ...init, ...pointerEvents, button: 0, detail: count };
@@ -466,6 +484,7 @@ class InputController {
           }
         }
       }
+      if (listBox !== null && !onListBox) releaseListBox(listBox, time);
       if (selected !== null && "control" in selected) endPointerSelection(selected);
       // A click on selected text that dragged nothing puts the caret there.
       if (type === "pointerup" && pointer.onSelection && fields.button === 0 && pointer.down?.isConnected) {
@@ -477,7 +496,7 @@ class InputController {
       if (type === "pointerup" && fields.button !== 0 && fields.isPrimary && aux?.button === fields.button &&
           target?.isConnected && aux.target.isConnected && !disabled) {
         const auxTarget = captured === target ? target : elementChain(target).find(node => flatTreeContains(node, aux.target));
-        if (auxTarget !== undefined && !elementChain(auxTarget).some(disabledControl)) {
+        if (auxTarget !== undefined && !elementChain(auxTarget).some(takesNoPress)) {
           const count = fields.clickCount ?? aux.detail;
           this.#lastClick = { ...aux, target: auxTarget, detail: count };
           canceled = !dispatchTrustedEvent(auxTarget, new PointerEvent("auxclick", {
@@ -506,7 +525,7 @@ class InputController {
     else updateDocumentPress(selection, hit, x, y, time);
   }
 
-  /** Scrolls in every frame while a drag of a selection stays at or past an edge, and selects what comes. */
+  /** Scrolls in every frame while a drag of a selection stays at or past an edge, and selects what comes in text. */
   autoscroll(pointer: Pointer): void {
     if (this.#autoscroll !== null) frameJobs.delete(this.#autoscroll);
     const from = placeInWindow(this.document);
@@ -514,11 +533,11 @@ class InputController {
     let selected = true;
     const job = (time: number) => {
       const { selection, scrolls, last } = pointer;
-      if (selection !== null && scrolls?.isConnected && last !== null) {
+      if ((selection ?? pointer.listBox) !== null && scrolls?.isConnected && last !== null) {
         // A frame that a page scrolled moves below the pointer.
         const now = placeInWindow(this.document);
         const at = { x: last.x + from.x - now.x, y: last.y + from.y - now.y };
-        if (!selected) this.select(selection, pointer.capture ?? this.under(at), at, time);
+        if (!selected && selection !== null) this.select(selection, pointer.capture ?? this.under(at), at, time);
         selected = false;
         if (scrollToPointer(scrolls, at.x, at.y)) return;
       }
@@ -545,7 +564,7 @@ class InputController {
     const under = captured === null ? this.under(fields) : null;
     if (under !== null && under !== target) {
       target = under;
-      disabled = elementChain(target).some(disabledControl);
+      disabled = elementChain(target).some(takesNoPress);
     }
     if (!target?.isConnected || disabled || !fields.isPrimary || fields.pointerType === "touch") {
       return false;
@@ -873,7 +892,7 @@ export function installInput(document: Document, host: {
     /** Whether the pointer stays with this document over others. The drag of a selection does too. */
     capturesPointer: (id: number) => {
       const pointer = controller.pointers.get(id);
-      return pointer !== undefined && (pointer.pendingCapture?.isConnected === true || pointer.selection !== null);
+      return pointer !== undefined && (pointer.pendingCapture?.isConnected === true || (pointer.selection ?? pointer.listBox) !== null);
     },
   });
 }

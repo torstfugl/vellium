@@ -240,12 +240,6 @@ impl Emitter<'_, '_> {
                         contained(*css.get_overflow_y()),
                     )
                 });
-        if let Content::Control(control) = &data.content
-            && control.kind == crate::controls::Kind::List
-            && (overflow_x, overflow_y) == (Overflow::Clip, Overflow::Clip)
-        {
-            (overflow_x, overflow_y) = (Overflow::Hidden, Overflow::Auto);
-        }
         if let Some([x, y]) = data.used_overflow {
             (overflow_x, overflow_y) = (x, y);
         }

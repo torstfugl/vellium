@@ -13,6 +13,7 @@ import { isText } from "./editing/text.js";
 import type { KeyboardEvent } from "./events.js";
 import { newRange } from "./range.js";
 import type { Range } from "./range.js";
+import { isListBox } from "./select-list.js";
 import { applyDocumentSelection, documentSelection } from "./selection.js";
 
 // Chromium's steps: 40px for an arrow, and the part of a page that a page key moves.
@@ -113,7 +114,7 @@ export function scrollByKey(target: Element, pressed: Element | null, event: Key
   if (ctrlKey && key !== "Home" && key !== "End") return false;
   const host = editingHostFor(target);
   if (host !== null) return paging && movePage(host, key === "PageDown", shiftKey);
-  if (implementsNode(target, HTMLTextAreaElement) || implementsNode(target, HTMLSelectElement) || implementsNode(target, HTMLInputElement) && !paging ||
+  if (implementsNode(target, HTMLTextAreaElement) || implementsNode(target, HTMLSelectElement) && !isListBox(target) || implementsNode(target, HTMLInputElement) && !paging ||
       key === " " && spaceActivates(target)) return false;
   const idle = target === target.ownerDocument.body || target === target.ownerDocument.documentElement;
   const from = idle && pressed?.isConnected ? pressed : target;

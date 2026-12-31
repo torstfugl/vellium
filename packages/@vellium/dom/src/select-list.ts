@@ -9,6 +9,7 @@ import { computed } from "./editing/copy.js";
 import { dispatchTrustedEvent, MouseEvent, PointerEvent } from "./events.js";
 import type { KeyboardEvent } from "./events.js";
 import { ElementState } from "./journal.js";
+import { chooseInListBox, listBoxKey, listBoxStops } from "./list-box.js";
 import { MutationObserver } from "./mutation.js";
 
 /** How many rows a list shows at most, as in Chromium. */
@@ -17,10 +18,10 @@ const VISIBLE = 20;
 const ALL = 100;
 
 type Kind = "option" | "nested" | "group" | "rule";
-type Item = { element: Element; option: HTMLOptionElement | null; kind: Kind };
+export type Item = { element: Element; option: HTMLOptionElement | null; kind: Kind };
 
 /** The options, groups and rules of a select, in the order of their rows. */
-function itemsOf(select: HTMLSelectElement): Item[] {
+export function itemsOf(select: HTMLSelectElement): Item[] {
   const items: Item[] = [];
   const add = (parent: Element, nested: boolean) => {
     for (const element of childrenOf(parent)) {
@@ -38,12 +39,15 @@ function itemsOf(select: HTMLSelectElement): Item[] {
 }
 
 const isShown = ({ element, kind }: Item) => computed(element, "display") !== "none" && (kind !== "nested" || computed(element.parentElement!, "display") !== "none");
-const isDisabled = ({ element, kind }: Item) => element.hasAttribute("disabled") || kind === "nested" && element.parentElement!.hasAttribute("disabled");
+export const isDisabled = ({ element }: Item) => disabledRow(element);
+export const disabledRow = (element: Element) =>
+  (implementsNode(element, HTMLOptionElement) || element.localName === "optgroup") && (element.hasAttribute("disabled") ||
+    element.parentElement?.localName === "optgroup" && element.parentElement.hasAttribute("disabled"));
 /** What a row says. An empty label counts as none. */
 const labelOf = ({ element, option }: Item) => (element.getAttribute("label") || option?.text || "").replace(/[\t\n\f\r ]+/g, " ").trim();
 
 /** The next option that can be chosen, `skip` rows on, or the last one before there are no more. */
-function nextOption(items: readonly Item[], from: number, direction: 1 | -1, skip = 1): number {
+export function nextOption(items: readonly Item[], from: number, direction: 1 | -1, skip = 1): number {
   let last = -1;
   for (let at = from + direction; at >= 0 && at < items.length; at += direction) {
     skip--;
@@ -58,7 +62,7 @@ function nextOption(items: readonly Item[], from: number, direction: 1 | -1, ski
 const plainly = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 
 /** Finds options by the first characters of their labels, which can be typed one after another. */
-class TypeAhead {
+export class TypeAhead {
   #last = -Infinity;
   #typed = "";
   #repeated = "";
@@ -83,20 +87,33 @@ class TypeAhead {
   }
 }
 const typeAheads = new WeakMap<HTMLSelectElement, TypeAhead>();
+/** What the user types into a select without an open list. */
+export function typeAheadOf(select: HTMLSelectElement): TypeAhead {
+  let typeAhead = typeAheads.get(select);
+  if (typeAhead === undefined) typeAheads.set(select, typeAhead = new TypeAhead());
+  return typeAhead;
+}
+
+/** What was typed does not go on once the focus went. */
+export function selectBlurred(select: HTMLSelectElement): void {
+  typeAheads.delete(select);
+  listBoxStops(select);
+}
 
 /** Whether a select shows its options in the page. */
 export const isListBox = (select: HTMLSelectElement) => select.multiple || select.size > 1;
 
-/** What a key does to a focused select that shows no list. */
-export function selectKey(select: HTMLSelectElement, event: KeyboardEvent, time: number, text: string | null): boolean {
-  if (event.type !== "keydown" || isListBox(select) || !hasBoxes(select)) return false;
+/** What a key does to a focused select whose list is not open. */
+export function selectKey(select: HTMLSelectElement, event: KeyboardEvent, time: number, text: string | null, mac: boolean): boolean {
+  if (event.type !== "keydown" || !hasBoxes(select)) return false;
+  if (isListBox(select)) return listBoxKey(select, event, time, text, mac);
   const { key, altKey, ctrlKey, metaKey, shiftKey } = event;
   if (altKey ? !ctrlKey && !metaKey && (key === "ArrowDown" || key === "ArrowUp") : key === "F4" && !ctrlKey) {
     openList(select, time);
     return true;
   }
-  let typeAhead = typeAheads.get(select);
-  if (key === "Enter" && !altKey && !ctrlKey && !metaKey || text === " " && typeAhead?.goesOn(time) !== true) {
+  const typeAhead = typeAheadOf(select);
+  if (key === "Enter" && !altKey && !ctrlKey && !metaKey || text === " " && !typeAhead.goesOn(time)) {
     openList(select, time);
     return true;
   }
@@ -109,10 +126,7 @@ export function selectKey(select: HTMLSelectElement, event: KeyboardEvent, time:
     const forwards = key === "ArrowDown" || key === "ArrowRight" || key === "PageDown" || key === "Home";
     const from = key === "Home" ? -1 : key === "End" ? items.length : now;
     next = nextOption(items, from, forwards ? 1 : -1, key.startsWith("Page") ? 3 : 1);
-  } else {
-    if (typeAhead === undefined) typeAheads.set(select, typeAhead = new TypeAhead());
-    next = typeAhead.find(items, now, text!, time);
-  }
+  } else next = typeAhead.find(items, now, text!, time);
   if (next >= 0) select[chooseOption](items[next].option!, time);
   return true;
 }
@@ -124,15 +138,18 @@ export function openList(select: HTMLSelectElement, time?: number): void {
   openPopup(select, listOf(select), time);
 }
 
-/** Chooses an option for a screen reader, whether the list is open or not. False if it is not in a select with a list. */
+/** Chooses an option for a screen reader, whether the list is open or not. False if it is not in a select. */
 export function chooseInList(option: HTMLOptionElement, time: number): boolean {
   let select: Element | null = option.parentElement;
   if (select?.localName === "optgroup") select = select.parentElement;
-  if (!implementsNode(select, HTMLSelectElement) || isListBox(select)) return false;
+  if (!implementsNode(select, HTMLSelectElement)) return false;
   const item = itemsOf(select).find(item => item.option === option);
   if (item !== undefined && !isDisabled(item) && !disabledControl(select)) {
-    closePopup(select, time);
-    select[chooseOption](option, time);
+    if (isListBox(select)) chooseInListBox(select, option, time);
+    else {
+      closePopup(select, time);
+      select[chooseOption](option, time);
+    }
   }
   return true;
 }

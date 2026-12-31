@@ -29,8 +29,9 @@ use crate::{
 mod theme;
 pub(crate) use theme::{box_chrome, broken_image, control_art};
 
-/// The frame of a control that has boxes of its own inside: a button, and an
-/// input whose parts are in a shadow tree. `None` if the platform draws none.
+/// The frame of a control that has boxes of its own inside: a button, a list
+/// box, and an input whose parts are in a shadow tree. `None` if the platform
+/// draws none.
 pub(crate) fn framed(document: &Document, owner: NodeId, css: &Css) -> Option<Kind> {
     if *css.get_appearance() == Appearance::None {
         return None;
@@ -42,6 +43,7 @@ pub(crate) fn framed(document: &Document, owner: NodeId, css: &Css) -> Option<Ki
             InputKind::Color => Some(Kind::Color),
             _ => None,
         },
+        "select" => Some(Kind::List).filter(|&list| select_kind(document, owner) == list),
         _ => None,
     }
 }
@@ -68,9 +70,8 @@ pub(crate) struct Control {
     metrics: Option<ControlMetrics>,
     /// The room of the arrow of a field that has suggestions.
     suggests: f32,
-    /// How far the rows of a list are apart.
-    row_height: f32,
-    rows: Vec<Row>,
+    /// How far its text is from the start.
+    indent: f32,
 }
 
 /// The room of the arrow of a native menu and around its text.
@@ -86,12 +87,6 @@ struct Label {
     owner: NodeId,
     style: Css,
     text: Box<[u16]>,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Row {
-    pub selected: bool,
-    pub indent: f32,
 }
 
 pub(crate) struct Plan {
@@ -176,7 +171,11 @@ pub(crate) fn build(
             InputKind::Button | InputKind::Submit | InputKind::Reset => Kind::InputButton,
             field => Kind::Field(field),
         },
-        "select" => select_kind(document, owner),
+        "select" => match select_kind(document, owner) {
+            // Its options have boxes.
+            Kind::List => return None,
+            menu => menu,
+        },
         "textarea" => Kind::Multiline,
         _ => return None,
     };
@@ -187,8 +186,7 @@ pub(crate) fn build(
         intrinsic: Size::ZERO,
         metrics: None,
         suggests: 0.0,
-        row_height: 0.0,
-        rows: Vec::new(),
+        indent: 0.0,
     };
     let mut labels = Vec::new();
     let mut edit = None;
@@ -215,16 +213,10 @@ pub(crate) fn build(
         metrics.ascent -= above;
         metrics.height -= gap;
     }
-    // An option in a list box is at least so high, and has a pixel below.
-    let least = in_64ths(css.get_font().font_size.computed_size().px() * 1.2);
-    control.row_height = metrics.height.max(least) + 1.0;
     control.metrics = Some(metrics);
     control.intrinsic.height = metrics.height;
 
-    let mut label = |owner, style, text, selected, indent| {
-        labels.push(Label { owner, style, text });
-        control.rows.push(Row { selected, indent });
-    };
+    let mut label = |owner, style, text| labels.push(Label { owner, style, text });
     match kind {
         Kind::InputButton => {
             let value = document
@@ -236,7 +228,7 @@ pub(crate) fn build(
                     _ => Vec::new(),
                 });
             control.intrinsic.width = advance(fonts, css, &value);
-            label(owner, css.clone(), value.into(), false, 0.0);
+            label(owner, css.clone(), value.into());
         }
         Kind::Field(field) => {
             let columns = if field == InputKind::Number {
@@ -264,7 +256,7 @@ pub(crate) fn build(
                     _ => 0.0,
                 };
             }
-            label(owner, style, text, false, 0.0);
+            label(owner, style, text);
         }
         Kind::Multiline => {
             use style::values::specified::box_::Overflow;
@@ -286,22 +278,21 @@ pub(crate) fn build(
                 display.is_empty() && document.attribute(owner, "placeholder").is_some();
             let (text, style) = text_or_placeholder(document, cascade, owner, css, display);
             edit = Some((state, placeholder));
-            label(owner, style, text, false, 0.0);
+            label(owner, style, text);
         }
-        Kind::Menu | Kind::List => {
+        Kind::Menu => {
             let mut options = Vec::new();
-            collect_options(document, owner, false, kind == Kind::List, &mut options);
+            collect_options(document, owner, false, &mut options);
             let transforms = !css.get_inherited_text().text_transform.is_empty();
             // To measure thousands of labels takes long, and most changes leave them as they are.
             let mut labels = DefaultHasher::new();
-            (kind == Kind::List).hash(&mut labels);
             for option in &options {
-                (&option.label, option.group, option.indent > 0.0).hash(&mut labels);
+                (&option.label, option.group, option.in_group).hash(&mut labels);
             }
             let widest = |fonts: &mut Fonts| {
                 options
                     .iter()
-                    .filter(|option| kind == Kind::List || !option.group)
+                    .filter(|option| !option.group)
                     .map(|option| {
                         // A menu has the room for its options as they are in its list.
                         let shown = transforms.then(|| {
@@ -309,85 +300,40 @@ pub(crate) fn build(
                             let text = Inline::control(owner, css.clone(), label, true).into_text();
                             text.encode_utf16().collect::<Vec<_>>()
                         });
-                        let indent = if kind == Kind::Menu && option.indent > 0.0 {
+                        let indent = if option.in_group {
                             advance(fonts, css, &[u16::from(b' '); 4])
                         } else {
                             0.0
                         };
-                        indent
-                            + advance(fonts, css, shown.as_deref().unwrap_or(&option.label))
-                            + if kind == Kind::List {
-                                option.indent
-                            } else {
-                                0.0
-                            }
+                        indent + advance(fonts, css, shown.as_deref().unwrap_or(&option.label))
                     })
                     .fold(0.0, f32::max)
             };
             let max_width = fonts.widest_label(owner, css, labels.finish(), widest);
-            if kind == Kind::Menu {
-                let art = if native { MENU_ART } else { Size::ZERO };
-                control.intrinsic.width = max_width.ceil();
-                let selected = options.iter().rfind(|option| option.selected).or_else(|| {
-                    // Startup packs carry attributes. A live select write can
-                    // intentionally clear selectedIndex and must stay empty.
-                    document
-                        .live_value(owner)
-                        .is_none()
-                        .then(|| options.iter().find(|o| !o.disabled && !o.group))
-                        .flatten()
+            let art = if native { MENU_ART } else { Size::ZERO };
+            control.intrinsic.width = max_width.ceil();
+            let selected = options.iter().rfind(|option| option.selected).or_else(|| {
+                // Startup packs carry attributes. A live select write can
+                // intentionally clear selectedIndex and must stay empty.
+                document
+                    .live_value(owner)
+                    .is_none()
+                    .then(|| options.iter().find(|o| !o.disabled && !o.group))
+                    .flatten()
+            });
+            if fits_text {
+                control.intrinsic = selected.map_or(Size::ZERO, |option| Size {
+                    width: in_64ths(advance(fonts, css, &option.label)),
+                    height: metrics.height,
                 });
-                if fits_text {
-                    control.intrinsic = selected.map_or(Size::ZERO, |option| Size {
-                        width: in_64ths(advance(fonts, css, &option.label)),
-                        height: metrics.height,
-                    });
-                }
-                control.intrinsic = control.intrinsic + art;
-                if let Some(option) = selected {
-                    label(
-                        owner,
-                        css.clone(),
-                        option.label.clone(),
-                        false,
-                        if native { 4.0 } else { 0.0 },
-                    );
-                }
-            } else {
-                let rows = number(
-                    "size",
-                    if document.attribute(owner, "multiple").is_some() {
-                        4
-                    } else {
-                        1
-                    },
-                );
-                control.intrinsic.width = if options.is_empty() {
-                    0.0
-                } else {
-                    in_64ths(max_width) + 4.0
-                };
-                let rows = if fits_text {
-                    options.len() as u32
-                } else {
-                    rows
-                };
-                control.intrinsic.height = control.row_height * rows as f32;
-                for option in options {
-                    let style = document
-                        .computed_style(option.owner)
-                        .unwrap_or_else(|| css.clone());
-                    label(
-                        option.owner,
-                        style,
-                        option.label,
-                        option.selected,
-                        2.0 + option.indent,
-                    );
-                }
+            }
+            control.intrinsic = control.intrinsic + art;
+            if let Some(option) = selected {
+                label(owner, css.clone(), option.label.clone());
+                control.indent = if native { 4.0 } else { 0.0 };
             }
         }
-        Kind::Checkbox | Kind::Radio | Kind::Color => unreachable!(),
+        Kind::Checkbox | Kind::Radio | Kind::Color | Kind::List => unreachable!(),
     }
     Some(Plan {
         control,
@@ -534,67 +480,103 @@ fn advance(fonts: &mut Fonts, style: &Css, text: &[u16]) -> f32 {
 }
 
 struct OptionLabel {
-    owner: NodeId,
     label: Box<[u16]>,
     selected: bool,
     disabled: bool,
     group: bool,
-    indent: f32,
+    in_group: bool,
 }
 
 fn collect_options(
     document: &Document,
     parent: NodeId,
     in_group: bool,
-    shown: bool,
     labels: &mut Vec<OptionLabel>,
 ) {
     for &owner in document.children(parent).unwrap_or_default() {
-        // A list box leaves out what is hidden. A menu still has the room for it.
-        let css = shown.then(|| document.computed_style(owner)).flatten();
-        if css.is_some_and(|css| css.get_display().is_none()) {
-            continue;
-        }
-        let has_group = document.html_element(owner) == Some("optgroup");
+        let group = document.html_element(owner) == Some("optgroup");
         match document.html_element(owner) {
             Some("option" | "optgroup") => {
-                let default = if has_group {
-                    Vec::new()
-                } else {
-                    text_content(document, owner)
-                };
-                let label = document
-                    .attribute(owner, "label")
-                    .filter(|label| has_group || !label.is_empty())
-                    .unwrap_or(&default);
-                let mut units = Vec::new();
-                let mut separator = false;
-                for &unit in label {
-                    if html_space(unit) {
-                        separator = !units.is_empty();
-                    } else {
-                        if std::mem::take(&mut separator) {
-                            units.push(32);
-                        }
-                        units.push(unit);
-                    }
-                }
                 labels.push(OptionLabel {
-                    owner,
-                    label: units.into(),
+                    label: if group {
+                        Box::default()
+                    } else {
+                        option_label(document, owner)
+                    },
                     selected: document.control_state(owner).bits() & State::SELECTED.bits() != 0,
                     disabled: document.control_state(owner).bits() & State::DISABLED.bits() != 0,
-                    group: has_group,
-                    indent: if in_group { 18.0 } else { 0.0 },
+                    group,
+                    in_group,
                 });
-                if has_group {
-                    collect_options(document, owner, true, shown, labels);
+                if group {
+                    collect_options(document, owner, true, labels);
                 }
             }
             Some("select") => {}
-            _ => collect_options(document, owner, in_group, shown, labels),
+            _ => collect_options(document, owner, in_group, labels),
         }
     }
+}
+
+/// What an option says.
+fn option_label(document: &Document, owner: NodeId) -> Box<[u16]> {
+    let label = document.attribute(owner, "label");
+    let text = label
+        .filter(|label| !label.is_empty())
+        .map_or_else(|| text_content(document, owner), <[u16]>::to_vec);
+    let mut units = Vec::new();
+    let mut separator = false;
+    for unit in text {
+        if html_space(unit) {
+            separator = !units.is_empty();
+        } else {
+            if std::mem::take(&mut separator) {
+                units.push(32);
+            }
+            units.push(unit);
+        }
+    }
+    units.into()
+}
+
+/// Whether an element is an option or a group in a list box.
+pub(crate) fn in_list_box(document: &Document, owner: NodeId) -> bool {
+    let around = |node| {
+        let parent = document.parent(node)?;
+        Some((parent, document.html_element(parent)?))
+    };
+    let select = match (document.html_element(owner), around(owner)) {
+        (Some("option"), Some((group, "optgroup"))) => around(group),
+        (Some("option" | "optgroup"), parent) => parent,
+        _ => None,
+    };
+    matches!(select, Some((select, "select")) if select_kind(document, select) == Kind::List)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Rows {
+    pub count: u32,
+    /// The height of one where there are none.
+    pub empty: f32,
+}
+
+/// How high a list box is. With `field-sizing: content` it shows all its rows.
+pub(crate) fn list_rows(
+    document: &Document,
+    cascade: &Cascade<'_>,
+    fonts: &mut Fonts,
+    owner: NodeId,
+    css: &Css,
+) -> Option<Rows> {
+    (*css.get_field_sizing() != FieldSizing::Content).then(|| {
+        let metrics = fonts.control_metrics(css, cascade.device_pixel_ratio());
+        Rows {
+            // Without a size there is `multiple`.
+            count: control_size(document, owner, "size", 4),
+            // As in Chromium without the gap between lines that the font asks for.
+            empty: metrics.height - metrics.gap[1] + 1.0,
+        }
+    })
 }
 
 fn text_content(document: &Document, owner: NodeId) -> Vec<u16> {
@@ -636,25 +618,47 @@ impl Plan {
         );
         let mut edit = self.edit;
         for label in self.labels {
-            let mut inline =
-                Inline::control(label.owner, label.style.clone(), label.text, single_line);
-            inline.edit = edit.take();
-            let child = tree.add(
-                label.owner,
-                FragmentKind::Line,
-                Some(label.style),
-                taffy::Style {
-                    display: taffy::Display::Block,
-                    direction: tree[id].style.direction,
-                    ..Default::default()
-                },
-                Content::Inline(Box::new(inline)),
-            );
-            tree[child].claims = taffy::ContainingBlockClaims::NONE;
-            tree[id].children.push(child);
+            add_label(tree, id, label, single_line, edit.take());
         }
         id
     }
+}
+
+fn add_label(
+    tree: &mut BoxTree<'_>,
+    parent: Id,
+    label: Label,
+    single_line: bool,
+    edit: Option<(EditText, bool)>,
+) {
+    let mut inline = Inline::control(label.owner, label.style.clone(), label.text, single_line);
+    inline.edit = edit;
+    let child = tree.add(
+        label.owner,
+        vellium_types::fragment::FragmentKind::Line,
+        Some(label.style),
+        taffy::Style {
+            display: taffy::Display::Block,
+            direction: tree[parent].style.direction,
+            ..Default::default()
+        },
+        Content::Inline(Box::new(inline)),
+    );
+    tree[child].claims = taffy::ContainingBlockClaims::NONE;
+    tree[parent].children.push(child);
+}
+
+/// Puts what an option in a list box says into its box.
+pub(crate) fn add_option_label(
+    tree: &mut BoxTree<'_>,
+    document: &Document,
+    id: Id,
+    owner: NodeId,
+    style: Css,
+) {
+    let text = option_label(document, owner);
+    let label = Label { owner, style, text };
+    add_label(tree, id, label, true, None);
 }
 
 pub(crate) fn compute(tree: &mut BoxTree<'_>, id: Id, input: LayoutInput) -> LayoutOutput {
@@ -674,7 +678,7 @@ pub(crate) fn compute(tree: &mut BoxTree<'_>, id: Id, input: LayoutInput) -> Lay
     if kind == Kind::Multiline {
         intrinsic.width = (intrinsic.width - gutter.left - gutter.right).max(0.0);
     }
-    if text.is_none() && matches!(kind, Kind::List | Kind::Multiline) {
+    if text.is_none() && kind == Kind::Multiline {
         intrinsic.height = (intrinsic.height - gutter.bottom).max(0.0);
     }
     let calcs = tree.calcs.clone();
@@ -717,7 +721,7 @@ pub(crate) fn compute(tree: &mut BoxTree<'_>, id: Id, input: LayoutInput) -> Lay
     let width = (output.size.width - left - border.right - padding.right).max(0.0);
     let height = (output.size.height - top - border.bottom - padding.bottom).max(0.0);
     let rtl = style.direction.is_rtl();
-    let vertical_offset = if kind == Kind::Multiline || kind == Kind::List {
+    let vertical_offset = if kind == Kind::Multiline {
         0.0
     } else {
         // Only the text of a field also sticks out at the top.
@@ -731,7 +735,7 @@ pub(crate) fn compute(tree: &mut BoxTree<'_>, id: Id, input: LayoutInput) -> Lay
     // The text is drawn at whole pixels, but a line goes by where it would be.
     let on_line = top + vertical_offset + metrics.ascent;
     let baseline = top + vertical_offset.floor() + metrics.ascent;
-    if kind != Kind::Multiline && kind != Kind::List {
+    if kind != Kind::Multiline {
         output.baselines = Baselines {
             first: Some(on_line),
             last: Some(on_line),
@@ -744,15 +748,14 @@ pub(crate) fn compute(tree: &mut BoxTree<'_>, id: Id, input: LayoutInput) -> Lay
     let Content::Control(control) = &tree[id].content else {
         unreachable!()
     };
-    let rows = control.rows.clone();
     let suggests = control.suggests;
-    let row_step = control.row_height;
-    for (line, (child, row)) in labels.into_iter().zip(rows).enumerate() {
+    let indent = control.indent;
+    for child in labels {
         let reserve = match kind {
             Kind::Menu if native => 20.0,
             Kind::Field(InputKind::Number) if native => 15.0 + suggests,
             Kind::Field(_) if suggests > 0.0 => suggests,
-            _ => row.indent,
+            _ => indent,
         };
         let line_width = (width - reserve).max(0.0);
         if line_width == 0.0 && kind != Kind::Multiline {
@@ -784,12 +787,7 @@ pub(crate) fn compute(tree: &mut BoxTree<'_>, id: Id, input: LayoutInput) -> Lay
                 ..LayoutInput::HIDDEN
             },
         );
-        let x = left
-            + if rtl {
-                reserve - row.indent
-            } else {
-                row.indent
-            };
+        let x = left + if rtl { reserve - indent } else { indent };
         let y = if kind == Kind::Multiline {
             top
         } else {
@@ -800,7 +798,7 @@ pub(crate) fn compute(tree: &mut BoxTree<'_>, id: Id, input: LayoutInput) -> Lay
                 };
                 Some(inline.layout.as_ref()?.get(0)?.metrics().baseline)
             });
-            baseline + line as f32 * row_step - own.unwrap_or_default()
+            baseline - own.unwrap_or_default()
         };
         if kind == Kind::Multiline
             && let Content::Inline(inline) = &tree[child].content
@@ -836,15 +834,6 @@ pub(crate) fn compute(tree: &mut BoxTree<'_>, id: Id, input: LayoutInput) -> Lay
             location: taffy::Point { x, y },
             ..Layout::new()
         };
-    }
-    if kind == Kind::List {
-        let overflow = output.scrollable_overflow_rect;
-        let mut rect = overflow.rect();
-        rect.bottom = rect
-            .bottom
-            .max(top - border.top + tree[id].children.len() as f32 * row_step);
-        output.scrollable_overflow_rect =
-            taffy::ScrollableOverflow::new(rect, overflow.is_reversed());
     }
     output
 }
@@ -883,7 +872,7 @@ impl BoxTree<'_> {
 impl Control {
     /// Whether it has the size of a field or a mark, and not of what is in it.
     pub(crate) fn is_field(&self) -> bool {
-        !matches!(self.kind, Kind::InputButton | Kind::Menu | Kind::List) && !self.fits_text
+        !matches!(self.kind, Kind::InputButton | Kind::Menu) && !self.fits_text
     }
 
     /// Whether its text wraps in the room there is, which it takes its size from.
@@ -912,13 +901,6 @@ impl Control {
         }
     }
 
-    pub(crate) fn selected_rows(&self) -> impl Iterator<Item = usize> + '_ {
-        self.rows
-            .iter()
-            .enumerate()
-            .filter_map(|(i, row)| row.selected.then_some(i))
-    }
-
     /// The size of a menu without its options, and nothing for the other controls.
     pub(crate) fn empty_menu(&self) -> Size<f32> {
         let Some(metrics) = self.metrics.filter(|_| self.kind == Kind::Menu) else {
@@ -934,9 +916,5 @@ impl Control {
     /// Whether its text stops short of an arrow.
     pub(crate) fn has_arrow(&self) -> bool {
         self.native && self.kind == Kind::Menu
-    }
-
-    pub(crate) fn row_height(&self) -> f32 {
-        self.row_height
     }
 }

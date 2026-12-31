@@ -282,7 +282,7 @@ impl Candidate {
         if node.anonymous
             || !match &node.content {
                 Content::Container => true,
-                Content::Control(control) => matches!(control.kind, Kind::List | Kind::Multiline),
+                Content::Control(control) => control.kind == Kind::Multiline,
                 _ => false,
             }
         {
@@ -788,15 +788,8 @@ pub(crate) fn layout(
         let node = &mut tree[id];
         if let Content::Control(control) = &mut node.content {
             let css = node.css.as_ref().expect("styled control");
-            let x = *css.get_overflow_x();
-            let y = *css.get_overflow_y();
             if control.kind == crate::controls::Kind::Multiline {
                 control.set_textarea_gutter(css, theme);
-            } else if control.kind == crate::controls::Kind::List
-                && x == Overflow::Clip
-                && y == Overflow::Clip
-            {
-                use_overflow(node, [Overflow::Hidden, Overflow::Scroll]);
             }
         }
         let bar = Candidate::new(

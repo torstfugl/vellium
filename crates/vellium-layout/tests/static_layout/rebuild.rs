@@ -3477,8 +3477,10 @@ impl Author<'_> {
             return input;
         }
         let select = self.element_in(0, "select");
-        if self.random.below(3) == 0 {
-            self.push(Op::Attribute(select, "size", Some("3".into())));
+        match self.random.below(6) {
+            0 | 1 => self.push(Op::Attribute(select, "size", Some("3".into()))),
+            2 => self.push(Op::Attribute(select, "multiple", Some(String::new()))),
+            _ => {}
         }
         for _ in 0..=self.random.below(4) {
             self.option(select);
@@ -3487,6 +3489,9 @@ impl Author<'_> {
             let group = self.element_in(select, "optgroup");
             self.push(Op::Attribute(group, "label", Some("A group".into())));
             self.option(group);
+        }
+        if self.random.below(4) == 0 {
+            self.element_in(select, "hr");
         }
         select
     }
@@ -3525,8 +3530,14 @@ impl Author<'_> {
                 self.push(Op::Attribute(option, "label", label));
             }
             3 => {
-                let size = self.random.pick(&["1", "2", "5"]);
-                self.push(Op::Attribute(select, "size", on.then(|| size.to_owned())));
+                let either = [
+                    ("size", "1"),
+                    ("size", "2"),
+                    ("size", "5"),
+                    ("multiple", ""),
+                ];
+                let (name, value) = self.random.pick(&either);
+                self.push(Op::Attribute(select, name, on.then(|| value.to_owned())));
             }
             4 => self.push(Op::Attribute(
                 select,
@@ -4885,6 +4896,27 @@ fn a_hidden_container_has_no_size_for_its_pseudo_elements() {
         Op::Style(102, "display", ""),
         Op::Frame(true, true),
         Op::Style(102, "display", "contents"),
+        Op::Frame(true, true),
+    ]);
+}
+
+/// An option in a list box says all of its text, also that of elements which show nothing.
+#[test]
+fn an_option_in_a_list_box_takes_the_text_of_hidden_elements() {
+    check_edits(&[
+        Op::Element(100, "select"),
+        Op::Attribute(100, "multiple", Some(String::new())),
+        Op::Element(101, "option"),
+        Op::Insert(100, 101, 0),
+        Op::Insert(super::BODY, 100, 0),
+        Op::Frame(true, true),
+        Op::Element(102, "b"),
+        Op::Style(102, "display", "none"),
+        Op::Text(103, "hidden".into()),
+        Op::Insert(102, 103, 0),
+        Op::Insert(101, 102, 0),
+        Op::Frame(true, true),
+        Op::Remove(103),
         Op::Frame(true, true),
     ]);
 }
