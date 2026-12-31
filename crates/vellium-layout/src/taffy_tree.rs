@@ -17,7 +17,7 @@ use crate::{
     float_shapes::{FloatBox, float_shape, has_shape},
     limits::{NO_LIMITS, NO_STRETCH},
     results::{Answer, Question, Subgrid},
-    tree::{BoxTree, Content},
+    tree::{BoxTree, Content, Footing},
 };
 
 type CssStyle = Style<Atom>;
@@ -972,6 +972,9 @@ impl LayoutBlockContainer for BoxTree<'_> {
     }
     fn is_group(&self, id: Id) -> bool {
         self.is_segment(id)
+    }
+    fn fits_content(&self, id: Id) -> bool {
+        self[id].footing == Footing::Button
     }
     fn float_shape(
         &self,

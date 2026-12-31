@@ -323,3 +323,24 @@ fn lines_follow_the_shape_of_a_float() {
     assert_eq!(left("shape-outside", "inset(50px 40px 0 0)"), 0.0);
     assert_eq!(left("shape-outside", "margin-box"), 100.0);
 }
+
+/// Its scrollbar alone does not take it below the float.
+#[test]
+fn a_box_that_scrolls_is_beside_a_float_as_wide_as_the_page() {
+    let pack = Fixture::new("body { margin: 0 } div { height: 60px }").pack();
+    let (send, _updates) = resource_channel();
+    let url = "https://app.test/index.html".parse().unwrap();
+    let mut engine = StaticDocument::from_pack(&pack, url, send)
+        .unwrap()
+        .with_visible_scrollbars(true);
+    let mut edits = Edits::new();
+    edits.element(BODY, "div", &[("style", "float: left; width: 100%")]);
+    let beside = edits.element(BODY, "div", &[("style", "overflow: scroll")]);
+    edits.flush(&mut [&mut engine]);
+    let query = Query::BoundingRect(NodeId::from_raw(beside));
+    let QueryValue::Rect(rect) = engine.query(&input(), query).unwrap() else {
+        panic!("a rect");
+    };
+    let width = input().tick.viewport.css.width;
+    assert_eq!([rect.origin.x, rect.origin.y], [width, 0.0]);
+}

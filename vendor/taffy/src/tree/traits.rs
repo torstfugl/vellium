@@ -524,6 +524,13 @@ pub trait LayoutBlockContainer: LayoutPartialTree {
         let _ = node_id;
         false
     }
+
+    /// Vellium: whether a block with an automatic width fits its content, as a button does
+    #[cfg(feature = "float_layout")]
+    fn fits_content(&self, node_id: NodeId) -> bool {
+        let _ = node_id;
+        false
+    }
 }
 
 // --- PRIVATE TRAITS

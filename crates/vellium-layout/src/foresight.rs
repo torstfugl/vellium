@@ -251,7 +251,8 @@ impl BoxTree<'_> {
             return Some(None);
         };
         let is_there = self.take_shaped(&mut inline, false);
-        let can_break = inline.groups.is_empty();
+        // Only the layout knows the places of floats, and the lines beside them.
+        let can_break = inline.groups.is_empty() && !inline.has_floats();
         let shaped = can_break.then(|| inline.lend_shaped()).flatten();
         let shaped = shaped.zip(self[id].css.clone());
         self[id].content = Content::Inline(inline);

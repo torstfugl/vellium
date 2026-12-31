@@ -1309,6 +1309,11 @@ impl Inline {
         objects.any(|object| object.kind == InlineBoxKind::InFlow && object.edge.is_none())
     }
 
+    pub fn has_floats(&self) -> bool {
+        let mut objects = self.objects.iter();
+        objects.any(|object| object.kind == InlineBoxKind::CustomOutOfFlow)
+    }
+
     /// Whether all floats in it are before the text and the other boxes.
     fn starts_with_floats(&self) -> bool {
         let mut objects = self.objects.iter();
@@ -2614,7 +2619,7 @@ impl BoxTree<'_> {
                         continue;
                     }
                     if item.kind == InlineBoxKind::OutOfFlow {
-                        use taffy::{AxisStaticEdge, AxisStaticPosition, OofCandidate};
+                        use taffy::{AlignItems, AxisStaticPosition, Line, OofCandidate};
                         let child = Id::from(item.id as usize);
                         if let Content::InlineMark(mark) = &self[child].content {
                             // Chromium scrolls to a box with something in it.
@@ -2635,13 +2640,18 @@ impl BoxTree<'_> {
                             }
                             continue;
                         }
-                        let position = self[child].style.position;
-                        let side = if layout.is_rtl() {
-                            AxisStaticEdge::End
-                        } else {
-                            AxisStaticEdge::Start
-                        };
+                        let style = &self[child].style;
+                        let position = style.position;
+                        // A box is aligned at its place in the line and by the height
+                        // of that. As in Chromium, it is so in the direction of the line
+                        // and not by what the block says for its items.
+                        let direction = self[id].style.direction;
+                        let [justify, align] = [style.justify_self, style.align_self].map(|own| {
+                            let own = own.unwrap_or(AlignItems::NORMAL);
+                            own.resolve_self_relative(direction, direction, true)
+                        });
                         let mut x = item.x;
+                        let mut height = line.metrics().line_height;
                         let mut y = line.metrics().block_min_coord;
                         let source = layouts[&item.id].3;
                         let (index, relative) = (source.index, source.relative);
@@ -2672,6 +2682,7 @@ impl BoxTree<'_> {
                                         0.0
                                     };
                                 y = metrics.block_min_coord;
+                                height = metrics.line_height;
                             } else if !layout.is_rtl()
                                 && line.break_reason() == parley::BreakReason::Regular
                             {
@@ -2690,8 +2701,19 @@ impl BoxTree<'_> {
                             order: 0,
                             position,
                             static_position: taffy::Point {
-                                x: AxisStaticPosition::from_edge(x, side),
-                                y: AxisStaticPosition::from_edge(y, AxisStaticEdge::Start),
+                                x: AxisStaticPosition::from_alignment(
+                                    justify,
+                                    Line { start: x, end: x },
+                                    layout.is_rtl(),
+                                ),
+                                y: AxisStaticPosition::from_alignment(
+                                    align,
+                                    Line {
+                                        start: y,
+                                        end: y + height,
+                                    },
+                                    false,
+                                ),
                             },
                         };
                         match relative {
@@ -2817,7 +2839,7 @@ impl BoxTree<'_> {
             width: measured_width,
             height: if beside_floats {
                 // Lines start on whole pixels, but floats can end between them.
-                let shown = shown.unwrap_or(line_count);
+                let shown = shown.filter(|_| !goes_on).unwrap_or(line_count);
                 shown.checked_sub(1).map_or(0.0, |last| line_ends[last])
             } else if (shown.is_none() || goes_on) && line_count == layout.len() {
                 layout.height()

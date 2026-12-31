@@ -75,6 +75,8 @@ enum Op {
     Dark(bool),
     /// Has scrollbars take up no room from here on.
     OverlayScrollbars,
+    /// Has other threads shape and break the text, as in a long page.
+    TextThreads,
     /// Reads that make the engine update part of what is pending.
     ReadStyle(u32),
     ReadBox(u32),
@@ -1905,7 +1907,8 @@ impl Model {
             &Op::Resize(width, height) => self.size = Size { width, height },
             &Op::Dark(dark) => self.dark = dark,
             Op::OverlayScrollbars => self.scrollbars = ScrollbarTheme::MacOverlay,
-            Op::ReadStyle(_) | Op::ReadBox(_) | Op::Select(_) | Op::Frame(..) => {}
+            Op::TextThreads | Op::ReadStyle(_) | Op::ReadBox(_) | Op::Select(_) | Op::Frame(..) => {
+            }
         }
         true
     }
@@ -2400,6 +2403,9 @@ fn run(
     paths: &mut Paths,
 ) -> Result<(), Failure> {
     let mut edited = Side::new(pack);
+    if ops.contains(&Op::TextThreads) {
+        edited.engine = edited.engine.with_text_parts(150);
+    }
     let mut model = Model::new();
     edited.adopt(DOCUMENT, &[0, 1]);
     let mut cache = ProjectionCache::default();
@@ -4557,4 +4563,23 @@ fn placeholders_and_backdrops_follow_the_width_of_the_window() {
         Op::Resize(400.0, 480.0),
         Op::Frame(true, true),
     ]);
+}
+
+#[test]
+fn threads_leave_balanced_lines_with_a_float_to_the_layout() {
+    let mut ops = vec![Op::TextThreads];
+    let text = "continues every of continues in every ".repeat(4);
+    // The layout can be first at some of them.
+    for name in (101..601).step_by(10) {
+        ops.extend(block(name, "div", super::BODY, &text));
+        ops.push(Op::Style(name, "text-wrap", "balance"));
+        ops.extend(block(name + 2, "div", name, "in"));
+        ops.push(Op::Style(name + 2, "float", "left"));
+        ops.extend([
+            Op::Text(name + 4, text.clone()),
+            Op::Insert(name, name + 4, 0),
+        ]);
+    }
+    ops.push(Op::Frame(true, true));
+    check_edits(&ops);
 }

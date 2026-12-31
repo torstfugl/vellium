@@ -431,6 +431,16 @@ fn lines_beside_floats_are_as_in_chromium() {
 }
 
 #[test]
+fn aligned_boxes_out_of_the_flow_are_at_their_place_in_the_text() {
+    check_cases(include_str!("static_places.jsonl"));
+}
+
+#[test]
+fn a_button_is_as_wide_as_its_text_where_a_block_is_as_wide_as_the_page() {
+    check_cases(include_str!("buttons.jsonl"));
+}
+
+#[test]
 fn lines_break_where_they_do_in_chromium() {
     check_cases(include_str!("breaks.jsonl"));
 }

@@ -751,7 +751,7 @@ fn compute_inner(
     drop(style);
 
     // 1. Generate items
-    let mut items = generate_item_list(tree, node_id, container_content_box_size);
+    let mut items = generate_item_list(tree, node_id, container_content_box_size, justify_items);
 
     // 2. Compute container width
     let container_outer_width = known_dimensions.width.unwrap_or_else(|| {
@@ -1082,6 +1082,7 @@ fn generate_item_list(
     tree: &impl LayoutBlockContainer,
     node: NodeId,
     node_inner_size: Size<Option<f32>>,
+    justify_items: AlignItems,
 ) -> Vec<BlockItem> {
     tree.child_ids(node)
         .map(|child_node_id| (child_node_id, tree.get_block_child_style(child_node_id)))
@@ -1128,7 +1129,15 @@ fn generate_item_list(
                 is_in_same_bfc,
                 float,
                 clear: child_style.clear(),
-                size_style: child_style.size(),
+                size_style: child_style.size().map_width(|width| {
+                    let stretches =
+                        || child_style.justify_self().unwrap_or(justify_items).keyword == AlignItemsKeyword::Stretch;
+                    if width.is_auto() && tree.fits_content(child_node_id) && !stretches() {
+                        Dimension::fit_content()
+                    } else {
+                        width
+                    }
+                }),
                 size: child_style
                     .size()
                     .maybe_resolve(node_inner_size, |val, basis| tree.calc(val, basis))

@@ -1103,6 +1103,8 @@ impl<'a, 'b> Builder<'a, 'b> {
         let style = Style {
             display: Display::Block,
             direction: self.tree[parent].style.direction,
+            // The `justify-items` of a block is for the boxes in it, not its lines.
+            justify_self: (!has_items).then_some(taffy::AlignSelf::STRETCH),
             ..Default::default()
         };
         let id = self.tree.add(
