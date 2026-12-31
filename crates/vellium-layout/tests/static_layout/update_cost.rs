@@ -263,6 +263,22 @@ fn a_row_of_a_long_table_changes_alone() {
     }
 }
 
+/// The boxes of the rows stay when all of them get a background.
+#[test]
+fn a_background_on_each_row_lays_out_nothing() {
+    let pack = Fixture::new(CSS).pack();
+    for kind in [Kind::Table, Kind::Flex, Kind::Block] {
+        let mut page = Page::new(&pack, kind, 200);
+        for color in ["#def", "transparent"] {
+            for row in &page.rows {
+                page.edits.inline_style(row.node, "background-color", color);
+            }
+            let counts = page.counts();
+            assert_eq!(counts.layouts_recomputed, 0, "{counts}");
+        }
+    }
+}
+
 /// A popover in a cell opens and closes with its row, and leaves the others.
 #[test]
 fn a_popover_in_a_long_table_opens_alone() {

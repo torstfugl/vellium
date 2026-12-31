@@ -177,6 +177,17 @@ pub(crate) struct Escapes {
 }
 
 impl Escapes {
+    /// Whether the height of the box around can move or size something in this one, or
+    /// that box places something.
+    pub fn goes_by_height(&self) -> bool {
+        self.percent
+            || self.absolute
+            || self.fixed
+            || self.placed_absolute
+            || self.placed_fixed
+            || self.top_layer
+    }
+
     /// Whether this is a float, or a box with floats and maybe nothing else.
     fn only_floats(&self) -> bool {
         self.floats && !self.solid

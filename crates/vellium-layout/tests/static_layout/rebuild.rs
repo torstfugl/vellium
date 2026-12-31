@@ -5343,6 +5343,48 @@ fn a_popover_in_a_long_table_leaves_the_other_rows() {
     check_edits(&ops);
 }
 
+/// What is in the middle of a cell is at the same place whatever heights the row had.
+#[test]
+fn a_cell_that_centers_again_rounds_as_a_new_one() {
+    let mut ops = Vec::from([
+        Op::Element(100, "table"),
+        Op::Insert(super::BODY, 100, 0),
+        Op::Element(101, "tr"),
+        Op::Insert(100, 101, 0),
+    ]);
+    ops.extend(block(110, "td", 101, "a"));
+    ops.extend(block(120, "td", 101, "b"));
+    ops.extend(block(130, "h2", 120, "c"));
+    ops.push(Op::Style(130, "margin", "7.3px 0 0.1px"));
+    for height in ["100.3px", "333.7px", "71.9px", "1207.1px", "90.6px"] {
+        ops.push(Op::Style(110, "height", height));
+        ops.push(Op::Frame(true, true));
+    }
+    check_edits(&ops);
+}
+
+/// The table has its height from the cells once it gets one of its own, which leaves
+/// room in them.
+#[test]
+fn a_cell_that_grows_in_a_table_with_a_height_makes_it_higher() {
+    let mut ops = long_table(2);
+    // All there is of it is its margin, which adds nothing to what the cell scrolls.
+    ops.extend([
+        Op::Frame(true, true),
+        Op::Style(100, "height", "100px"),
+        Op::Frame(true, true),
+        Op::Element(150, "div"),
+        Op::Style(150, "margin-top", "20px"),
+        Op::Insert(201, 150, 0),
+        Op::Frame(true, true),
+        Op::Style(150, "margin-top", "70px"),
+        Op::Frame(true, true),
+        Op::Remove(150),
+        Op::Frame(true, true),
+    ]);
+    check_edits(&ops);
+}
+
 /// The table is not built again for them.
 #[test]
 fn children_of_a_box_among_the_rows_are_no_rows() {

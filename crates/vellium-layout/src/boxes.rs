@@ -2,11 +2,11 @@
 use std::{collections::HashMap, rc::Rc};
 
 use parley::VerticalAlign;
-use style::selector_parser::PseudoElement;
 use style::values::{
     generics::counters::{Content as CssContent, ContentItem},
     specified::box_::{DisplayInside, DisplayOutside},
 };
+use style::{properties::ComputedValues, selector_parser::PseudoElement};
 use taffy::prelude::{TaffyAuto, TaffyZero};
 use taffy::{Dimension, Display, Style};
 use vellium_assets::{ElementImage, ImageCatalog, IntrinsicSize, Resources, svg_intrinsic};
@@ -134,10 +134,7 @@ impl<'a, 'b> Builder<'a, 'b> {
         if self.dirty.contains(&owner)
             || node.owner != owner
             || node.epoch == self.tree.boxes.epoch
-            || !node
-                .css
-                .as_ref()
-                .is_some_and(|old| vellium_mirror::makes_same_boxes(old, css))
+            || !same_boxes(&mut self.tree.alike, &node.css, css)
             // The first legend of a fieldset is sized by its own rules.
             || self.document.html_element(owner) == Some("legend")
         {
@@ -1726,13 +1723,12 @@ impl<'a, 'b> Builder<'a, 'b> {
     }
 
     /// Whether the box of a row or row group from before can take a style.
-    fn keeps_part(&self, id: Id, owner: NodeId, css: &Css) -> bool {
+    fn keeps_part(&mut self, id: Id, owner: NodeId, css: &Css) -> bool {
         self.tree.boxes.get(id).is_some_and(|node| {
-            let old = node.css.as_ref();
             node.owner == owner
                 && node.epoch != self.tree.boxes.epoch
                 && matches!(node.content, Content::Part(_))
-                && old.is_some_and(|old| vellium_mirror::makes_same_boxes(old, css))
+                && same_boxes(&mut self.tree.alike, &node.css, css)
         })
     }
 
@@ -2093,6 +2089,27 @@ impl<'a, 'b> Builder<'a, 'b> {
             None
         }
     }
+}
+
+/// Whether pairs of styles make the same boxes, by the addresses of both, which the
+/// entry keeps alive. A change of a class gives many boxes the same pair.
+pub(crate) type Alike = FxHashMap<[*const ComputedValues; 2], ([Css; 2], bool)>;
+
+fn same_boxes(alike: &mut Alike, old: &Option<Css>, new: &Css) -> bool {
+    let Some(old) = old else {
+        return false;
+    };
+    if style::servo_arc::Arc::ptr_eq(old, new) {
+        return true;
+    }
+    let pair = [old, new];
+    let (_, same) = alike
+        .entry(pair.map(|css| &raw const **css))
+        .or_insert_with(|| {
+            let same = vellium_mirror::makes_same_boxes(old, new);
+            (pair.map(Css::clone), same)
+        });
+    *same
 }
 
 /// The number of nodes in a table and its row groups from which on each row gets a

@@ -594,6 +594,9 @@ pub(crate) struct InTable {
     /// The height at a width, with the width that percentages are of and the way the
     /// cell aligns.
     measure: Option<([f32; 2], Align, Measure)>,
+    /// Whether that is from the layout that places what is in the cell. One at
+    /// another height takes the place of it, and the height is found anew.
+    from_placed: bool,
 }
 
 pub(crate) fn compute(tree: &mut BoxTree<'_>, id: Id, input: LayoutInput) -> LayoutOutput {
@@ -920,50 +923,44 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
             }
         })
         .collect();
+    let places = input.run_mode == RunMode::PerformLayout;
+    // Nothing in these cells goes by the height of the row.
+    let as_measured: Vec<bool> = (table.cells.iter().zip(&children))
+        .map(|(cell, &child)| places && !has_height && stays_as_measured(tree, child, cell))
+        .collect();
     let mut measures = Vec::with_capacity(table.cells.len());
-    for ((cell, &child), &by_percent) in table.cells.iter().zip(&children).zip(&percent_padding) {
+    for (order, (cell, &child)) in table.cells.iter().zip(&children).enumerate() {
+        let by_percent = percent_padding[order];
         let width = span_width(cell);
         let basis = if by_percent { measured_width } else { width };
         // The lines that a clamp shows depend on what is before them.
         let known = tree[child].cache.found.as_ref();
         let known = known.filter(|_| tree.clamp.is_none());
-        if let Some((at, align, measure)) = known.and_then(|known| known.in_table.measure)
+        let known = known.map(|known| &known.in_table);
+        let known = known.filter(|known| as_measured[order] || !known.from_placed);
+        if let Some((at, align, measure)) = known.and_then(|known| known.measure)
             && at == [width, basis]
             && align == cell.align
         {
             measures.push(measure);
             continue;
         }
-        // Size-only results are cached without baselines, so cells on the
-        // baseline are measured with a full layout.
-        let run_mode = if cell.align == Align::Baseline {
-            RunMode::PerformLayout
+        let output = if as_measured[order] {
+            tree.compute_child_layout(child, alone(width, basis))
         } else {
-            RunMode::ComputeSize
+            // Size-only results are cached without baselines, so cells on the
+            // baseline are measured with a full layout.
+            let run_mode = if cell.align == Align::Baseline {
+                RunMode::PerformLayout
+            } else {
+                RunMode::ComputeSize
+            };
+            let question = LayoutInput {
+                run_mode,
+                ..alone(width, basis)
+            };
+            measure(tree, child, question)
         };
-        let question = LayoutInput {
-            run_mode,
-            sizing_mode: SizingMode::InherentSize,
-            axis: RequestedAxis::Both,
-            known_dimensions: Size {
-                width: Some(width),
-                height: None,
-            },
-            known_dimensions_are_definite: Size {
-                width: true,
-                height: true,
-            },
-            parent_size: Size {
-                width: Some(basis),
-                height: None,
-            },
-            available_space: Size {
-                width: AvailableSpace::Definite(width),
-                height: AvailableSpace::MaxContent,
-            },
-            vertical_margins_are_collapsible: Line::FALSE,
-        };
-        let output = measure(tree, child, question);
         let node = &tree[child];
         let is_empty = matches!(node.content, Content::Container) && node.children.is_empty();
         let style = &node.style;
@@ -1003,6 +1000,7 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
         };
         let known = &mut tree[child].cache.found.get_or_insert_default().in_table;
         known.measure = Some(([width, basis], cell.align, measure));
+        known.from_placed = as_measured[order];
         measures.push(measure);
     }
     // Cells aligned on the baseline share their first row's baseline.
@@ -1166,12 +1164,10 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
         // table where the cell is taller than its content, as in Chromium.
         let definite = has_height && height > measure.content + 0.01
             || cell.size.height.maybe_resolve(None, resolve).is_some();
-        let mut output = tree.compute_child_layout(
-            child,
+        let question = if as_measured[order] {
+            alone(width, basis)
+        } else {
             LayoutInput {
-                run_mode: RunMode::PerformLayout,
-                sizing_mode: SizingMode::InherentSize,
-                axis: RequestedAxis::Both,
                 known_dimensions: size.map(Some),
                 known_dimensions_are_definite: Size {
                     width: true,
@@ -1182,9 +1178,10 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
                     height: Some(height),
                 },
                 available_space: size.map(AvailableSpace::Definite),
-                vertical_margins_are_collapsible: Line::FALSE,
-            },
-        );
+                ..alone(width, basis)
+            }
+        };
+        let mut output = tree.compute_child_layout(child, question);
         let mut measure = *measure;
         if by_percent {
             let style = &tree[child].style;
@@ -1206,6 +1203,14 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
             Align::Baseline => row_baselines[cell.row]
                 .map_or(0.0, |baseline| (baseline - measure.baseline).max(0.0)),
         };
+        let before = tree[child].content_offset;
+        if before != 0.0 && before != offset {
+            // Going back from the offset before would round what is in the cell twice.
+            let measured = tree[child].cache.measured;
+            tree[child].cache.full = None;
+            output = tree.compute_child_layout(child, question);
+            tree[child].cache.measured |= measured;
+        }
         shift_content(tree, child, offset);
         let style = &tree[child].style;
         let relative = crate::relative_offset(
@@ -1251,7 +1256,14 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
             border,
             margin: Rect::ZERO,
         };
-        let moved = tree[child].layout != layout;
+        let old = tree[child].layout;
+        let moved = old != layout;
+        if old.size != layout.size
+            || old.scrollable_overflow_rect != layout.scrollable_overflow_rect
+        {
+            // Its row can have another height without a new layout of the cell.
+            tree.boxes.mark_laid_out(child);
+        }
         tree.set_unrounded_layout(child, &layout);
         let shift = |baseline: Option<f32>| baseline.map(|baseline| baseline + offset);
         tree[child].baselines = Baselines {
@@ -1329,6 +1341,56 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
         },
     });
     output
+}
+
+/// The question for the layout of a cell at a width, as high as its content is.
+fn alone(width: f32, basis: f32) -> LayoutInput {
+    LayoutInput {
+        run_mode: RunMode::PerformLayout,
+        sizing_mode: SizingMode::InherentSize,
+        axis: RequestedAxis::Both,
+        known_dimensions: Size {
+            width: Some(width),
+            height: None,
+        },
+        known_dimensions_are_definite: Size {
+            width: true,
+            height: false,
+        },
+        parent_size: Size {
+            width: Some(basis),
+            height: None,
+        },
+        available_space: Size {
+            width: AvailableSpace::Definite(width),
+            height: AvailableSpace::MaxContent,
+        },
+        vertical_margins_are_collapsible: Line::FALSE,
+    }
+}
+
+/// Whether what is in a cell is in the same place however high its row is, but for
+/// how the cell aligns it. The layout that measures the cell then is the one that
+/// places what is in it.
+fn stays_as_measured(tree: &BoxTree<'_>, id: Id, cell: &Cell) -> bool {
+    let node = &tree[id];
+    let style = &node.style;
+    let visible = Overflow::Visible;
+    tree.clamp.is_none()
+        && cell.size.height.is_auto()
+        && matches!(node.content, Content::Container)
+        && matches!(style.display, Display::Block | Display::FlowRoot)
+        && style.align_content.keyword == taffy::style::AlignContentKeyword::Normal
+        && (style.overflow.x, style.overflow.y) == (visible, visible)
+        && style.contain == taffy::Contain::NONE
+        && node.hoisted.is_empty()
+        && node.limits.is_none()
+        && node.legend.is_none()
+        && !pads_by_percent(style)
+        && !node
+            .children
+            .iter()
+            .any(|&child| tree[child].escapes.goes_by_height())
 }
 
 /// The size of a cell and its baselines. Those come from a full layout, which the

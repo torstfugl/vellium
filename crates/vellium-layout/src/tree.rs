@@ -23,6 +23,7 @@ use vellium_types::{
 use crate::{
     Css, Id, LayoutCounts,
     anchored::{Anchored, Anchors},
+    boxes::Alike,
     clamp::{Clamp, lines_shown},
     controls, css,
     css::Calcs,
@@ -72,6 +73,7 @@ pub(crate) struct BoxTree<'a> {
     pub lists: Option<Lists>,
     /// Whether the fragments in segments can wait until something needs them.
     pub leaves_late: bool,
+    pub alike: Alike,
     styles: Styles,
 }
 
@@ -640,6 +642,7 @@ impl<'a> BoxTree<'a> {
             foresight: None,
             lists: None,
             leaves_late: false,
+            alike: Alike::default(),
             styles: Styles::default(),
         }
     }
