@@ -1178,12 +1178,7 @@ impl Update<'_> {
             }
             self.adopt(tree, id);
             self.discard(tree, new);
-            for row in std::mem::take(&mut tree.boxes.left_out) {
-                let is_old = |node: &BoxNode| node.epoch != tree.boxes.epoch;
-                if tree.boxes.get(row).is_some_and(is_old) {
-                    self.discard(tree, row);
-                }
-            }
+            self.discard_left_out(tree);
             tree.boxes.touch(id);
             self.rebuilt.push(id);
             self.answering.push(id);
@@ -1223,6 +1218,7 @@ impl Update<'_> {
                 self.discard(tree, child);
             }
         }
+        self.discard_left_out(tree);
         self.spliced.push(Spliced {
             parent: id,
             segments: Vec::new(),
@@ -1472,6 +1468,7 @@ impl Update<'_> {
                 self.discard(tree, id);
             }
         }
+        self.discard_left_out(tree);
         segments.retain(|&id| {
             let node = tree.boxes.get(id);
             node.is_some_and(|node| node.parent == Some(parent))
@@ -1556,6 +1553,16 @@ impl Update<'_> {
             let now = crate::table::in_flex_grid_or_cell(tree, id);
             if self.tables.insert(id, now) != Some(now) {
                 tree.boxes.invalidate(id);
+            }
+        }
+    }
+
+    /// Removes the rows that did not go back into the row groups that were kept.
+    fn discard_left_out(&mut self, tree: &mut BoxTree<'_>) {
+        for row in std::mem::take(&mut tree.boxes.left_out) {
+            let is_old = |node: &BoxNode| node.epoch != tree.boxes.epoch;
+            if tree.boxes.get(row).is_some_and(is_old) {
+                self.discard(tree, row);
             }
         }
     }

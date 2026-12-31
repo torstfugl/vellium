@@ -220,12 +220,27 @@ impl<'a> Geometry<'a> {
     pub fn part_overflow(&self, owner: NodeId, around: FragmentId, rect: Rect) -> Rect {
         let looked = &self.index.looked;
         let mut all = rect;
-        let mut add = |cell: &Fragment| {
+        let mut add = |cell: &Fragment, groups: Point| {
             looked.set(looked.get() + 1);
-            all = union(all, cell.border_box);
+            let mut own = cell.border_box;
             if cell.scroll.is_none() {
-                all = union(all, cell.scrollable_overflow);
+                own = union(own, cell.scrollable_overflow);
             }
+            own.origin = own.origin.offset(groups);
+            all = union(all, own);
+        };
+        // The rows of a long table are in groups, which have a place in it.
+        let groups_around = |cell: &Fragment| {
+            let mut groups = Point::default();
+            let mut parent = cell.parent;
+            while let Some(group) = parent.and_then(|id| self.tree.nodes.get(&id))
+                && group.kind == FragmentKind::Group
+                && group.id != around
+            {
+                groups = groups.offset(group.border_box.origin);
+                parent = group.parent;
+            }
+            (groups, parent == Some(around))
         };
         let mut parts = BTreeSet::from([owner]);
         let mut pending = vec![owner];
@@ -236,8 +251,9 @@ impl<'a> Geometry<'a> {
                 let mut boxes = self.boxes(child).peekable();
                 if boxes.peek().is_some() {
                     boxes.for_each(|cell| {
-                        loose |= cell.parent != Some(around);
-                        add(cell);
+                        let (groups, is_in) = groups_around(cell);
+                        loose |= !is_in;
+                        add(cell, groups);
                     });
                 } else if self.document.is_text(child) {
                     loose |= !is_space(self.document, child);
@@ -256,7 +272,7 @@ impl<'a> Geometry<'a> {
                 child
                     .filter(|child| parts.contains(&child.owner))
                     .into_iter()
-                    .for_each(&mut add);
+                    .for_each(|cell| add(cell, Point::default()));
             }
         }
         all

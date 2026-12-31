@@ -480,3 +480,27 @@ fn a_transform_in_a_long_table_leaves_what_the_other_rows_reach() {
         );
     }
 }
+
+/// The rows are in groups in a long table, and what they reach is in those.
+#[test]
+fn a_row_group_scrolls_as_far_as_its_rows_reach_in_a_long_table() {
+    let pack = Fixture::new(CSS).pack();
+    let deep = "height: 10px; line-height: 90px; font-size: 5px";
+    let measured = [40, 300].map(|count| {
+        let mut rows: Vec<(&str, &[&str])> = vec![("", &["", ""]); count];
+        let cells = ["", ""];
+        rows[count - 2].1 = &cells;
+        let mut page = Page::new(&pack, "", &[("", &rows)]);
+        let inside = page
+            .edits
+            .element(page.cells[2 * count - 3], "div", &[("style", deep)]);
+        page.edits.text(inside, "a");
+        page.edits.flush(&mut [&mut page.engine]);
+        let group = page.groups[0];
+        let [width, height, ..] = sizes(&mut page.engine, &input(), group);
+        let [_, _, _, own] = page.offsets(group);
+        [width, height - own]
+    });
+    assert!(measured[0][1] > 40, "{measured:?}");
+    assert_eq!(measured[0], measured[1]);
+}

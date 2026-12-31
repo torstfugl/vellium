@@ -5401,6 +5401,25 @@ fn children_of_a_box_among_the_rows_are_no_rows() {
     check_edits(&ops);
 }
 
+/// The box around a table without an element of its own is filled again, and the row
+/// group keeps its box. The rows from before do not stay behind.
+#[test]
+fn a_row_group_that_stays_leaves_no_old_rows() {
+    let mut ops = long_table(80);
+    ops.extend([
+        Op::Element(150, "div"),
+        Op::Insert(super::BODY, 150, 0),
+        Op::Insert(150, 101, 0),
+        Op::Style(101, "opacity", "0.5"),
+        Op::Frame(true, true),
+        Op::Style(241, "height", "90px"),
+        Op::Frame(true, true),
+        Op::Remove(240),
+        Op::Frame(true, true),
+    ]);
+    check_edits(&ops);
+}
+
 /// A legend is not among what the fieldset lays out as its other contents.
 #[test]
 fn a_legend_reaches_as_far_as_what_moves_in_it() {
