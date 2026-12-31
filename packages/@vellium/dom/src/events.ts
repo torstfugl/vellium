@@ -451,14 +451,12 @@ export class EventTarget {
       listeners.set(this, groups);
     }
     let list = groups.get(type);
-    if (list === undefined) {
-      list = [];
-      groups.set(type, list);
-    }
-    if (list.some((entry) => entry.callback === callback && entry.capture === capture)) return;
+    if (list?.some((entry) => entry.callback === callback && entry.capture === capture)) return;
 
     const listener: Listener = { callback, capture, passive, once, signal: signal ?? null, removed: false };
-    list.push(listener);
+    // Most lists have one, and V8 makes room for 17 in one that grows.
+    if (list === undefined) groups.set(type, list = [listener]);
+    else list.push(listener);
     if (signal !== undefined) {
       const owned = list;
       listener.abort = () => remove(this, type, owned, listener);

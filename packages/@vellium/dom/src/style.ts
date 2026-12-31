@@ -4,7 +4,7 @@ import { DOMException } from "./events.js";
 import { createRecords } from "./records.js";
 
 type Declaration = { value: string; important: boolean };
-export type StyleChanges = ReadonlyMap<string, Declaration>;
+export type StyleChanges = readonly (readonly [name: string, declaration: Declaration])[];
 export type InlineStyle = {
   /** Tells owners apart in `written`, without keeping them alive. */
   serial?: number;
@@ -255,7 +255,7 @@ export class CSSStyleDeclaration {
     for (const key of parse(owner).keys()) {
       if (!next.has(key)) changes.set(key, { value: "", important: false });
     }
-    owner.commit(serialize(next), changes);
+    owner.commit(serialize(next), [...changes]);
   }
 
   get length(): number {
@@ -297,7 +297,7 @@ export class CSSStyleDeclaration {
     values.set(name, declaration);
     const text = serialize(values);
     written = survives(name, parsed) ? { serial: owner.serial ??= nextSerial++, text, values } : undefined;
-    owner.commit(text, new Map([[name, declaration]]));
+    owner.commit(text, [[name, declaration]]);
   }
 
   removeProperty(name: string): string {
@@ -307,7 +307,7 @@ export class CSSStyleDeclaration {
     const old = values.get(name);
     if (old === undefined) return "";
     values.delete(name);
-    owner.commit(serialize(values), new Map([[name, { value: "", important: false }]]));
+    owner.commit(serialize(values), [[name, { value: "", important: false }]]);
     return old.value;
   }
 }

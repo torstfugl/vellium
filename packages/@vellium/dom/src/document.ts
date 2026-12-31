@@ -1429,7 +1429,7 @@ class ElementStyle implements InlineStyle {
     const journal = journalFor(element);
     if (journal !== null) {
       // Without a change to a property, only selectors see the new text.
-      if (changes.size === 0 && text !== oldValue) journal.record(Opcode.SetAttr, nodeId(element), journal.intern(AtomKind.Attribute, "style"), text);
+      if (changes.length === 0 && text !== oldValue) journal.record(Opcode.SetAttr, nodeId(element), journal.intern(AtomKind.Attribute, "style"), text);
       for (const [name, declaration] of changes) {
         const property = journal.intern(AtomKind.CssProperty, name);
         journal.record(Opcode.SetStyle, nodeId(element), property, declaration.value, declaration.important ? STYLE_IMPORTANT : 0);
