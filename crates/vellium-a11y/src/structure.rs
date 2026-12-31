@@ -69,7 +69,7 @@ struct Around {
     disabled: bool,
 }
 
-fn ancestors(doc: &Document, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+pub(crate) fn ancestors(doc: &Document, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
     std::iter::successors(doc.composed_parent(id), |&id| doc.composed_parent(id))
 }
 

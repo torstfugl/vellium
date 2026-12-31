@@ -1686,3 +1686,35 @@ fn a_flat_item_at_the_end_of_a_segment_does_not_overflow() {
         assert_eq!(counts.stacks_segmented, 1, "{last}: {counts}");
     }
 }
+
+/// The heights are Chromium's, and the same as in a short list.
+#[test]
+fn a_block_in_a_long_stack_is_limited_by_the_height_of_its_container() {
+    let pack = Fixture::new(CSS).pack();
+    for count in [5, 130] {
+        for (height, limit, expected) in [
+            ("height: 12px", "max-height: stretch", 12.0),
+            ("height: 50px", "min-height: stretch", 50.0),
+            ("", "max-height: stretch", 20.0),
+        ] {
+            let (send, _updates) = resource_channel();
+            let url = "https://app.test/index.html".parse().unwrap();
+            let mut engine = StaticDocument::from_pack(&pack, url, send).unwrap();
+            let mut edits = Edits::new();
+            let stack = edits.element(super::BODY, "div", &[("style", height)]);
+            let mut blocks = Vec::new();
+            for index in 0..count {
+                let style = if index == count / 2 { limit } else { "" };
+                let block = edits.element(stack, "div", &[("style", style)]);
+                edits.text(block, "a");
+                blocks.push(block);
+            }
+            edits.flush(&mut [&mut engine]);
+            let query = Query::BoundingRect(NodeId::from_raw(blocks[count / 2]));
+            let QueryValue::Rect(rect) = engine.query(&input(), query).unwrap() else {
+                panic!("a rect");
+            };
+            assert_eq!(rect.size.height, expected, "{count} blocks, {limit}");
+        }
+    }
+}

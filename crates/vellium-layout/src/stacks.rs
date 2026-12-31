@@ -14,6 +14,7 @@ use vellium_types::fragment::FragmentKind;
 
 use crate::{
     Id,
+    limits::Limits,
     markers::has_number,
     reach::{FlowEnd, scrolls},
     splice,
@@ -1014,6 +1015,7 @@ pub(crate) fn escapes(tree: &BoxTree<'_>, id: Id) -> Escapes {
             }
             _ => {
                 takes_percent_of_height(style)
+                    || node.limits.is_some_and(Limits::stretch_height)
                     || node
                         .movers
                         .iter()

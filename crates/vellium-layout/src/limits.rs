@@ -141,6 +141,11 @@ impl Limits {
     fn stretches(self) -> bool {
         self.stretches != NO_STRETCH
     }
+
+    /// Whether one of them is the height of the container.
+    pub fn stretch_height(self) -> bool {
+        self.stretches.min.height || self.stretches.max.height
+    }
 }
 
 impl BoxNode {

@@ -1172,16 +1172,20 @@ fn an_inline_box_is_as_wide_as_the_box_around_its_blocks() {
 #[test]
 fn a_textarea_without_a_box_follows_the_text_in_it() {
     let pack = Fixture::new(CSS).pack();
-    let mut text = 0;
+    let mut texts = [0; 2];
     let mut scene = Scene::new(&pack, |edits| {
         let select = edits.element(super::BODY, "select", &[]);
         let area = edits.element(select, "textarea", &[]);
         edits.text(area, "one");
-        text = edits.text(area, "two");
+        // Script can put elements in there.
+        let inside = edits.element(area, "b", &[]);
+        texts = [area, inside].map(|parent| edits.text(parent, "two"));
     });
-    for value in ["", "three", " "] {
-        scene.edits.set_text(text, value);
-        scene.update();
+    for text in texts {
+        for value in ["", "three", " "] {
+            scene.edits.set_text(text, value);
+            scene.update();
+        }
     }
 }
 

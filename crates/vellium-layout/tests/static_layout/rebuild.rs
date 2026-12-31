@@ -4851,3 +4851,39 @@ fn a_limit_by_content_leaves_out_the_tracks_of_a_subgrid() {
     ]);
     check_edits(&ops);
 }
+
+/// The box around the anchor takes the place that the one beside it had.
+#[test]
+fn an_absolute_popover_in_a_line_is_beside_an_anchor_after_it() {
+    let beside = [
+        ("display", "inline-table"),
+        ("position", "absolute"),
+        ("position-anchor", "--a"),
+        ("position-area", "span-all bottom"),
+    ];
+    let mut ops = vec![Op::Rule(
+        1,
+        0,
+        "",
+        ":nth-child(2n + 1)".into(),
+        beside.to_vec(),
+    )];
+    let mut put = |parent, name, before| {
+        ops.extend([Op::Element(name, "div"), Op::Insert(parent, name, before)]);
+    };
+    put(super::BODY, 101, 0);
+    for name in [102, 103, 104] {
+        put(101, name, 0);
+    }
+    put(104, 105, 0);
+    ops.extend([
+        Op::Style(105, "anchor-name", "--a"),
+        Op::State(103, true, ElementState::POPOVER_OPEN),
+        Op::Frame(true, true),
+        Op::Element(106, "div"),
+        Op::Style(106, "position", "relative"),
+        Op::Insert(101, 106, 102),
+        Op::Frame(true, true),
+    ]);
+    check_edits(&ops);
+}

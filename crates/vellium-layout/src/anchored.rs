@@ -498,11 +498,13 @@ impl Anchors {
             })
     }
 
+    /// Takes note of an element in the top layer that gets a box, wherever that is.
+    pub fn note_layer(&mut self, owner: NodeId) {
+        self.layered.insert(owner);
+    }
+
     /// Takes note of a new box.
     pub fn note(&mut self, id: Id, node: &BoxNode) {
-        if node.in_top_layer {
-            self.layered.insert(node.owner);
-        }
         // Hardly any box has something to do with anchors.
         let is_plain = !matches!(node.content, Content::Inline(_)) && node.movers.is_empty();
         if is_plain && node.anchored.is_none() && node.css.as_ref().is_none_or(|css| !is_noted(css))

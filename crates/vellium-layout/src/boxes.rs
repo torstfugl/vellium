@@ -162,8 +162,12 @@ impl<'a, 'b> Builder<'a, 'b> {
         let id = self
             .kept(owner, &css)
             .unwrap_or_else(|| self.new_box(owner, css));
-        self.tree[id].in_top_layer = self.document.top_layer_order(owner).is_some()
-            && self.tree[id].style.position == taffy::Position::Fixed;
+        let is_layered = self.document.top_layer_order(owner).is_some();
+        if is_layered {
+            self.tree.anchors.note_layer(owner);
+        }
+        self.tree[id].in_top_layer =
+            is_layered && self.tree[id].style.position == taffy::Position::Fixed;
         self.principals.insert(owner, id);
         self.note_inline(id, false);
         id

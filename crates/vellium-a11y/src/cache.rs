@@ -25,7 +25,7 @@ use crate::{
     is_field,
     names::{FILE_NAME, Names, Owned, control_value, pseudo_text},
     roles,
-    structure::{Made, Tree},
+    structure::{Made, Tree, ancestors},
 };
 
 #[derive(Debug, Default)]
@@ -205,7 +205,7 @@ impl ProjectionCache {
         }
         // The text in a textarea is its value until someone types in it.
         let areas = self.dirty.iter().filter(|&&id| doc.is_text(id));
-        let areas = areas.filter_map(|&id| doc.parent(id));
+        let areas = areas.flat_map(|&id| ancestors(doc, id));
         let areas = areas.filter(|&id| doc.html_element(id) == Some("textarea"));
         self.dirty.extend(areas.collect::<Vec<_>>());
         // A text gets a node or loses it, as one that is put in or taken out.
