@@ -6832,13 +6832,13 @@ function adoptSubtree(targetDoc: Document, root: Node): void {
 }
 
 /** The state of a node that is an element or text in no tree and can go into
- * an element of the same document. */
+ * an element or fragment of the same document. */
 function newChildState(parent: Node, child: Node): NodeState | undefined {
   const state = nodes.find(child);
   const parentState = nodeState(parent);
   if (state === undefined || state.type !== ELEMENT && state.type !== TEXT || state.parent !== null ||
-      parentState.type !== ELEMENT || state.owner !== parentState.owner ||
-      parentState.reacts && implementsNode(parent, HTMLStyleElement)) return undefined;
+      parentState.type !== ELEMENT && (parentState.type !== NodeType.DocumentFragment || parentState.host !== undefined) ||
+      state.owner !== parentState.owner || parentState.reacts && implementsNode(parent, HTMLStyleElement)) return undefined;
   const holds = state.children !== undefined || state.shadow !== undefined ? shadowIncludingContains(child, parent) : child === parent;
   return holds ? undefined : state;
 }
@@ -6891,7 +6891,7 @@ function replaceWithNew(parent: Node, child: Node, old: Node): boolean {
 }
 
 /**
- * Inserts an element or text that is in no tree into an element of the same
+ * Inserts an element or text that is in no tree into an element or fragment of the same
  * document, as a framework does for each node it makes. Returns whether it
  * did: `mutate` handles, and rejects, everything else.
  */
@@ -6929,19 +6929,28 @@ function insertNew(parent: Node, child: Node, before: Node | null): boolean {
   return true;
 }
 
+/** Whether what is put into a node can change what a select has selected. */
+function inSelect(parent: Node): boolean {
+  for (let node: Node | null = parent; node !== null; node = nodeState(node).parent) {
+    if (implementsNode(node, HTMLSelectElement)) return true;
+  }
+  return false;
+}
+
 /**
- * Moves the children of a fragment into an element of the same document at
+ * Moves the children of a fragment into an element or fragment of the same document at
  * once, as `mutate` does one by one. Returns whether it did. It takes only
- * fragments of plain nodes, and only while nothing watches the tree.
+ * fragments of plain nodes.
  */
 function insertFragment(parent: Node, fragment: Node, before: Node | null): boolean {
   const state = nodes.find(fragment);
   const parentState = nodeState(parent);
-  if (state?.type !== NodeType.DocumentFragment || state.host !== undefined || state.reacts || !state.children?.length ||
-      parentState.type !== ELEMENT || parentState.reacts && implementsNode(parent, HTMLStyleElement) ||
+  if (state?.type !== NodeType.DocumentFragment || state.host !== undefined || state.reacts ||
+      parentState.type !== ELEMENT && (parentState.type !== NodeType.DocumentFragment || parentState.host !== undefined) || parentState.reacts && implementsNode(parent, HTMLStyleElement) ||
       state.owner !== parentState.owner || before !== null && nodes.find(before)?.parent !== parent ||
-      made.selects || feedsSlots(parentState) || customElementsActive.enabled || observing.started || hasNodeIterators() ||
+      made.selects && inSelect(parent) || feedsSlots(parentState) || customElementsActive.enabled || hasNodeIterators() ||
       shadowIncludingContains(fragment, parent)) return false;
+  if (!state.children?.length) return true;
   const journal = journalFor(parent);
   const tracker = journal?.nodes;
   if (tracker !== undefined) {
@@ -6952,12 +6961,17 @@ function insertFragment(parent: Node, fragment: Node, before: Node | null): bool
   const siblings = childList(parent, parentState) ?? (parentState.children = []);
   const index = before === null ? siblings.length : childIndex(before);
   for (const child of moved) {
+    observeDetachedSubtree(child, fragment);
     rangesBeforeRemove(child, fragment, 0);
     journal?.record(Opcode.Remove, state.id, nodeState(child).id, 0);
   }
   matchVersion++;
   state.children = [];
   childListChanged(state);
+  if (observing.started) {
+    queueMutation(fragment, { type: "childList", added: [], removed: moved, previous: null, next: null });
+    queueMutation(parent, { type: "childList", added: moved, removed: [], previous: siblings[index - 1] ?? null, next: before });
+  }
   const after = siblings.splice(index);
   for (const [offset, child] of moved.entries()) {
     const childState = nodeState(child);

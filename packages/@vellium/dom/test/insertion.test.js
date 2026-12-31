@@ -80,6 +80,10 @@ function edit(seed, { add, text }, fragments = false) {
           nodes.push(item);
         }
         child = fragment;
+        if (observer !== undefined && next(3) === 0) {
+          nodes.push(fragment);
+          observer.observe(fragment, { childList: true, subtree: next(2) === 0 });
+        }
         if (next(2) === 0) range.setStart(fragment, next(fragment.childNodes.length + 1));
         else range.setStart(parent, next(children.length + 1));
       }
