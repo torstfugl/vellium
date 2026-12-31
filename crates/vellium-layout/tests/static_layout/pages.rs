@@ -192,10 +192,30 @@ pub(super) fn check(pages: &[Page<'_>]) {
     assert!(wrong.is_empty(), "\n{wrong}");
 }
 
+/// The numbers for ideographs, kana, hangul and signs on Linux are for these fonts.
+fn require_fonts_for_ideographs() {
+    use parley::fontique::{Collection, FallbackKey, Script};
+
+    let mut fonts = Collection::default();
+    let has_signs = fonts.family_id("DejaVu Sans").is_some();
+    let han = FallbackKey::new(Script::from_bytes(*b"Hani"), None);
+    let first = fonts.fallback_families(han).next();
+    let found = first.and_then(|id| fonts.family_name(id));
+    assert!(
+        has_signs && found == Some("WenQuanYi Zen Hei"),
+        "these cases need DejaVu Sans, and WenQuanYi Zen Hei as the font for ideographs, which \
+         is {found:?} here: install fonts-dejavu-core and fonts-wqy-zenhei"
+    );
+}
+
 /// Each line of the file has markup and what Chromium measures for it: the
 /// numbers of `measure_element` for all elements, and then those of
 /// `characters` for all texts. `new-pages.mjs --record` writes them.
 fn check_cases(cases: &str) {
+    let needs_other_fonts = |text: &str| text.contains(|char| char >= '\u{2e80}');
+    if cfg!(target_os = "linux") && needs_other_fonts(cases) {
+        require_fonts_for_ideographs();
+    }
     let mut wrong = String::new();
     for case in cases.lines() {
         let case: Value = serde_json::from_str(case).unwrap();
@@ -210,8 +230,7 @@ fn check_cases(cases: &str) {
         );
         // The system has the font of ideographs, and the numbers are for one on
         // Linux. Elsewhere only boxes for one character have the same lines.
-        let has_other_fonts =
-            !cfg!(target_os = "linux") && markup.contains(|char| char >= '\u{2e80}');
+        let has_other_fonts = !cfg!(target_os = "linux") && needs_other_fonts(markup);
         if has_other_fonts && !markup.contains("width: 1px") {
             continue;
         }

@@ -71,7 +71,8 @@ jobs:
             libfontconfig1-dev \
             libclang-dev \
             fonts-dejavu-core \
-            fonts-liberation
+            fonts-liberation \
+            fonts-wqy-zenhei
           icd="$(find /usr/share/vulkan/icd.d /etc/vulkan/icd.d -maxdepth 1 -name '*lvp*.json' 2>/dev/null | head -n 1 || true)"
           if [ -z "$icd" ] || [ ! -r "$icd" ]; then
             echo "ERROR: lavapipe Vulkan ICD JSON not found" >&2
