@@ -1,0 +1,11 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<!-- How far a focus scrolls to transformed and sticky boxes. -->
+<meta charset=utf-8>
+<style>body{margin:0}.s{width:200px;height:100px;overflow:auto;position:relative}button{width:50px;height:20px;padding:0;border:0;display:block}.r{position:absolute;top:0;left:0}</style>
+<div class=s id=a><div style="height:1000px"></div><button class=r style="transform:translateY(300px)">x</button></div>
+<div class=s id=b><div style="height:1000px"></div><div class=r style="transform:translateY(300px) scale(2)"><button>x</button></div></div>
+<div class=s id=c><div style="height:300px"></div><div style="position:sticky;top:0;height:20px"><button>x</button></div><div style="height:1000px"></div></div>
+<div class=s id=d><div style="height:300px"></div><div class=s style="width:150px;height:60px"><div style="height:500px"></div><button>x</button></div><div style="height:1000px"></div></div>
+<div class=s id=e style="transform:scale(.5)"><div style="height:300px"></div><button>x</button><div style="height:1000px"></div></div>
+<script>addEventListener("load",()=>{window.result=[];for(const [i,t] of [["a",0],["a",250],["a",230],["a",310],["a",600],["b",0],["b",290],["c",0],["c",500],["c",250],["d",0],["d",280],["d",900],["e",0],["e",280],["e",230],["e",800]]){const s=document.getElementById(i),q=s.querySelector(".s");document.activeElement.blur();if(q)q.scrollTop=0;s.scrollTop=t;scrollTo(0,0);s.querySelector("button").focus();window.result.push([i,t,s.scrollTop,q?.scrollTop,scrollY])}})</script>

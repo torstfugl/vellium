@@ -492,7 +492,11 @@ impl Emitter<'_, '_> {
                         text.rect.origin.x = text.rect.origin.x.min(piece.rect.origin.x);
                         text.rect.size.width += piece.rect.size.width;
                     }
-                    None => pieces.push(piece),
+                    // As in Chromium, there is none in a paragraph without a width.
+                    None if self.fragments.nodes[&line].border_box.size.width > 0.0 => {
+                        pieces.push(piece);
+                    }
+                    None => {}
                 }
             }
             let mut extras = Vec::new();

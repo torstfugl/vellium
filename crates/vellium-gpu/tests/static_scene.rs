@@ -3461,7 +3461,8 @@ fn fractional_rounded_borders_snap_to_single_device_rows() {
     };
     let visible = scene.commit(ResourceSeq(0));
     let hit = vellium_paint::HitSnapshot::new(&visible);
-    assert!(vellium_paint::hit_test(&hit, point(31.0, 4.2)).is_none());
+    // As in Chromium, a hit takes the pixel from the point on.
+    assert!(vellium_paint::hit_test(&hit, point(31.0, 3.3)).is_none());
     assert!(vellium_paint::hit_test(&hit, point(31.0, 4.5)).is_some());
     let image = scene.render(&mut gpu, ResourceSeq(0)).unwrap();
     assert_eq!(image.at(31, 3), WHITE);
@@ -3505,8 +3506,9 @@ fn box_edges_and_clips_round_half_pixels_up_without_moving_hits() {
     scene.add(ROOT, Rect::new(9.0, 30.0, 49.0, 15.0), clipped);
     let frame = scene.commit(ResourceSeq(0));
     let hit = vellium_paint::HitSnapshot::new(&frame);
-    for y in [17.0, 37.0] {
-        assert!(vellium_paint::hit_test(&hit, point(9.25, y)).is_none());
+    // As in Chromium, a box takes the pixels it touches and a clip path does not.
+    for (y, outside) in [(17.0, 8.4), (37.0, 9.25)] {
+        assert!(vellium_paint::hit_test(&hit, point(outside, y)).is_none());
         assert!(vellium_paint::hit_test(&hit, point(9.75, y)).is_some());
     }
     let pixels = scene.render(&mut gpu, ResourceSeq(0)).unwrap();

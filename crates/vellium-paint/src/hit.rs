@@ -425,7 +425,7 @@ fn region_contains(
                         .presented_bounds(region.shape.rect, state)
                         .contains(local)
             }
-            None => rounded_contains(region.shape, local),
+            None => properties.in_box(region.shape, region.props.transform, point, local),
         })
         && properties.inside_clip(region.props.clip, point)
 }
@@ -474,13 +474,33 @@ impl ResolvedHitProperties {
             .is_some_and(|nearer| nearer > COPLANAR)
     }
 
+    /// Whether a box takes a point, which is `local` in its space. As in
+    /// Chromium, a box takes every pixel that it touches.
+    fn in_box(
+        &self,
+        shape: RoundedRect,
+        space: crate::TransformId,
+        point: Point,
+        local: Point,
+    ) -> bool {
+        rounded_contains(shape, local)
+            || self.inverse[space.0 as usize]
+                .and_then(|inverse| inverse.pixel(point, local))
+                .is_some_and(|pixel| touches(shape.rect, &pixel) && rounded_touches(shape, &pixel))
+    }
+
     fn inside_clip(&self, mut clip: ClipId, point: Point) -> bool {
         while clip != ClipId(0) {
             let node = &self.clips[clip.0 as usize];
             if let Some(shape) = &node.shape
                 && !self.inverse[node.space.0 as usize]
                     .and_then(|inverse| inverse.project(point))
-                    .is_some_and(|local| clip_contains(shape, local))
+                    .is_some_and(|local| match shape {
+                        ClipShape::RoundedRect(shape) if node.overflow => {
+                            self.in_box(*shape, node.space, point, local)
+                        }
+                        shape => clip_contains(shape, local),
+                    })
             {
                 return false;
             }
@@ -683,6 +703,26 @@ impl InversePlane {
         ))
     }
 
+    /// The pixel that has a point at its top left corner, which is at `local`.
+    fn pixel(self, point: Point, local: Point) -> Option<[Point; 4]> {
+        let [[a, b, _], [c, d, _], last] = self.0;
+        let moves_only = [a, b, c, d] == [1.0, 0.0, 0.0, 1.0] && last == [0.0, 0.0, 1.0];
+        let corner = |x, y| {
+            let by = Point { x, y };
+            if moves_only {
+                Some(local.offset(by))
+            } else {
+                self.project(point.offset(by))
+            }
+        };
+        Some([
+            local,
+            corner(1.0, 0.0)?,
+            corner(1.0, 1.0)?,
+            corner(0.0, 1.0)?,
+        ])
+    }
+
     pub fn project(self, point: Point) -> Option<Point> {
         let x = f64::from(point.x);
         let y = f64::from(point.y);
@@ -745,25 +785,94 @@ fn clip_contains(shape: &ClipShape, point: Point) -> bool {
     }
 }
 
-fn rounded_contains(shape: RoundedRect, point: Point) -> bool {
+/// The rounded corners of a box, each with a map to where its ellipse is the
+/// unit circle.
+fn corners(shape: RoundedRect) -> impl Iterator<Item = (Rect, impl Fn(Point) -> Point)> {
     let rect = shape.rect;
-    if !rect.contains(point) {
+    let (left, top) = (rect.origin.x, rect.origin.y);
+    let (right, bottom) = (rect.max_x(), rect.max_y());
+    [
+        (left, top, 1.0, 1.0),
+        (right, top, -1.0, 1.0),
+        (right, bottom, -1.0, -1.0),
+        (left, bottom, 1.0, -1.0),
+    ]
+    .into_iter()
+    .zip(shape.radii)
+    .filter(|(_, radius)| radius.width > 0.0 && radius.height > 0.0)
+    .map(|((x, y, across, down), radius)| {
+        let (width, height) = (radius.width, radius.height);
+        let from = |at: f32, side: f32, size: f32| if side > 0.0 { at } else { at - size };
+        let bounds = Rect::new(from(x, across, width), from(y, down, height), width, height);
+        (bounds, move |point: Point| Point {
+            x: 1.0 - across * (point.x - x) / width,
+            y: 1.0 - down * (point.y - y) / height,
+        })
+    })
+}
+
+fn rounded_contains(shape: RoundedRect, point: Point) -> bool {
+    shape.rect.contains(point)
+        && corners(shape).all(|(_, to_circle)| {
+            let Point { x, y } = to_circle(point);
+            x <= 0.0 || y <= 0.0 || x * x + y * y <= 1.0
+        })
+}
+
+fn sides(quad: &[Point; 4]) -> [(Point, Point); 4] {
+    [0, 1, 2, 3].map(|side| (quad[side], quad[(side + 1) % 4]))
+}
+
+/// Whether two convex shapes share some area, for one of their sides at a time.
+fn touches(rect: Rect, quad: &[Point; 4]) -> bool {
+    // A turned box is not at whole pixels to the last bit.
+    const NONE: f32 = 1e-3;
+    if quad.iter().all(|point| point.x <= rect.origin.x + NONE)
+        || quad.iter().all(|point| point.y <= rect.origin.y + NONE)
+        || quad.iter().all(|point| point.x >= rect.max_x() - NONE)
+        || quad.iter().all(|point| point.y >= rect.max_y() - NONE)
+    {
         return false;
     }
-    let corners = [
-        (point.x - rect.origin.x, point.y - rect.origin.y),
-        (rect.max_x() - point.x, point.y - rect.origin.y),
-        (rect.max_x() - point.x, rect.max_y() - point.y),
-        (point.x - rect.origin.x, rect.max_y() - point.y),
-    ];
-    corners
+    let (left, top) = (rect.origin.x, rect.origin.y);
+    let (right, bottom) = (rect.max_x(), rect.max_y());
+    let of_rect = [(left, top), (right, top), (right, bottom), (left, bottom)];
+    let of_quad = quad.map(|point| (point.x, point.y));
+    sides(quad)
+        .map(|(a, b)| (b.y - a.y, a.x - b.x))
         .into_iter()
-        .zip(shape.radii)
-        .all(|((x, y), radius)| {
-            x >= radius.width
-                || y >= radius.height
-                || (1.0 - x / radius.width).powi(2) + (1.0 - y / radius.height).powi(2) <= 1.0
+        .all(|(x, y)| {
+            let range = |points: &[(f32, f32); 4]| {
+                let along = points.map(|(px, py)| px * x + py * y);
+                let min = along.into_iter().fold(f32::INFINITY, f32::min);
+                (min, along.into_iter().fold(f32::NEG_INFINITY, f32::max))
+            };
+            let (a, b) = (range(&of_rect), range(&of_quad));
+            a.0 < b.1 && b.0 < a.1
         })
+}
+
+/// Whether a pixel reaches into the ellipse of every corner that it is at.
+fn rounded_touches(shape: RoundedRect, pixel: &[Point; 4]) -> bool {
+    corners(shape).all(|(bounds, to_circle)| {
+        if !touches(bounds, pixel) {
+            return true;
+        }
+        let sides = sides(&pixel.map(to_circle));
+        let turns = sides.map(|(a, b)| a.x * b.y - a.y * b.x);
+        turns.iter().all(|turn| *turn >= 0.0)
+            || turns.iter().all(|turn| *turn <= 0.0)
+            || sides.iter().any(|(a, b)| {
+                let (dx, dy) = (b.x - a.x, b.y - a.y);
+                let length = dx * dx + dy * dy;
+                let along = if length > 0.0 {
+                    (-(a.x * dx + a.y * dy) / length).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                (a.x + along * dx).hypot(a.y + along * dy) <= 1.0
+            })
+    })
 }
 
 pub(crate) fn element_target(mirror: &dyn MirrorRead, mut id: NodeId) -> Option<NodeId> {

@@ -1,0 +1,8 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<!-- The box of an inline element around another one. -->
+<meta charset=utf-8>
+<style>html{font:14px/20px Liberation Sans}body{margin:0}p{margin:0;line-height:40px}</style><body><script>
+const kids={};for(const [f,fs] of Object.entries({same:"",mono:"font-family:Liberation Mono;",monosp:"font-family:monospace;",serif:"font-family:Liberation Serif;",big:"font-size:20px;",small:"font-size:10px;",small13:"font-size:13px;",lh:"line-height:10px;",lhn:"line-height:normal;",bold:"font-weight:700;"}))for(const [d,ds] of Object.entries({plain:"",bg:"background:red",pad:"padding:4px",brd:"border:5px solid"}))kids[f+" "+d]=fs+ds;
+result=[];for(const [n,k] of Object.entries(kids)){const p=document.createElement("p");p.innerHTML=`<span><b style="font-weight:400;${k}">x</b></span>`;document.body.append(p);const q=e=>{const r=e.getBoundingClientRect();return [r.y-p.getBoundingClientRect().y,r.height].map(v=>+v.toFixed(1)).join("+")};const a=q(p.firstChild),b=q(p.firstChild.lastChild);result.push(n+" outer "+a+" inner "+b+(a===b?"  COVERS":""))}
+</script>

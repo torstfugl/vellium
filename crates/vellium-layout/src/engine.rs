@@ -7,7 +7,7 @@ use std::{
     time::Instant,
 };
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use style::{
     device::servo::MediaData, queries::values::PrefersColorScheme,
     servo::media_features::PointerCapabilities,
@@ -1398,6 +1398,7 @@ impl DocumentEngine for StaticDocument<'_> {
                 self.repaint = true;
             }
         }
+        let moves = |record: &Record| matches!(record.op, Opcode::Insert | Opcode::Remove);
         let moves_paths = |record: &Record| {
             matches!(
                 record.op,
@@ -1412,6 +1413,14 @@ impl DocumentEngine for StaticDocument<'_> {
         let paths = &mut self.snapshot.nodes.event_paths;
         if paths.is_none() || batch.records.iter().any(moves_paths) {
             *paths = Some(next_generation());
+        }
+        if self.scroll.remembers() {
+            let records = batch.records.iter();
+            let moved = records.filter(|record| moves(record));
+            let moved: FxHashSet<_> = moved.map(|record| NodeId::from_raw(record.b)).collect();
+            if !moved.is_empty() {
+                self.scroll.start_over(&self.document, &moved);
+            }
         }
         self.start_image_sources();
         self.publish_resources(mutations)?;

@@ -23,6 +23,8 @@ type ScrollState = {
   reveal: typeof scrollIntoView;
   follow: typeof scrollToPointer;
   offsets: WeakMap<Owner, Offset>;
+  /** Where the boxes were that stopped scrolling, as when they are hidden. */
+  stopped: WeakMap<Owner, Offset>;
   requested: Map<Owner, Offset>;
   events: Set<Owner>;
 };
@@ -50,7 +52,14 @@ function cache(state: ScrollState, owner: Owner, next: Offset): void {
   state.requested.delete(owner);
   if (old.left === next.left && old.top === next.top) return;
   state.offsets.set(owner, next);
-  state.events.add(owner);
+  if (next.left === 0 && next.top === 0 && owner !== documentOf(owner) && nativeRead(owner, 16) === undefined) {
+    state.stopped.set(owner, old);
+    return;
+  }
+  // A box that is back where it stopped has not scrolled.
+  const before = state.stopped.get(owner);
+  state.stopped.delete(owner);
+  if (before?.left !== next.left || before.top !== next.top) state.events.add(owner);
 }
 
 /** A caret reveal can scroll more than one ancestor before the next frame delivery. */
@@ -306,7 +315,7 @@ export function scrollAccessibility(target: Element | Document, action: string, 
 }
 
 export function installScroll(global: Record<PropertyKey, unknown>, document: Document) {
-  const state: ScrollState = { reveal: scrollIntoView, follow: scrollToPointer, offsets: new WeakMap(), requested: new Map(), events: new Set() };
+  const state: ScrollState = { reveal: scrollIntoView, follow: scrollToPointer, offsets: new WeakMap(), stopped: new WeakMap(), requested: new Map(), events: new Set() };
   states.set(document, state);
   const elementScroll = function(this: Element, ...args: ScrollArguments) { scrollTo(scrollOwner(this), args); };
   Object.defineProperties(Element.prototype, {

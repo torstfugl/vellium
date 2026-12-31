@@ -1002,10 +1002,9 @@ impl<'a> Geometry<'a> {
         let Some(first) = self.boxes(owner).next() else {
             return Vec::new();
         };
-        let mut target = bounding(boxes.map(|f| self.tree.resolve(f.id, f.border_box)));
         let mut offsets = Vec::new();
-        // Sticky boxes show the target where they are now, which can be in view.
-        target.origin = target.origin.offset(self.sticky(first));
+        // How far the scrollers further in move what they show.
+        let mut moved = Point::default();
         let mut child = first;
         for ancestor in self.ancestors(first) {
             if child.style.stacking.position == PositionKind::Fixed
@@ -1015,11 +1014,16 @@ impl<'a> Geometry<'a> {
             }
             child = ancestor;
             let Some(frame) = ancestor.scroll.as_deref() else {
-                target.origin = target.origin.offset(self.sticky(ancestor));
                 continue;
             };
             let old = frame.offset;
             let port = self.tree.resolve(ancestor.id, frame.scrollport);
+            // Where it shows, with its transforms and what is sticky around it.
+            let shown = boxes
+                .clone()
+                .map(|f| self.rect_within(f, f.border_box, Some(ancestor.id)));
+            let mut target = bounding(shown);
+            target.origin = target.origin.offset(moved).offset(old);
             // Keyboard focus keeps a partially visible inline target in place.
             // In the block direction Chromium reveals the clipped edge. A
             // completely offscreen target is centered along the affected axis.
@@ -1062,9 +1066,8 @@ impl<'a> Geometry<'a> {
             };
             let offset = crate::scroll::clamp(frame, Point { x, y });
             offsets.push((frame.owner, offset));
-            target.origin.x -= offset.x;
-            target.origin.y -= offset.y;
-            target.origin = target.origin.offset(self.sticky(ancestor));
+            moved.x += old.x - offset.x;
+            moved.y += old.y - offset.y;
         }
         offsets
     }

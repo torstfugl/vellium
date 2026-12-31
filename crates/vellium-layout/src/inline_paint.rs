@@ -250,8 +250,8 @@ impl<'a> Slices<'a> {
         let mut around: Option<usize> = None;
         for (owner, css, aligned) in ancestors.into_iter().rev() {
             if let Some(around) = around.map(|around| &mut self.list[around]) {
-                around.own_height |=
-                    !paint::shares_lines(&around.css, &css) || paint::has_margin(&css);
+                around.own_height |= paint::has_margin(&css)
+                    || vellium_text::vertical_align(&css) != parley::VerticalAlign::BASELINE;
             }
             let index = self
                 .list
@@ -281,10 +281,16 @@ impl<'a> Slices<'a> {
 
     /// The top and bottom edges of the boxes that others can cover, if there
     /// are any with their own height.
-    fn outer_heights(&self, containing_width: f32) -> SmallVec<[Option<[f32; 2]>; 4]> {
+    fn outer_heights(&mut self, containing_width: f32) -> SmallVec<[Option<[f32; 2]>; 4]> {
         let mut outer: SmallVec<_> = self.list.iter().map(|slice| slice.y).collect();
         if self.list.iter().all(|slice| slice.around.is_none()) {
             return outer;
+        }
+        // Another ascent or descent on the same baseline is one of another font.
+        for (index, y) in outer.iter().enumerate() {
+            if let Some(around) = self.list[index].around {
+                self.list[around].own_height |= outer[around] != *y;
+            }
         }
         // Those around others come before them.
         for (index, slice) in self.list.iter().enumerate().rev() {
@@ -307,7 +313,7 @@ impl<'a> Slices<'a> {
     /// `blank` says that there is no line, and then nothing has a height. `style`
     /// gets which ends of the box a slice has.
     pub fn finish(
-        self,
+        mut self,
         blank: bool,
         containing_width: f32,
         mut style: impl FnMut(&Css, [bool; 2], paint::BoxSizes) -> Arc<PaintValues>,

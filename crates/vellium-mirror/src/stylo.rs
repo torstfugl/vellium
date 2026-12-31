@@ -228,6 +228,20 @@ impl NodeRef<'_> {
         self.doc().dirty_hosts.borrow_mut().extend(host);
     }
 
+    /// Whether the style of the element or of what it generates has one of these
+    /// attributes in `attr()`.
+    fn reads_any(self, names: &[style::LocalName]) -> bool {
+        let data = self.borrow_data();
+        let reads = |css: &Arc<ComputedValues>| {
+            let read = css.attribute_references.as_ref();
+            read.is_some_and(|read| names.iter().any(|name| read.contains_key(name)))
+        };
+        data.is_some_and(|data| {
+            data.styles.primary.as_ref().is_some_and(reads)
+                || data.styles.pseudos.as_array().iter().flatten().any(reads)
+        })
+    }
+
     fn add_hint(self, hint: RestyleHint) {
         if self.0.has_data.get() {
             self.0.style.borrow_mut().hint.insert(hint);
@@ -2239,6 +2253,9 @@ impl Document {
                         }
                         _ => {}
                     }
+                }
+                if element.reads_any(&snapshot.changed_attrs) {
+                    element.add_hint(RestyleHint::RESTYLE_SELF);
                 }
                 let is_counted = element.parent_node().is_some_and(|parent| {
                     let of = ElementSelectorFlags::HAS_SLOW_SELECTOR_NTH_OF;

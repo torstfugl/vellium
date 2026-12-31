@@ -2,6 +2,8 @@
 
 use std::collections::BTreeMap;
 
+use rustc_hash::FxHashSet;
+
 use crate::{
     anchor::{Anchor, Anchoring},
     fragments::Changes,
@@ -39,11 +41,13 @@ fn is_generated(fragment: &Fragment) -> bool {
 
 impl ScrollState {
     pub fn reindex(&mut self, tree: &FragmentTree, changes: &Changes) {
+        let mut gone = Vec::new();
         for fragment in &changes.removed {
             if let Some(scroll) = &fragment.scroll
                 && self.fragments.get(&scroll.owner) == Some(&fragment.id)
             {
                 self.fragments.remove(&scroll.owner);
+                gone.push(scroll.owner);
             }
         }
         for id in changes.made_boxes.iter().map(FragmentId) {
@@ -71,6 +75,31 @@ impl ScrollState {
             } else if self.fragments.get(&fragment.owner) == Some(&id) {
                 self.fragments.remove(&fragment.owner);
                 self.renumber(fragment.owner);
+            }
+        }
+        for owner in gone {
+            if !self.fragments.contains_key(&owner) {
+                self.renumber(owner);
+            }
+        }
+    }
+
+    /// Whether any box is scrolled or was before it stopped scrolling.
+    pub fn remembers(&self) -> bool {
+        let mut positions = self.positions.values();
+        positions.any(|at| at.offset != Point::default())
+    }
+
+    /// Puts back what is in a node that was taken out or moved: it starts over
+    /// from the top, as in Chromium, unlike a box that was only hidden.
+    pub fn start_over(&mut self, document: &Document, moved: &FxHashSet<NodeId>) {
+        for (&owner, at) in &mut self.positions {
+            let mut line = std::iter::successors(Some(owner), |&node| document.flat_parent(node));
+            if at.offset != Point::default() && line.any(|node| moved.contains(&node)) {
+                at.offset = Point::default();
+                at.anchor = None;
+                at.generation = at.generation.saturating_add(1);
+                self.changed = true;
             }
         }
     }

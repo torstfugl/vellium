@@ -856,6 +856,44 @@ fn the_border_of_a_fieldset_leaves_out_its_legend() {
 }
 
 #[test]
+fn a_box_takes_every_pixel_that_it_touches() {
+    let hit = |style: PaintValues, at: &[(f32, f32)]| {
+        let mut boxed = fragment(2, Some(1), &[], style);
+        boxed.border_box = Rect::new(20.0, 20.0, 24.0, 24.0);
+        let tree = tree([fragment(1, None, &[2], PaintValues::default()), boxed]);
+        let frame = build_resolved_frame(&tree, &Mirror::default(), ResourceSeq(0)).unwrap();
+        let hits = at.iter().map(|&(x, y)| {
+            hit_test_tree(&frame.hit_test, &frame.property_trees, point(x, y)) == Some(node(2))
+        });
+        hits.collect::<Vec<_>>()
+    };
+    let radius = Size {
+        width: 12.0,
+        height: 12.0,
+    };
+    let round = PaintValues {
+        radii: [radius; 4],
+        ..ink()
+    };
+    // The lower right corner of the first pixel is what is in the circle.
+    assert_eq!(
+        hit(round, &[(26.0, 20.0), (27.0, 20.0), (20.0, 27.0)]),
+        [false, true, true]
+    );
+    let moved = PaintValues {
+        transform: Some(crate::properties::translation(0.5, 0.0, 0.0)),
+        ..ink()
+    };
+    assert_eq!(
+        hit(
+            moved,
+            &[(19.0, 30.0), (20.0, 30.0), (44.0, 30.0), (45.0, 30.0)]
+        ),
+        [false, true, true, false]
+    );
+}
+
+#[test]
 fn perspective_hit_testing_projects_onto_the_transformed_quad() {
     let tree = tree([
         fragment(1, None, &[2], PaintValues::default()),
@@ -1172,7 +1210,7 @@ fn child_paint_and_hits_follow_the_rounded_transformed_iframe_below_an_overlay()
     );
     assert_eq!(hit(55., 45.).unwrap().target, node(3));
     assert_eq!(hit(31., 50.).unwrap().document, root);
-    assert!(hit(35., 16.).is_none());
+    assert!(hit(34., 15.).is_none());
     assert!(hit(120., 50.).is_none());
     assert_eq!(
         snapshot.document_point(child, point(120., 50.)),

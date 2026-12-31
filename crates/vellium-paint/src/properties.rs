@@ -205,6 +205,9 @@ pub struct ClipNode {
     pub parent: ClipId,
     pub space: TransformId,
     pub shape: Option<ClipShape>,
+    /// Whether what overflows a box is cut off, which leaves hits on every pixel
+    /// that the box touches. A clip path takes only the points inside of it.
+    pub overflow: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -681,6 +684,7 @@ impl PropertyBuilder {
                 parent: ClipId(0),
                 space: TransformId(0),
                 shape: None,
+                overflow: false,
             }],
             overflow_clips: vec![None],
             effects: vec![EffectNode {
@@ -842,6 +846,7 @@ impl PropertyBuilder {
                     parent: decoration.clip,
                     space: decoration.transform,
                     shape: Some(shape.clone()),
+                    overflow: false,
                 },
                 None,
             );
@@ -1026,6 +1031,7 @@ impl PropertyBuilder {
                 parent: refs.clip,
                 space: refs.transform,
                 shape: Some(shape),
+                overflow: false,
             },
             None,
         );
@@ -1066,6 +1072,7 @@ impl PropertyBuilder {
                     parent: refs.clip,
                     space: refs.transform,
                     shape: Some(shape),
+                    overflow: true,
                 },
                 Some(fragment.id),
             );

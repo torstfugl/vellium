@@ -1,0 +1,15 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<!-- Where a box is scrolled to while it is hidden, taken out or does not scroll. -->
+<meta charset=utf-8>
+<style>.s{width:100px;height:50px;overflow:auto}.s div{height:200px}</style><div id=o><div class=s id="a"><div></div></div></div><script>{
+const a=document.getElementById("a"),o=document.getElementById("o");const L=[];const s=()=>[a.scrollTop,a.scrollLeft,a.scrollHeight,a.clientHeight];
+const ev=[];a.onscroll=()=>ev.push(a.scrollTop);
+(async()=>{const w=()=>new Promise(r=>requestAnimationFrame(()=>setTimeout(r,50)));
+a.scrollTop=32;L.push(s());await w();a.style.display="none";L.push(["self none",...s()]);await w();L.push(s());a.scrollTop=50;L.push(["set hidden",...s()]);a.style.display="";L.push(["back",...s()]);await w();L.push(s());
+o.style.display="none";L.push(["parent none",...s()]);a.scrollTop=10;await w();o.style.display="";L.push(["back",...s()]);await w();
+o.style.display="none";await w();o.style.display="";L.push(["back2",...s()]);
+a.remove();L.push(["removed",...s()]);o.append(a);L.push(["appended",...s()]);a.scrollTop=20;await w();
+a.style.overflow="visible";L.push(["visible",...s()]);await w();a.style.overflow="";L.push(["again",...s()]);
+a.scrollTop=40;await w();a.style.position="absolute";L.push(["abs",...s()]);await w();a.style.display="inline-block";L.push(["ib",...s()]);a.style.display="flex";L.push(["flex",...s()]);a.style.display="contents";L.push(["contents",...s()]);await w();a.style.display="";L.push(["block",...s()]);await w();L.push(["events",...ev]);window.result=L})()
+}</script>

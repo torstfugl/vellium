@@ -1,0 +1,6 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<!-- Which pixels at the edges and corners of transformed and rounded boxes hit them. -->
+<meta charset=utf-8>
+<style>body{margin:0}div{position:absolute;width:24px;height:24px}</style>
+<div style="left:20px;top:20px;transform:scale(1.2);background:red"></div><div style="left:60px;top:20px;transform:translate(3px,2px);background:red"></div><div style="left:100px;top:20px;transform:translate(3.5px,2.5px)"></div><div style="left:140px;top:20px;transform:rotate(20deg)"></div><div style="left:180px;top:20px;transform:scale(.8);border-radius:9px"></div><script>setTimeout(()=>{const r=[];for(let k=0;k<5;k++){for(let y=18;y<52;y++){let s="";for(let x=0;x<34;x++)s+=(document.elementFromPoint(18+k*40+x,y)||{}).tagName=="DIV"?"#":".";r.push(k+":"+y+s)}}window.result=r},300)</script>

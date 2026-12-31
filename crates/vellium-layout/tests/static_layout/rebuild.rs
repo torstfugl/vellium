@@ -96,10 +96,11 @@ const SCROLLS: [&str; 5] = [
     "SetScrollOffset",
 ];
 
-const TAGS: [&str; 32] = [
+const TAGS: [&str; 36] = [
     "div", "div", "div", "div", "div", "p", "p", "span", "span", "span", "b", "ul", "ol", "li",
     "li", "li", "table", "tbody", "tr", "td", "td", "caption", "caption", "button", "input",
-    "textarea", "br", "h2", "style", "slot", "slot", "a",
+    "textarea", "br", "h2", "style", "slot", "slot", "a", "fieldset", "fieldset", "legend",
+    "legend",
 ];
 
 const CLASSES: [&str; 8] = ["a", "b", "c", "d", "e", "f", "g", "h"];
@@ -2704,7 +2705,7 @@ impl Author<'_> {
                 let content = if self.joined && self.random.below(2) == 0 {
                     self.random.pick(&COUNTERS)
                 } else {
-                    self.random.pick(&["'gen '", "''", "'x'"])
+                    self.random.pick(&["'gen '", "''", "'x'", "attr(title)"])
                 };
                 declarations.push(("content", content));
             }
@@ -3229,6 +3230,9 @@ impl Author<'_> {
                     ("slot", "s"),
                     ("name", "s"),
                     ("contenteditable", "true"),
+                    ("inert", ""),
+                    ("title", "longer than x"),
+                    ("align", "right"),
                 ]);
                 // An input takes its value from the attribute only until the
                 // page sets one, which the model does not follow.
@@ -3684,6 +3688,35 @@ fn a_scrollbar_goes_with_what_kept_it_from_going() {
         Op::Style(101, "max-height", ""),
         Op::Frame(true, true),
     ]);
+}
+
+/// The parts of the border around a legend have clips of their own.
+#[test]
+fn the_border_of_a_fieldset_follows_what_is_around_it() {
+    let mut ops = vec![
+        Op::Element(102, "table"),
+        Op::Insert(super::BODY, 102, 0),
+        Op::Element(104, "slot"),
+        Op::Insert(102, 104, 0),
+    ];
+    ops.extend(block(108, "div", 102, "a"));
+    ops.extend([
+        Op::Text(113, "a order".into()),
+        Op::Insert(108, 113, 0),
+        Op::Element(110, "fieldset"),
+        Op::Insert(104, 110, 0),
+    ]);
+    ops.extend(block(120, "legend", 110, ""));
+    ops.extend([
+        Op::Frame(true, true),
+        Op::SetText(109, String::new()),
+        Op::Frame(true, true),
+        Op::SetText(121, "legend".into()),
+        Op::Frame(true, true),
+        Op::Style(110, "border-left", "3px dashed currentcolor"),
+        Op::Frame(true, true),
+    ]);
+    check_edits(&ops);
 }
 
 /// The text of a clamped box goes by the size that a float in it gets.

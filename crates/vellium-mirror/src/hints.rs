@@ -33,53 +33,67 @@ const CELL_ATTRIBUTES: [&str; 2] = ["border", "cellpadding"];
 /// The attribute of any element that says which language its text is in.
 const LANGUAGE: &str = "lang";
 
+/// The sizes, and then the others in order for a binary search.
+const SVG_ATTRIBUTES: [&str; 43] = [
+    "width",
+    "height",
+    "clip-path",
+    "clip-rule",
+    "color",
+    "color-interpolation-filters",
+    "cursor",
+    "display",
+    "fill",
+    "fill-opacity",
+    "fill-rule",
+    "filter",
+    "flood-color",
+    "flood-opacity",
+    "font-family",
+    "font-size",
+    "font-style",
+    "font-weight",
+    "lighting-color",
+    "marker-end",
+    "marker-mid",
+    "marker-start",
+    "mask",
+    "mask-type",
+    "opacity",
+    "overflow",
+    "paint-order",
+    "pointer-events",
+    "stop-color",
+    "stop-opacity",
+    "stroke",
+    "stroke-dasharray",
+    "stroke-dashoffset",
+    "stroke-linecap",
+    "stroke-linejoin",
+    "stroke-miterlimit",
+    "stroke-opacity",
+    "stroke-width",
+    "text-anchor",
+    "transform",
+    "transform-origin",
+    "vector-effect",
+    "visibility",
+];
+const SVG_SIZES: usize = 2;
+
+/// Only the size of an `<svg>` is laid out, in units such as `em` too.
+fn is_sized(element: &Element) -> bool {
+    element.name == markup5ever::local_name!("svg")
+}
+
 /// The attributes of `element` that become presentational hints.
 fn attributes(element: &Element) -> &'static [&'static str] {
     if element.namespace == ns!(svg) {
-        // In order, for a binary search.
-        return &[
-            "clip-path",
-            "clip-rule",
-            "color",
-            "color-interpolation-filters",
-            "cursor",
-            "display",
-            "fill",
-            "fill-opacity",
-            "fill-rule",
-            "filter",
-            "flood-color",
-            "flood-opacity",
-            "font-family",
-            "font-size",
-            "font-style",
-            "font-weight",
-            "lighting-color",
-            "marker-end",
-            "marker-mid",
-            "marker-start",
-            "mask",
-            "mask-type",
-            "opacity",
-            "overflow",
-            "paint-order",
-            "pointer-events",
-            "stop-color",
-            "stop-opacity",
-            "stroke",
-            "stroke-dasharray",
-            "stroke-dashoffset",
-            "stroke-linecap",
-            "stroke-linejoin",
-            "stroke-miterlimit",
-            "stroke-opacity",
-            "stroke-width",
-            "text-anchor",
-            "transform",
-            "transform-origin",
-            "vector-effect",
-            "visibility",
-        ];
+        return if is_sized(element) {
+            &SVG_ATTRIBUTES
+        } else {
+            &SVG_ATTRIBUTES[SVG_SIZES..]
+        };
     }
     if element.namespace != ns!(html) {
         return &[];
@@ -383,11 +397,12 @@ fn svg(out: &mut Declarations<'_>, element: &Element) {
     {
         out.add("transform", &transform);
     }
-    let known = attributes(element);
+    let (sizes, known) = SVG_ATTRIBUTES.split_at(SVG_SIZES);
+    let sizes = if is_sized(element) { sizes } else { &[] };
     for attribute in &element.attrs {
         if attribute.namespace == ns!()
             && &*attribute.name != "transform"
-            && known.binary_search(&&*attribute.name).is_ok()
+            && (known.binary_search(&&*attribute.name).is_ok() || sizes.contains(&&*attribute.name))
         {
             // Lengths are in user units there.
             out.add_as(

@@ -1,0 +1,9 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<!-- Generated content that shows an attribute, after the attribute changes. -->
+<meta charset=utf-8>
+<style>body{margin:0;font:14px/20px Liberation Mono}*{box-sizing:border-box}
+.g{display:inline-grid;grid-template-columns:0 min-content}
+.g::after{content:attr(data-value) " ";visibility:hidden;white-space:pre;grid-area:1/2;min-width:2px}
+.g input{font:inherit;grid-area:1/2;min-width:2px;border:0;margin:0;outline:0;padding:0;width:100%}</style><div class=g data-value=""><input></div><div class=g data-value=""><b style="width:100%;grid-area:1/2;min-width:2px;height:9px"></b></div>
+<script>addEventListener("load",()=>{const r=[];for(const g of document.querySelectorAll(".g"))for(const t of ["a","ab","abcdef","ab",""]){g.dataset.value=t;if(g.firstChild.localName=="input")g.firstChild.value=t;r.push([t,Math.round(g.firstChild.getBoundingClientRect().width/2.1),g.getBoundingClientRect().width>0])}window.result=r})</script>

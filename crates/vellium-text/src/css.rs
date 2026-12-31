@@ -488,6 +488,16 @@ pub fn spacing(style: &stylo::ComputedValues) -> [f32; 2] {
     ]
 }
 
+/// The size that text is shaped at. On Linux Chromium cuts it off to whole
+/// 64ths of a pixel, the unit of FreeType, which adds up over a line.
+fn shaped_size(font_size: f32) -> f32 {
+    if cfg!(target_os = "linux") {
+        (font_size * 64.0 + 0.001).floor() / 64.0
+    } else {
+        font_size
+    }
+}
+
 pub fn style(
     span_id: NodeId,
     style: &stylo::ComputedValues,
@@ -551,7 +561,7 @@ pub fn style(
     parley::TextStyle {
         // font_family: parley::FontFamily::Single(FontFamilyName::Generic(GenericFamily::SystemUi)),
         font_family: parley::FontFamily::List(Cow::Owned(families)),
-        font_size,
+        font_size: shaped_size(font_size),
         font_width,
         font_style,
         font_weight,
