@@ -1277,7 +1277,9 @@ fn real_pack_engine_and_painter_commit_javascript_mutations() {
         }),
         Box::new(engine),
         Box::new(painter),
-        Instant::now,
+        // A turn ends after a few milliseconds, too soon for all tasks when a
+        // debug build runs on a busy machine.
+        move || origin,
     )
     .unwrap();
     assert_eq!(
