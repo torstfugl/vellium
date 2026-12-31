@@ -2150,6 +2150,200 @@ fn an_inline_style_reaches_the_values_that_depend_on_it() {
     }
 }
 
+/// Rules that each match one element and only declare variables leave it all
+/// values that do not read these, and the others come to what they say.
+#[test]
+fn rules_with_only_variables_leave_the_other_values_shared() {
+    use style::properties::{LonghandId, PropertyDeclarationId};
+    const ROWS: u32 = 40;
+    let pack = fixture();
+    let mut rules = String::from(
+        ":root { --ink: red } :root.blue { --ink: blue }
+        .row { --label: 0; --twice: var(--other, 1px); display: block; color: var(--ink);
+            background-image: linear-gradient(var(--ink), white); z-index: var(--label);
+            margin-top: calc(var(--twice) * 2); padding-left: var(--size, 3px) }",
+    );
+    for index in 0..ROWS {
+        let more = match index % 8 {
+            // Another variable reads it, or another property depends on it.
+            4 => "--other: 5px",
+            5 => "--size: revert",
+            6 => "--size: var(--twice)",
+            3 => "--size: var(--mine); --mine: 4px",
+            7 => "--size: none",
+            _ => "--unread: 1",
+        };
+        rules += &format!(".row[style='top: {index}px'] {{ --label: {index}; {more} }}");
+    }
+    let (mut document, mut decoder, mut cascade) =
+        page_of_rows(&pack, &rules, ROWS, |index| format!("top: {index}px"));
+    for class in ["blue", ""] {
+        let edit = batch_bytes(&[record(Opcode::SetAttr, HTML, CLASS, 0)], &[class]);
+        document.apply_journal(&mut decoder, &edit).unwrap();
+        cascade
+            .update(&mut document, screen(800.0, 600.0, 1.0))
+            .unwrap();
+        let style = |index| document.computed_style(id(1000 + 2 * index)).unwrap();
+        let blue = f32::from(u8::from(!class.is_empty()));
+        for index in 0..ROWS {
+            let row = style(index);
+            let value =
+                |property| row.computed_value_to_string(PropertyDeclarationId::Longhand(property));
+            assert_eq!(
+                row.get_color().raw_components()[..3],
+                [1.0 - blue, 0.0, blue]
+            );
+            assert_eq!(value(LonghandId::ZIndex), index.to_string());
+            assert_eq!(value(LonghandId::Top), format!("{index}px"));
+            let [margin, padding] = match index % 8 {
+                4 => ["10px", "3px"],
+                7 => ["2px", "0px"],
+                6 => ["2px", "1px"],
+                3 => ["2px", "4px"],
+                _ => ["2px", "3px"],
+            };
+            assert_eq!(value(LonghandId::MarginTop), margin, "row {index}");
+            assert_eq!(value(LonghandId::PaddingLeft), padding, "row {index}");
+        }
+        let gradient = |index| std::ptr::from_ref(style(index).get_background()).addr();
+        // The first one is what the others are compared with.
+        for index in (8..ROWS).filter(|index| index % 8 < 3) {
+            assert_eq!(gradient(1), gradient(index), "'{class}' in {index}");
+        }
+    }
+}
+
+/// What is in elements that only a rule with variables sets apart shares all but
+/// what reads these, also where that is further inside.
+#[test]
+fn what_is_below_rules_with_only_variables_shares_other_values() {
+    use style::{
+        properties::{LonghandId, PropertyDeclarationId},
+        selector_parser::PseudoElement,
+    };
+    const ROWS: u32 = 40;
+    let pack = fixture();
+    let mut rules = String::from(
+        ":root { --ink: red } :root.blue { --ink: blue } .row { --label: 0; --size: 0px; --own: 1px }
+        .row { z-index: var(--label); letter-spacing: var(--size) }
+        .row::before { content: 'x'; z-index: var(--label); margin-top: calc(var(--size) + 1px);
+            background-image: linear-gradient(var(--ink), white) }
+        .row::after { content: 'z'; z-index: inherit }
+        span { --twice: calc(var(--size) * 2); --own: 7px; text-indent: var(--own);
+            background-image: linear-gradient(var(--ink), white) }
+        span::before { content: 'y'; margin-top: var(--twice); z-index: var(--label) }",
+    );
+    for index in 0..ROWS {
+        let size = match index % 4 {
+            2 => "--own: 9px",
+            3 => "--size: 5px",
+            _ => "",
+        };
+        rules += &format!(".row[style='top: {index}px'] {{ --label: {index}; {size} }}");
+    }
+    let (mut document, mut decoder, mut cascade) =
+        page_of_rows(&pack, &rules, ROWS, |index| format!("top: {index}px"));
+    let before = PseudoElement::Before;
+    for class in ["blue", ""] {
+        let edit = batch_bytes(&[record(Opcode::SetAttr, HTML, CLASS, 0)], &[class]);
+        document.apply_journal(&mut decoder, &edit).unwrap();
+        cascade
+            .update(&mut document, screen(800.0, 600.0, 1.0))
+            .unwrap();
+        let generated = |node| document.pseudo_style(id(node), before).unwrap();
+        for index in 0..ROWS {
+            let row = 1000 + 2 * index;
+            let sizes = if index % 4 == 3 {
+                ["6px", "10px"]
+            } else {
+                ["1px", "0px"]
+            };
+            for (node, size) in [(row, sizes[0]), (row + 1, sizes[1])] {
+                let css = generated(node);
+                let value = |property| {
+                    css.computed_value_to_string(PropertyDeclarationId::Longhand(property))
+                };
+                assert_eq!(value(LonghandId::MarginTop), size, "{node}");
+                assert_eq!(value(LonghandId::ZIndex), index.to_string());
+            }
+            // What it inherits, and a variable that it has a value of its own for.
+            let css = document.computed_style(id(row + 1)).unwrap();
+            let value =
+                |property| css.computed_value_to_string(PropertyDeclarationId::Longhand(property));
+            let spacing = if index % 4 == 3 { "5px" } else { "normal" };
+            assert_eq!(value(LonghandId::LetterSpacing), spacing, "{row}");
+            assert_eq!(value(LonghandId::TextIndent), "7px", "{row}");
+            let after = document
+                .pseudo_style(id(row), PseudoElement::After)
+                .unwrap();
+            let inherited =
+                after.computed_value_to_string(PropertyDeclarationId::Longhand(LonghandId::ZIndex));
+            assert_eq!(inherited, index.to_string());
+        }
+        let gradient =
+            |index: u32| std::ptr::from_ref(generated(1000 + 2 * index).get_background()).addr();
+        for index in (8..ROWS).filter(|index| index % 4 < 3) {
+            assert_eq!(gradient(4), gradient(index), "'{class}' in {index}");
+        }
+    }
+}
+
+/// Where a rule with only variables leads to more than the value that reads them,
+/// all rules are cascaded together.
+#[test]
+fn rules_with_only_variables_reach_what_depends_on_their_values() {
+    use style::properties::{LonghandId, PropertyDeclarationId};
+    const ROWS: u32 = 24;
+    let pack = fixture();
+    // The size of the font counts for lengths, a position for `display`, a layer for
+    // what it reverts to, and a side for which margin a logical one is.
+    let cases = [
+        (
+            ".row { font-size: var(--own, 10px); width: 2em }",
+            "20px",
+            LonghandId::Width,
+            ["20px", "40px"],
+        ),
+        (
+            ".row { position: absolute; display: var(--own, block) }",
+            "inline-flex",
+            LonghandId::Display,
+            ["block", "flex"],
+        ),
+        (
+            "@layer { .row { width: var(--own, 3px) } } .row { width: revert-layer }",
+            "8px",
+            LonghandId::Width,
+            ["3px", "8px"],
+        ),
+        (
+            ".row { direction: var(--own, ltr); margin: 0; margin-inline-start: 7px }",
+            "rtl",
+            LonghandId::MarginLeft,
+            ["7px", "0px"],
+        ),
+        (
+            ".row { --own: 4px } .row.row.row { --own: 6px } .row { width: var(--own) }",
+            "9px",
+            LonghandId::Width,
+            ["6px", "6px"],
+        ),
+    ];
+    for (rules, own, property, expected) in cases {
+        let mut css = rules.to_owned();
+        for index in 0..ROWS {
+            let name = if index % 2 == 0 { "--other" } else { "--own" };
+            css += &format!(".row[style='top: {index}px'] {{ {name}: {own}; --n: {index} }}");
+        }
+        let (document, ..) = page_of_rows(&pack, &css, ROWS, |index| format!("top: {index}px"));
+        for index in 0..ROWS {
+            let style = document.computed_style(id(1000 + 2 * index)).unwrap();
+            let value = style.computed_value_to_string(PropertyDeclarationId::Longhand(property));
+            assert_eq!(value, expected[index as usize % 2], "{rules} in {index}");
+        }
+    }
+}
+
 /// An element with `display: none` has no styles for its `::before`, but gets one
 /// in whatever way it shows, and a script can read it before that.
 #[test]

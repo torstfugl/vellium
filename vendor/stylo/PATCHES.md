@@ -276,7 +276,13 @@ keep what is in them from sharing. It takes the place of `lookup_by_rules` in
 
 `cascade_on_top` in `properties/cascade.rs` applies a `style` attribute to the
 style that the other rules of the element come to, if no other value depends on
-its declarations. `StyleAdjuster::reads` names the properties that lead to
+its declarations. It does the same with a rule that only declares a few custom
+properties, such as one for each item of a list. `VariableReads` lists what the
+other rules read of these, which is cascaded again. `own_rules` in
+`style_resolver.rs` finds such rules, also below a few that declare something
+else. What is in such an element takes its styles from the ones below another
+element that only differs in these custom properties (`Variant` in
+`by_rules.rs`). `StyleAdjuster::reads` names the properties that lead to
 adjustments, and `RuleCacheConditions` tells whether there were any. Where that
 does not do, the element still takes the inherited values, and custom properties
 that are the same as those of another (`SubstitutionCache::share_map`), from

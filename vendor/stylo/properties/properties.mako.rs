@@ -1980,7 +1980,12 @@ impl ComputedValues {
         % for style_struct in data.active_style_structs():
         assert_eq!(self.${style_struct.ident}, other.${style_struct.ident});
         % endfor
-        assert_eq!(self.custom_properties(), other.custom_properties());
+        let (own, others) = (self.custom_properties(), other.custom_properties());
+        assert!(
+            own.inherited.has_same_values(&others.inherited)
+                && own.non_inherited.has_same_values(&others.non_inherited),
+            "{own:?} and {others:?}"
+        );
         assert_eq!(self.attribute_references, other.attribute_references);
         assert_eq!(self.writing_mode, other.writing_mode);
         assert_eq!(self.effective_zoom, other.effective_zoom);
@@ -2388,9 +2393,11 @@ impl<'a> StyleBuilder<'a> {
         stylist: Option<&'a Stylist>,
         parent_style: &'a ComputedValues,
         base: &'a ComputedValues,
+        pseudo: Option<&'a PseudoElement>,
         rules: StrongRuleNode,
     ) -> Self {
         Self {
+            pseudo,
             rules: Some(rules),
             effective_zoom_for_inheritance: computed::Zoom::ONE,
             ..Self::for_derived_style(device, stylist, base, Some(parent_style))

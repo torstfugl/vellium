@@ -9,6 +9,7 @@ use crate::applicable_declarations::{CascadePriority, RevertKind};
 use crate::color::AbsoluteColor;
 use crate::computed_value_flags::ComputedValueFlags;
 use crate::context::TreeCountingCaches;
+use crate::logical_geometry::WritingMode;
 use crate::custom_properties::{
     ComputedCustomProperties, ComputedSubstitutionFunctions, Name, NonCustomReferenceMap,
     SingleNonCustomReference, VariableValue, handle_invalid_at_computed_value_time,
@@ -468,43 +469,192 @@ where
     context.builder.build()
 }
 
-/// Applies the last rule of an element, its style attribute, to the style that
-/// its other rules come to. That costs little and leaves all other values shared.
+/// What the declarations of some rules read of custom properties.
+#[derive(Default)]
+pub struct VariableReads {
+    /// Whether a name in a value is not known before other values are.
+    computes_names: bool,
+    /// The custom properties that are declared.
+    declared: Vec<Name>,
+    /// The names in the values of custom properties.
+    by_variables: Vec<Name>,
+    /// The other properties that are declared with variables.
+    by_properties: Vec<PropertyReads>,
+}
+
+/// The declarations with variables that a property takes its value from.
+struct PropertyReads {
+    longhand: LonghandId,
+    /// The one that counts, unless it comes to `revert`.
+    declaration: PropertyDeclaration,
+    priority: CascadePriority,
+    /// The names in this declaration and in those that count after a `revert`.
+    names: Vec<Name>,
+}
+
+impl VariableReads {
+    /// Goes through the declarations of rules.
+    pub fn new(
+        rules: &StrongRuleNode,
+        guards: &StylesheetGuards,
+        writing_mode: WritingMode,
+    ) -> Self {
+        let mut reads = Self::default();
+        let mut settled = LonghandIdSet::default();
+        for (declaration, priority) in DeclarationIterator::new(rules, guards, None) {
+            if !priority.flags().is_empty() {
+                // It only counts for some elements with these rules.
+                reads.computes_names = true;
+            }
+            let id = match declaration {
+                PropertyDeclaration::Custom(CustomDeclaration { name, value }) => {
+                    reads.declared.push(name.clone());
+                    if let CustomDeclarationValue::Unparsed(value) = value {
+                        reads.computes_names |=
+                            !note_names(&value.references, &mut reads.by_variables);
+                    }
+                    continue;
+                },
+                _ => declaration.id().as_longhand().unwrap(),
+            };
+            let longhand = id.to_physical(writing_mode);
+            if settled.contains(longhand) {
+                continue;
+            }
+            let known = (reads.by_properties.iter_mut()).find(|known| known.longhand == longhand);
+            let reverts = (declaration.get_css_wide_keyword())
+                .is_some_and(|keyword| keyword.revert_kind().is_some());
+            let value = match declaration {
+                PropertyDeclaration::WithVariables(declaration) => Some(&declaration.value),
+                _ => None,
+            };
+            if value.is_none() && !reverts {
+                settled.insert(longhand);
+                continue;
+            }
+            let names = match known {
+                Some(known) => &mut known.names,
+                None => {
+                    reads.by_properties.push(PropertyReads {
+                        longhand,
+                        declaration: declaration.clone(),
+                        priority,
+                        names: Vec::new(),
+                    });
+                    &mut reads.by_properties.last_mut().unwrap().names
+                },
+            };
+            if let Some(value) = value {
+                reads.computes_names |= !note_names(&value.variable_value.references, names);
+            }
+        }
+        reads.by_properties.retain(|property| !property.names.is_empty());
+        reads
+    }
+}
+
+/// Collects the names of custom properties in a value, with those in fallbacks.
+/// Returns whether all of them are known.
+fn note_names(references: &References, names: &mut Vec<Name>) -> bool {
+    let mut known = true;
+    for reference in &references.refs {
+        if let SubstitutionFunction::Var(function) = &reference.function {
+            match &function.name {
+                SubstitutionArgument::Parsed(name) => {
+                    if !names.contains(&name.0) {
+                        names.push(name.0.clone());
+                    }
+                },
+                SubstitutionArgument::Unparsed(..) => known = false,
+                SubstitutionArgument::Invalid => {},
+            }
+        }
+        reference.function.for_each_unparsed_value(|value| {
+            known &= note_names(&value.references, names);
+        });
+    }
+    known
+}
+
+/// A style that differs in little from a known one.
+pub struct OnTop<'a> {
+    /// The known style.
+    pub base: &'a Known,
+    /// All rules that the style is for.
+    pub rules: StrongRuleNode,
+    /// The pseudo-element that it is for.
+    pub pseudo: Option<&'a PseudoElement>,
+    /// What is not in the known style yet.
+    pub adds: Adds<'a>,
+}
+
+/// What is applied to a known style.
+pub enum Adds<'a> {
+    /// One of the rules, the `style` attribute of the element or a rule that only
+    /// declares custom properties. No rule after it declares one of its properties.
+    Rule(&'a StrongRuleNode),
+    /// Other values of these custom properties in the style of the parent.
+    Inherited(&'a [Name]),
+}
+
+/// Applies a rule or inherited custom properties to a known style. That costs
+/// little and leaves all other values shared.
 ///
-/// Returns nothing if the declarations have to be cascaded with the other rules:
-/// those that others depend on, such as `font-size` and custom properties, those
-/// that need another value than the one in `base`, such as `revert`, and those
-/// that the style was adjusted for.
+/// Returns nothing if the rules have to be cascaded: for declarations that others
+/// depend on, such as `font-size`, for those that need another value than the
+/// one in the known style, such as `revert`, and for those that it was adjusted
+/// for. Custom properties can only be read by what `reads` lists, which is
+/// computed again.
 pub fn cascade_on_top<E>(
     stylist: &Stylist,
-    base: &Known,
-    rules: &StrongRuleNode,
+    on_top: OnTop,
+    reads: impl FnOnce() -> Arc<VariableReads>,
     guards: &StylesheetGuards,
     parent_style: &ComputedValues,
     layout_parent_style: &ComputedValues,
     element: E,
     rule_cache: &RuleCache,
     tree_counting_caches: &mut TreeCountingCaches,
-) -> Option<Arc<ComputedValues>>
+) -> Option<Known>
 where
     E: TElement,
 {
+    let OnTop {
+        base,
+        rules,
+        pseudo,
+        adds,
+    } = on_top;
     let device = stylist.device();
     let css = &*base.style;
     if device.forced_colors().is_active() || !css.get_box().get_zoom().is_one() {
         return None;
     }
-    let priority = rules.cascade_priority();
-    let guard = priority.cascade_level().origin().guard(guards);
-    let block = rules.style_source()?.read(guard);
-    if block.any_important() {
-        return None;
+    let mut priority = rules.cascade_priority();
+    let mut own = &[][..];
+    let mut variables = SmallVec::<[_; 4]>::new();
+    match adds {
+        Adds::Rule(rule) => {
+            priority = rule.cascade_priority();
+            let guard = priority.cascade_level().origin().guard(guards);
+            own = rule.style_source()?.read(guard).declarations();
+        },
+        Adds::Inherited(names) => variables.extend(names.iter().map(|name| (name, None))),
     }
     let mut adjusts = false;
-    for declaration in block.declarations() {
-        let PropertyDeclarationId::Longhand(id) = declaration.id() else {
-            return None;
-        };
+    for declaration in own {
+        if let PropertyDeclaration::Custom(CustomDeclaration { name, value }) = declaration {
+            let CustomDeclarationValue::Unparsed(value) = value else {
+                return None;
+            };
+            let registration = stylist.get_custom_property_registration(name);
+            if !std::ptr::eq(registration, PropertyDescriptors::unregistered()) {
+                return None;
+            }
+            variables.push((name, Some(value)));
+            continue;
+        }
+        let id = declaration.id().as_longhand()?;
         let id = id.to_physical(css.writing_mode);
         if PrioritaryPropertyId::from_longhand(id).is_some()
             || matches!(declaration, PropertyDeclaration::CSSWideKeyword(..))
@@ -513,6 +663,41 @@ where
         }
         adjusts |= StyleAdjuster::reads(id);
     }
+    let reads = (!variables.is_empty()).then(reads);
+    let declares = |names: &[Name]| {
+        let mut declared = variables.iter().map(|(name, _)| *name);
+        declared.any(|name| names.contains(name))
+    };
+    let mut again = SmallVec::<[_; 4]>::new();
+    if let Some(reads) = &reads {
+        let mut names = Vec::new();
+        for (_, value) in &variables {
+            let Some(value) = value else {
+                continue;
+            };
+            let flags = value.references.flags;
+            if flags.contains(ReferenceFlags::ATTR) || !note_names(&value.references, &mut names) {
+                return None;
+            }
+        }
+        if reads.computes_names
+            || declares(&reads.by_variables)
+            || declares(&names)
+            || matches!(adds, Adds::Inherited(..)) && declares(&reads.declared)
+        {
+            return None;
+        }
+        for property in &reads.by_properties {
+            if !declares(&property.names) {
+                continue;
+            }
+            if PrioritaryPropertyId::from_longhand(property.longhand).is_some() {
+                return None;
+            }
+            adjusts |= StyleAdjuster::reads(property.longhand);
+            again.push(property);
+        }
+    }
     if adjusts && base.adjusted {
         return None;
     }
@@ -520,10 +705,17 @@ where
     let originating_element = element.ultimate_originating_element();
     let mut conditions = RuleCacheConditions::default();
     let mut context = computed::Context::new(
-        StyleBuilder::on_top_of(device, Some(stylist), parent_style, css, rules.clone()),
+        StyleBuilder::on_top_of(
+            device,
+            Some(stylist),
+            parent_style,
+            css,
+            pseudo,
+            rules,
+        ),
         stylist.quirks_mode(),
         &mut conditions,
-        ContainerSizeQuery::for_option_element(Some(element), Some(parent_style), false),
+        ContainerSizeQuery::for_option_element(Some(element), Some(parent_style), pseudo.is_some()),
         RuleCascadeFlags::empty(),
         &originating_element,
         tree_counting_caches,
@@ -536,9 +728,37 @@ where
     );
     let mut shorthand_cache = ShorthandsWithPropertyReferencesCache::default();
     let mut attribute_tracker = AttributeTracker::new(&originating_element);
-    for declaration in block.declarations().iter().rev() {
+    if !variables.is_empty() {
+        for (name, value) in variables {
+            if let Some(value) = value {
+                substitute_references_if_needed_and_apply(
+                    name,
+                    SubstitutionFunctionKind::Var,
+                    value,
+                    stylist,
+                    &mut context,
+                    &mut AttributeTracker::new_dummy(),
+                );
+                continue;
+            }
+            let value = parent_style.custom_properties().inherited.get(name).cloned();
+            let map = &mut context.builder.substitution_functions.custom_properties.inherited;
+            match value {
+                Some(value) => map.insert(name, value),
+                None => map.remove(name),
+            }
+        }
+        cascade.finish_cascade_custom_properties(&mut context);
+    }
+    let own = own.iter().rev();
+    let own = own.filter(|declaration| !matches!(declaration, PropertyDeclaration::Custom(..)));
+    let again = again.iter().map(|property| (&property.declaration, property.priority));
+    for (declaration, priority) in own.map(|declaration| (declaration, priority)).chain(again) {
         let id = declaration.id().as_longhand()?;
         let id = id.to_physical(context.builder.writing_mode);
+        if cascade.seen.longhands.contains(id) {
+            continue;
+        }
         let declaration = cascade.substitute_variables_if_needed(
             &mut context,
             &mut shorthand_cache,
@@ -572,7 +792,10 @@ where
             &cascade.author_or_user_specified,
         );
     }
-    Some(context.builder.build())
+    Some(Known {
+        style: context.builder.build(),
+        adjusted: base.adjusted || adjusts,
+    })
 }
 
 /// For ignored colors mode, we sometimes want to do something equivalent to

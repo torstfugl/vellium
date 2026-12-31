@@ -6,18 +6,23 @@
 
 use crate::applicable_declarations::ApplicableDeclarationList;
 use crate::computed_value_flags::ComputedValueFlags;
-use crate::context::{CascadeInputs, ElementCascadeInputs, StyleContext};
+use crate::context::{
+    CascadeInputs, ElementCascadeInputs, StyleContext, ThreadLocalStyleContext,
+};
 use crate::data::{EagerPseudoStyles, ElementStyles};
 use crate::dom::{TElement, TNode};
 use crate::matching::MatchMethods;
 use crate::properties::longhands::display::computed_value::T as Display;
 use crate::properties::{
-    AnimationDeclarations, ComputedValues, FirstLineReparenting, cascade_on_top,
+    Adds, AnimationDeclarations, ComputedValues, FirstLineReparenting, OnTop,
+    PropertyDeclarationId, VariableReads, cascade_on_top,
 };
 use crate::rule_cache::RuleCacheConditions;
-use crate::rule_tree::{CascadeLevel, RuleCascadeFlags, RuleTree, StrongRuleNode};
+use crate::rule_tree::{
+    CascadeLevel, CascadeOrigin, RuleCascadeFlags, RuleTree, StrongRuleNode,
+};
 use crate::selector_parser::{PseudoElement, SelectorImpl};
-use crate::sharing::by_rules::{Key, Known};
+use crate::sharing::by_rules::{Key, Known, Variant, can_share, takes_more};
 use crate::stylist::RuleInclusion;
 use log::Level::Trace;
 use selectors::matching::{
@@ -26,6 +31,7 @@ use selectors::matching::{
 #[cfg(feature = "gecko")]
 use selectors::parser::PseudoElement as PseudoElementTrait;
 use servo_arc::Arc;
+use smallvec::SmallVec;
 
 /// Whether pseudo-elements should be resolved or not.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -55,6 +61,35 @@ where
 struct MatchingResults {
     rule_node: StrongRuleNode,
     flags: ComputedValueFlags,
+}
+
+/// The last rules of an element, down to the first of those that are its own.
+#[derive(Default)]
+struct OwnRules<'a> {
+    /// The last one first, each with whether it is its own.
+    rules: SmallVec<[(&'a StrongRuleNode, bool); 6]>,
+    /// How many are its own.
+    count: usize,
+}
+
+impl OwnRules<'_> {
+    /// All rules of the element without this many of its own, from the last one.
+    fn without(&self, count: usize, tree: &RuleTree) -> StrongRuleNode {
+        let (last, _) = self.rules[0];
+        if count == 0 {
+            return last.clone();
+        }
+        let mut own = self.count;
+        let &(first, _) = self.rules.last().unwrap();
+        let mut path = first.parent().unwrap_or(first).clone();
+        for (rules, is_own) in self.rules.iter().rev() {
+            own -= usize::from(*is_own);
+            if !is_own || own >= count {
+                path = tree.path_with(&path, rules);
+            }
+        }
+        path
+    }
 }
 
 /// A style returned from the resolver machinery.
@@ -437,45 +472,193 @@ where
             self.context.thread_local.statistics.styles_reused += 1;
             return (ResolvedStyle(known.style), true);
         }
-        let own_rules = inputs.rules.as_ref().filter(|rules| {
-            let priority = rules.cascade_priority();
-            pseudo.is_none()
-                && inputs.visited_rules.is_none()
-                && parents.0.visited_style().is_none()
-                && priority.layer_order().is_style_attribute_layer()
-                && priority.cascade_level() == CascadeLevel::same_tree_author_normal()
-        });
-        let known = match own_rules.and_then(|rules| Some((rules, rules.parent()?))) {
-            Some((rules, others)) => {
-                let base = CascadeInputs {
-                    rules: Some(others.clone()),
-                    visited_rules: None,
-                    flags: inputs.flags,
-                    included_cascade_flags: RuleCascadeFlags::empty(),
-                };
-                let base_key = key.with_rules(others);
-                self.cascade_with_own_rules(&inputs, rules, &base, base_key, parents)
-            },
-            None => self.cascade(&inputs, parent_style, layout_parent_style, pseudo, None),
-        };
-        let styles = &mut self.context.thread_local.styles_by_rules;
-        let parents = [parents.0, parents.1].map(|css| css.to_arc());
-        styles.insert(key, self.element, known.clone(), parents);
+        let known = self.make_style(&inputs, &key, parents, pseudo);
         (ResolvedStyle(known.style), false)
     }
 
-    /// Cascades the rules of an element with a style attribute. Where others have
-    /// the same rules but for that, it shares the values from these with them, so
-    /// that what is in all of them can have the same styles.
+    /// Makes a style that no element had yet, and keeps it for others.
+    #[inline(never)]
+    fn make_style(
+        &mut self,
+        inputs: &CascadeInputs,
+        key: &Key,
+        parents: (&ComputedValues, &ComputedValues),
+        pseudo: Option<&PseudoElement>,
+    ) -> Known {
+        let known = match self.style_below_variant(inputs, parents, pseudo) {
+            Some(known) => known,
+            None => {
+                let plain = pseudo.is_none()
+                    && inputs.visited_rules.is_none()
+                    && parents.0.visited_style().is_none();
+                let own_rules = inputs.rules.as_ref().filter(|_| plain);
+                let own_rules =
+                    own_rules.map_or_else(OwnRules::default, |rules| self.own_rules(rules));
+                if own_rules.count == 0 {
+                    self.cascade(inputs, Some(parents.0), Some(parents.1), pseudo, None)
+                } else {
+                    self.cascade_with_own_rules(inputs, *key, &own_rules, parents)
+                }
+            },
+        };
+        let styles = &mut self.context.thread_local.styles_by_rules;
+        let parents = [parents.0, parents.1].map(|css| css.to_arc());
+        styles.insert(*key, self.element, known.clone(), parents);
+        known
+    }
+
+    /// Where only custom properties set the parent apart from others, makes the
+    /// style from the one that the rules come to below these.
+    fn style_below_variant(
+        &mut self,
+        inputs: &CascadeInputs,
+        parents: (&ComputedValues, &ComputedValues),
+        pseudo: Option<&PseudoElement>,
+    ) -> Option<Known> {
+        let (parent, layout_parent) = parents;
+        let Variant { base, names, .. } =
+            (self.context.thread_local.styles_by_rules.variant(parent)?).clone();
+        if inputs.visited_rules.is_some() || !std::ptr::eq(parent, layout_parent) {
+            return None;
+        }
+        let key = Key::new(self.element, pseudo, inputs, &base, &base)?;
+        let styles = &mut self.context.thread_local.styles_by_rules;
+        let Some(model) = styles.model(&key) else {
+            // It is only worth it for the second one.
+            styles.insert_model(key, base);
+            return None;
+        };
+        if !model.tries() {
+            return None;
+        }
+        let styles = &self.context.thread_local.styles_by_rules;
+        let known = match styles.find(&key, self.element, &base) {
+            Some(known) => known.clone(),
+            None => self.make_style(inputs, &key, (&base, &base), pseudo),
+        };
+        let applied = (can_share(&known.style) && !takes_more(&known.style))
+            .then(|| {
+                let on_top = OnTop {
+                    base: &known,
+                    rules: inputs.rules.clone()?,
+                    pseudo,
+                    adds: Adds::Inherited(&names),
+                };
+                self.cascade_on_top(on_top, parents)
+            })
+            .flatten();
+        let styles = &mut self.context.thread_local.styles_by_rules;
+        let Some(applied) = applied else {
+            styles.model(&key)?.note_failure();
+            return None;
+        };
+        styles.note_variant(&applied.style, &known.style, names);
+        #[cfg(debug_assertions)]
+        self.check(&applied.style, inputs, parents, pseudo);
+        Some(applied)
+    }
+
+    /// Applies something to a known style, if that does.
+    fn cascade_on_top(
+        &mut self,
+        on_top: OnTop,
+        (parent, layout_parent): (&ComputedValues, &ComputedValues),
+    ) -> Option<Known> {
+        let ThreadLocalStyleContext {
+            styles_by_rules,
+            rule_cache,
+            tree_counting_caches,
+            ..
+        } = &mut *self.context.thread_local;
+        let guards = &self.context.shared.guards;
+        let (rules, writing_mode) = (
+            on_top.base.style.rules().clone(),
+            on_top.base.style.writing_mode,
+        );
+        cascade_on_top(
+            self.context.shared.stylist,
+            on_top,
+            || {
+                let find = || VariableReads::new(&rules, guards, writing_mode);
+                styles_by_rules.reads(&rules, writing_mode, find)
+            },
+            guards,
+            parent,
+            layout_parent,
+            self.element,
+            rule_cache,
+            tree_counting_caches,
+        )
+    }
+
+    /// Finds the rules of an element that can be applied to the style that its
+    /// others come to: its style attribute, and rules that only declare a few
+    /// custom properties. Pages have a lot of these that are each for one
+    /// element, such as for the number of a list item. A few rules can come
+    /// after them, if they declare other properties.
+    fn own_rules<'r>(&self, rules: &'r StrongRuleNode) -> OwnRules<'r> {
+        const FEW: usize = 16;
+        const MOST_AFTER: usize = 4;
+        let guards = &self.context.shared.guards;
+        let mut last = OwnRules::default();
+        let mut count = 0;
+        for rules in rules.self_and_ancestors() {
+            let priority = rules.cascade_priority();
+            let level = priority.cascade_level();
+            if level.origin() != CascadeOrigin::Author {
+                break;
+            }
+            let Some(source) = rules.style_source() else {
+                break;
+            };
+            let block = source.read(level.guard(guards));
+            let is_attribute = priority.layer_order().is_style_attribute_layer();
+            let is_own = level == CascadeLevel::same_tree_author_normal()
+                && priority.flags().is_empty()
+                && (is_attribute || block.len() <= FEW)
+                && !block.any_important()
+                && block.declarations().iter().all(|declaration| {
+                    let id = declaration.id();
+                    let mut after = last.rules.iter().filter(|(_, is_own)| !is_own);
+                    (is_attribute || matches!(id, PropertyDeclarationId::Custom(..)))
+                        && !after.any(|(after, _)| {
+                            let guard = after.cascade_level().guard(guards);
+                            let after = after.style_source().unwrap().read(guard);
+                            // Which side is meant depends on the writing mode.
+                            let any_side = || {
+                                let mut others = after.declarations().iter();
+                                id.is_logical() || others.any(|other| other.id().is_logical())
+                            };
+                            after.contains(id) || id.as_longhand().is_some() && any_side()
+                        })
+                });
+            if !is_own && last.rules.len() - last.count == MOST_AFTER {
+                break;
+            }
+            last.rules.push((rules, is_own));
+            if is_own {
+                last.count += 1;
+                count = last.rules.len();
+            }
+        }
+        last.rules.truncate(count);
+        last
+    }
+
+    /// Cascades the rules of an element with some of its own. Where others have
+    /// the same rules but for these, it shares the values from them, so that what
+    /// is in all of them can have the same styles.
     fn cascade_with_own_rules(
         &mut self,
         inputs: &CascadeInputs,
-        rules: &StrongRuleNode,
-        base: &CascadeInputs,
-        base_key: Key,
+        key: Key,
+        own_rules: &OwnRules<'_>,
         parents: (&ComputedValues, &ComputedValues),
     ) -> Known {
         let (parent, layout_parent) = parents;
+        let tree = self.context.shared.stylist.rule_tree();
+        let others = own_rules.without(own_rules.count, tree);
+        let base_key = key.with_rules(&others);
         let styles = &mut self.context.thread_local.styles_by_rules;
         let Some(model) = styles.model(&base_key) else {
             let known = self.cascade(inputs, Some(parent), Some(layout_parent), None, None);
@@ -483,27 +666,16 @@ where
             styles.insert_model(base_key, known.style.clone());
             return known;
         };
-        let (has_base, model) = (model.has_base, model.style.clone());
-        if has_base && let Some(base) = self.base_style(base, base_key, parents) {
-            let context = &mut self.context;
-            let style = cascade_on_top(
-                context.shared.stylist,
-                &base,
-                rules,
-                &context.shared.guards,
-                parent,
-                layout_parent,
-                self.element,
-                &context.thread_local.rule_cache,
-                &mut context.thread_local.tree_counting_caches,
-            );
-            if let Some(style) = style {
+        let (tries, model) = (model.tries(), model.style.clone());
+        if tries {
+            if let Some(known) = self.apply_own_rules(inputs, key, own_rules, others, parents) {
                 #[cfg(debug_assertions)]
-                self.check(&style, inputs, parents, None);
-                return Known {
-                    style,
-                    adjusted: true,
-                };
+                self.check(&known.style, inputs, parents, None);
+                return known;
+            }
+            let styles = &mut self.context.thread_local.styles_by_rules;
+            if let Some(model) = styles.model(&base_key) {
+                model.note_failure();
             }
         }
         self.cascade(
@@ -515,7 +687,72 @@ where
         )
     }
 
-    /// The style that the rules of an element come to without its style attribute.
+    /// Applies the rules of an element that are its own to the style that the
+    /// others come to, if that does.
+    fn apply_own_rules(
+        &mut self,
+        inputs: &CascadeInputs,
+        key: Key,
+        own_rules: &OwnRules<'_>,
+        others: StrongRuleNode,
+        parents: (&ComputedValues, &ComputedValues),
+    ) -> Option<Known> {
+        let (parent, layout_parent) = parents;
+        let others_key = key.with_rules(&others);
+        let base = CascadeInputs {
+            rules: Some(others),
+            visited_rules: None,
+            flags: inputs.flags,
+            included_cascade_flags: RuleCascadeFlags::empty(),
+        };
+        let mut known = self.base_style(&base, others_key, parents)?;
+        // The last step that others share, and the custom properties since then.
+        let mut shared = known.style.clone();
+        let mut names = Vec::new();
+        let own = own_rules.rules.iter().filter(|(_, is_own)| *is_own);
+        for (index, (own, _)) in own.enumerate().collect::<SmallVec<[_; 2]>>().iter().rev() {
+            let tree = self.context.shared.stylist.rule_tree();
+            let rules = own_rules.without(*index, tree);
+            // Others can have all but the last of these rules as well.
+            let key = key.with_rules(&rules);
+            let styles = &self.context.thread_local.styles_by_rules;
+            if *index > 0
+                && let Some(same) = styles.find(&key, self.element, parent)
+            {
+                known = same.clone();
+                shared = known.style.clone();
+                names.clear();
+                continue;
+            }
+            let on_top = OnTop {
+                base: &known,
+                rules,
+                pseudo: None,
+                adds: Adds::Rule(own),
+            };
+            known = self.cascade_on_top(on_top, parents)?;
+            let guard = own.cascade_level().guard(&self.context.shared.guards);
+            let declarations = own.style_source()?.read(guard).declarations();
+            names.extend(declarations.iter().filter_map(|declaration| {
+                match declaration.id() {
+                    PropertyDeclarationId::Custom(name) => Some(name.clone()),
+                    PropertyDeclarationId::Longhand(..) => None,
+                }
+            }));
+            if *index > 0 {
+                let kept = [parent, layout_parent].map(|css| css.to_arc());
+                let styles = &mut self.context.thread_local.styles_by_rules;
+                if !styles.insert(key, self.element, known.clone(), kept) {
+                    return None;
+                }
+            }
+        }
+        let styles = &mut self.context.thread_local.styles_by_rules;
+        styles.note_variant(&known.style, &shared, names.into());
+        Some(known)
+    }
+
+    /// The style that the rules of an element come to without its own.
     fn base_style(
         &mut self,
         inputs: &CascadeInputs,

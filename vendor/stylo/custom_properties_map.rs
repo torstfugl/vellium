@@ -216,6 +216,13 @@ impl CustomPropertiesMap {
             })
     }
 
+    /// Whether both have the same properties, in whatever order and maps they are.
+    #[cfg(debug_assertions)]
+    pub fn has_same_values(&self, other: &Self) -> bool {
+        let mut names = self.iter().chain(other.iter()).map(|(name, _)| name);
+        names.all(|name| can_deduplicate_values(self.get(name), other.get(name)))
+    }
+
     /// Returns the amount of different properties in the map.
     pub fn len(&self) -> usize {
         self.0.len()

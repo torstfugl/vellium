@@ -209,6 +209,16 @@ impl RuleTree {
         current
     }
 
+    /// The path with the rule of a node of another path after its last one.
+    pub fn path_with(&self, path: &StrongRuleNode, rule: &StrongRuleNode) -> StrongRuleNode {
+        match rule.style_source() {
+            Some(source) => {
+                path.ensure_child(self.root(), source.borrow(), rule.cascade_priority())
+            },
+            None => path.clone(),
+        }
+    }
+
     /// Replaces a rule in a given level (if present) for another rule.
     ///
     /// Returns the resulting node that represents the new path, or None if

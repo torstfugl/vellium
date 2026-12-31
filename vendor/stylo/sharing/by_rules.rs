@@ -7,8 +7,10 @@
 
 use crate::computed_value_flags::ComputedValueFlags;
 use crate::context::CascadeInputs;
+use crate::custom_properties::Name;
 use crate::dom::TElement;
-use crate::properties::{ComputedValues, InheritedAddresses};
+use crate::logical_geometry::WritingMode;
+use crate::properties::{ComputedValues, InheritedAddresses, VariableReads};
 use crate::rule_tree::StrongRuleNode;
 use crate::selector_parser::PseudoElement;
 use crate::values::specified::align::AlignFlags;
@@ -96,6 +98,21 @@ pub struct StylesByRules {
     /// rules. The key can be of a parent that is gone, which only means that a
     /// style is compared with one that has other values.
     models: FxHashMap<Key, Model>,
+    /// What rules read of custom properties.
+    reads: FxHashMap<(StrongRuleNode, u8), Arc<VariableReads>>,
+    /// The styles that pass on the same as another one but for some custom
+    /// properties, by their address.
+    variants: FxHashMap<usize, Variant>,
+}
+
+/// A style that passes on the same as another one but for custom properties.
+#[derive(Clone)]
+pub struct Variant {
+    /// The other style.
+    pub base: Arc<ComputedValues>,
+    /// The custom properties that can differ. None of them is registered.
+    pub names: std::sync::Arc<[Name]>,
+    _style: Arc<ComputedValues>,
 }
 
 /// An element with declarations of its own.
@@ -104,11 +121,31 @@ pub struct Model {
     pub style: Arc<ComputedValues>,
     /// Whether its other rules come to a style that can be kept.
     pub has_base: bool,
+    /// How often declarations could be applied to that style, less the times
+    /// that they could not.
+    pub gain: i32,
+}
+
+impl Model {
+    /// Whether to apply declarations to the style of the others. It counts as if
+    /// that does, so that only those that do not have to be noted.
+    pub fn tries(&mut self) -> bool {
+        self.gain += 1;
+        self.has_base
+    }
+
+    /// Notes that declarations could not be applied to the style of the others.
+    /// Where most cannot, it is not tried again.
+    pub fn note_failure(&mut self) {
+        self.gain -= 2;
+        self.has_base &= self.gain > -4;
+    }
 }
 
 impl Key {
     /// What the style of an element or one of its pseudo-elements depends on.
     /// There is none if the style is not only made from rules.
+    #[inline(always)]
     pub fn new<E: TElement>(
         element: E,
         pseudo: Option<&PseudoElement>,
@@ -161,6 +198,21 @@ impl Key {
     }
 }
 
+/// Whether a style depends on nothing but its rules and what it inherits.
+pub fn can_share(style: &ComputedValues) -> bool {
+    let own = ComputedValueFlags::USES_CONTAINER_UNITS
+        | ComputedValueFlags::USES_ELEMENT_SCOPED_RANDOM
+        | ComputedValueFlags::tree_counting_function_flags();
+    !style.flags.intersects(own) && style.attribute_references.is_none()
+}
+
+/// Whether a style takes values from that of its parent that are not inherited
+/// by themselves. With a zoom, it does so without a flag that says it.
+pub fn takes_more(style: &ComputedValues) -> bool {
+    let flags = style.flags;
+    flags.contains(ComputedValueFlags::INHERITS_RESET_STYLE) || !style.get_box().zoom.is_one()
+}
+
 impl StylesByRules {
     /// Returns the style that another element with the same name got.
     pub fn find<E: TElement>(
@@ -188,18 +240,10 @@ impl StylesByRules {
         parents: [Arc<ComputedValues>; 2],
     ) -> bool {
         let style = &known.style;
-        let own = ComputedValueFlags::USES_CONTAINER_UNITS
-            | ComputedValueFlags::USES_ELEMENT_SCOPED_RANDOM
-            | ComputedValueFlags::tree_counting_function_flags();
-        if style.flags.intersects(own) || style.attribute_references.is_some() {
+        if !can_share(style) {
             return false;
         }
-        // With a zoom, some values are taken over without a flag that says so.
-        let takes_more = style
-            .flags
-            .contains(ComputedValueFlags::INHERITS_RESET_STYLE)
-            || !style.get_box().zoom.is_one();
-        let key = if takes_more {
+        let key = if takes_more(style) {
             key.below(&parents[0])
         } else {
             key
@@ -225,7 +269,48 @@ impl StylesByRules {
             Model {
                 style,
                 has_base: true,
+                gain: 0,
             },
         );
+    }
+
+    /// The style that this one passes on the same as, but for custom properties.
+    pub fn variant(&self, style: &ComputedValues) -> Option<&Variant> {
+        self.variants.get(&style.address())
+    }
+
+    /// Notes that a style was made from another one with other values of these
+    /// custom properties, if it passes on the same otherwise.
+    pub fn note_variant(
+        &mut self,
+        style: &Arc<ComputedValues>,
+        base: &Arc<ComputedValues>,
+        names: std::sync::Arc<[Name]>,
+    ) {
+        if names.is_empty() {
+            return;
+        }
+        let [mut passed_on, other] = [style, base].map(|css| Inherited::from(css));
+        passed_on.custom_properties = other.custom_properties;
+        if passed_on != other {
+            return;
+        }
+        let variant = Variant {
+            base: base.clone(),
+            names,
+            _style: style.clone(),
+        };
+        self.variants.insert(style.address(), variant);
+    }
+
+    /// What rules read of custom properties, which `find` works out once.
+    pub fn reads(
+        &mut self,
+        rules: &StrongRuleNode,
+        writing_mode: WritingMode,
+        find: impl FnOnce() -> VariableReads,
+    ) -> Arc<VariableReads> {
+        let key = (rules.clone(), writing_mode.bits());
+        self.reads.entry(key).or_insert_with(|| Arc::new(find())).clone()
     }
 }
