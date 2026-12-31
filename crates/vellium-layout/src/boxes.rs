@@ -480,6 +480,8 @@ impl<'a, 'b> Builder<'a, 'b> {
                     style_owner,
                     css: css.clone(),
                     units: units.into(),
+                    from: 0,
+                    letter: None,
                 });
             }
             return;
@@ -703,7 +705,7 @@ impl<'a, 'b> Builder<'a, 'b> {
 
     /// The direction of the box around it gives the side of a box that floats
     /// to the start or end. In a flex or grid box nothing floats.
-    fn float_in(&mut self, child: Id, parent: Id, floats: bool) {
+    pub(crate) fn float_in(&mut self, child: Id, parent: Id, floats: bool) {
         let around = &self.tree[parent].style;
         let rtl = around.direction.is_rtl();
         let node = &mut self.tree[child];
@@ -727,7 +729,7 @@ impl<'a, 'b> Builder<'a, 'b> {
         }
     }
 
-    fn inline_edge(
+    pub(crate) fn inline_edge(
         &mut self,
         owner: NodeId,
         css: &Css,
@@ -1002,7 +1004,8 @@ impl<'a, 'b> Builder<'a, 'b> {
             PseudoElement::After => FragmentKind::After,
             _ => unreachable!("generated content slot"),
         };
-        let child = self.generated_box(owner, kind, &css, &text);
+        let tokens_of = Self::generated_text(owner, &css, &text);
+        let child = self.generated_box(owner, kind, &css, tokens_of);
         self.place_beside_anchors(child);
         let floats = !blockified && (self.tree[parent].owner != owner || self.lets_float(parent));
         self.float_in(child, parent, floats);
@@ -1041,7 +1044,25 @@ impl<'a, 'b> Builder<'a, 'b> {
         }
     }
 
-    fn generated_box(&mut self, owner: NodeId, kind: FragmentKind, css: &Css, text: &str) -> Id {
+    fn generated_text(owner: NodeId, css: &Css, text: &str) -> Vec<Token> {
+        let text = (!text.is_empty()).then(|| Token::Text {
+            owner,
+            style_owner: owner,
+            css: css.clone(),
+            units: text.encode_utf16().collect(),
+            from: 0,
+            letter: None,
+        });
+        text.into_iter().collect()
+    }
+
+    pub(crate) fn generated_box(
+        &mut self,
+        owner: NodeId,
+        kind: FragmentKind,
+        css: &Css,
+        mut tokens: Vec<Token>,
+    ) -> Id {
         let movers = std::mem::take(&mut self.movers);
         let align = std::mem::replace(&mut self.align, VerticalAlign::BASELINE);
         let struts = std::mem::take(&mut self.struts);
@@ -1052,15 +1073,7 @@ impl<'a, 'b> Builder<'a, 'b> {
         let id = self
             .tree
             .add(owner, kind, Some(css.clone()), style, Content::Container);
-        if !text.is_empty() {
-            let mut tokens = vec![Token::Text {
-                owner,
-                style_owner: owner,
-                css: css.clone(),
-                units: text.encode_utf16().collect(),
-            }];
-            self.flush_inline(id, owner, css, &mut tokens);
-        }
+        self.flush_inline(id, owner, css, &mut tokens);
         self.movers = movers;
         self.align = align;
         self.struts = struts;
@@ -1081,7 +1094,8 @@ impl<'a, 'b> Builder<'a, 'b> {
     }
 
     fn marker(&mut self, owner: NodeId, css: &Css, label: &MarkerText) -> Id {
-        let marker = self.generated_box(owner, FragmentKind::Marker, css, &label.text);
+        let text = Self::generated_text(owner, css, &label.text);
+        let marker = self.generated_box(owner, FragmentKind::Marker, css, text);
         // The marker's size comes from its own glyphs, independently of the list item's box.
         let mut style = Style {
             display: Display::Block,
@@ -1131,6 +1145,7 @@ impl<'a, 'b> Builder<'a, 'b> {
         if tokens.is_empty() {
             return;
         }
+        self.part_first_letter(parent, owner, tokens);
         self.stand_all_on_line(tokens);
         let took_floats = self.take_out_floats(parent, tokens);
         self.turn_edges(css, tokens);

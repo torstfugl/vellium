@@ -136,6 +136,9 @@ pub enum FragmentKind {
     Before,
     After,
     Marker,
+    /// A `::first-letter` that is a box of its own, as one that floats is. The
+    /// text in it is a part of a text node.
+    FirstLetter,
     /// The `::backdrop` of an element in the top layer, which is right below it
     /// there but in its fragment here.
     Backdrop,

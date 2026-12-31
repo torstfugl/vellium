@@ -69,7 +69,10 @@ impl Emitter<'_, '_> {
     /// whether it could, and changes nothing if not.
     pub(super) fn recolor_line(&mut self, node: Id, inline: &Inline, around: Around) -> bool {
         let marks = &self.out.marks.painted;
-        if inline.edit.is_some() || inline.flow.is_some_and(|flow| marks.holds(flow)) {
+        if inline.has_letter()
+            || inline.edit.is_some()
+            || inline.flow.is_some_and(|flow| marks.holds(flow))
+        {
             return false;
         }
         let parent = around.fragment.expect("a box around the paragraph");

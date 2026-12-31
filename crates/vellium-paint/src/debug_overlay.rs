@@ -43,6 +43,7 @@ fn boxes(kind: FragmentKind) -> bool {
             | FragmentKind::Before
             | FragmentKind::After
             | FragmentKind::Marker
+            | FragmentKind::FirstLetter
     )
 }
 

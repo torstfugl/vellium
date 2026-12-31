@@ -717,6 +717,16 @@ impl<'a> Cascade<'a> {
         document.queried_style(node, pseudo, &self.stylist)
     }
 
+    /// The style of the first letter of a block, which is in the element `around`.
+    pub fn first_letter_style(
+        &self,
+        document: &Document,
+        block: NodeId,
+        around: NodeId,
+    ) -> Option<Arc<ComputedValues>> {
+        document.first_letter_style(block, around, &self.stylist)
+    }
+
     /// The styles that `position-try-fallbacks` gives a box in place of its own.
     pub fn position_fallbacks(
         &self,
@@ -1269,6 +1279,8 @@ pub(crate) fn enable_preferences() {
     stylo_static_prefs::set_pref!("layout.css.font-synthesis.enabled", true);
     // The line breaker indents by all keywords of `text-indent`.
     stylo_static_prefs::set_pref!("layout.css.text-indent-keywords.enabled", true);
+    // Layout sizes the first letter of a block by lines and puts it beside them.
+    stylo_static_prefs::set_pref!("layout.css.initial-letter.enabled", true);
     // The line breaker takes it for `overflow-wrap: anywhere`.
     stylo_static_prefs::set_pref!("layout.css.word-break.break-word.enabled", true);
     // The line breaker balances lines and avoids a last word on its own.

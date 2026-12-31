@@ -315,10 +315,12 @@ impl Flows {
 
     /// Text box pieces that the UTF-16 range of a Text node covers, in
     /// unscrolled document coordinates of the flow's box. A range that
-    /// covers no rendered text gives a zero-width caret rect.
+    /// covers no rendered text gives a zero-width caret rect. The first letter
+    /// of a text can be in another paragraph than the rest.
     pub fn text_rects(&self, node: NodeId, start: u32, end: u32) -> Vec<(FragmentId, Rect)> {
         let end = end.max(start);
         let mut rects = Vec::new();
+        let mut caret: Option<(u32, &Flow, usize)> = None;
         let runs = self.runs(node);
         let mut first_run = 0;
         while first_run < runs.len() {
@@ -342,7 +344,6 @@ impl Flows {
             let last = own().rev().find(|source| source.range.start_utf16 < end);
             let start_byte = first.map_or_else(|| flow.end_of(tail), |source| source.byte as usize);
             let end_byte = last.map_or(head.byte as usize, |source| flow.end_of(source));
-            let before = rects.len();
             if start < end && start_byte < end_byte {
                 flow.pieces(
                     start_byte..end_byte,
@@ -354,14 +355,19 @@ impl Flows {
                     },
                 );
             }
-            if rects.len() == before {
-                // A collapsed position attaches to the next character, or to
-                // the last one at the end of the node, as Chromium places it.
-                rects.extend(
-                    flow.caret(start_byte, first.is_none())
-                        .map(|rect| (flow.fragment, rect)),
-                );
+            let next = first.map_or(u32::MAX, |source| source.range.start_utf16);
+            if caret
+                .as_ref()
+                .is_none_or(|&(other, ..)| next < other || other == u32::MAX)
+            {
+                caret = Some((next, flow, start_byte));
             }
+        }
+        if let Some((next, flow, byte)) = caret.filter(|_| rects.is_empty()) {
+            // A collapsed position attaches to the next character, or to
+            // the last one at the end of the node, as Chromium places it.
+            let rect = flow.caret(byte, next == u32::MAX);
+            rects.extend(rect.map(|rect| (flow.fragment, rect)));
         }
         rects
     }

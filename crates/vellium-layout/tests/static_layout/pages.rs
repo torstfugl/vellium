@@ -221,12 +221,14 @@ fn check_cases(cases: &str) {
         let case: Value = serde_json::from_str(case).unwrap();
         let [about, markup] = ["about", "html"].map(|key| case[key].as_str().unwrap());
         let mut fixture = Fixture::new(
-            "@font-face { font-family: Liberation Sans; src: url(/sans.woff2) }
+            &("@font-face { font-family: Liberation Sans; src: url(/sans.woff2) }
              @font-face { font-family: Liberation Mono; src: url(/mono.woff2) }
              @position-try --x { position-area: bottom right; margin: 3px; width: 60px }
              @position-try --y { inset: auto; top: anchor(bottom); right: anchor(right);
                                  width: 80px; min-height: 30px }
-             body { margin: 0; overflow: hidden; font: 15px/20px Liberation Sans }",
+             body { margin: 0; overflow: hidden; font: 15px/20px Liberation Sans }"
+                .to_owned()
+                + case["css"].as_str().unwrap_or_default()),
         );
         // The system has the font of ideographs, and the numbers are for one on
         // Linux. Elsewhere only boxes for one character have the same lines.
@@ -271,6 +273,14 @@ fn check_cases(cases: &str) {
                 }
                 if has_other_fonts {
                     return at % 4 == 1 && (a - b).abs() > 5.0;
+                }
+                // Chromium takes an `initial-letter` to be as wide as its glyph.
+                if at == 2
+                    && case["css"]
+                        .as_str()
+                        .is_some_and(|css| css.contains("initial-letter"))
+                {
+                    return false;
                 }
                 // What has no width has no place.
                 let width = at / 4 * 4 + 2;
@@ -473,6 +483,11 @@ fn lengths_are_whole_64ths_of_a_pixel() {
 #[test]
 fn legends_stand_on_the_border_of_a_fieldset() {
     check_cases(include_str!("fieldsets.jsonl"));
+}
+
+#[test]
+fn first_letters_have_a_style_of_their_own() {
+    check_cases(include_str!("first_letters.jsonl"));
 }
 
 #[test]

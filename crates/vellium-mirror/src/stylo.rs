@@ -3385,6 +3385,37 @@ impl Document {
         ))
     }
 
+    /// The style of the first letter of a block. A letter in an inline box of the block
+    /// inherits from that box.
+    pub fn first_letter_style(
+        &self,
+        block: NodeId,
+        around: NodeId,
+        stylist: &Stylist,
+    ) -> Option<Arc<ComputedValues>> {
+        let pseudo = PseudoElement::FirstLetter;
+        let style = self.pseudo_style(block, pseudo)?;
+        if around == block {
+            return Some(style);
+        }
+        let parent = self.computed_style(around)?;
+        let _layout = LayoutThread::enter();
+        let _tree = TraversalTree::new(self);
+        let element = NodeRef(self.node(block)?).as_element()?;
+        let guard = self.style_lock.read();
+        let guards = StylesheetGuards {
+            author: &guard,
+            ua_or_user: &guard,
+        };
+        Some(stylist.compute_pseudo_element_style_with_inputs(
+            style::context::CascadeInputs::new_from_style(&style),
+            &pseudo,
+            &guards,
+            Some(&parent),
+            Some(element),
+        ))
+    }
+
     /// The styles of an element that no restyle reaches, since something around it is not displayed.
     fn undisplayed_styles(&self, id: NodeId, stylist: &Stylist) -> Option<ElementStyles> {
         self.resolve_apart(id, stylist, |context, element| {

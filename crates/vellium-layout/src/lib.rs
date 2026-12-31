@@ -12,6 +12,7 @@ mod controls;
 mod counts;
 mod engine;
 mod fieldset;
+mod first_letter;
 mod float_shapes;
 mod font_loads;
 mod highlights;

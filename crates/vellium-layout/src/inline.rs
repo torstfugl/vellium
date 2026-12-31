@@ -36,6 +36,9 @@ pub(crate) enum Token {
         style_owner: NodeId,
         css: Css,
         units: Box<[u16]>,
+        /// Where they start in the text node.
+        from: u32,
+        letter: Option<Letter>,
     },
     Break {
         owner: NodeId,
@@ -202,6 +205,14 @@ struct Segment {
     owner: NodeId,
     css: Css,
     align: VerticalAlign,
+    letter: Option<Letter>,
+}
+
+/// The first letter of a block, with the style of its `::first-letter`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Letter {
+    /// The size of its font, where `initial-letter` gives it one.
+    pub font_size: Option<f32>,
 }
 
 /// A collapsed space that is only there if something follows it.
@@ -285,6 +296,8 @@ pub(crate) struct Inline {
     /// How what is added next aligns, and whether that is new.
     align: VerticalAlign,
     starts_segment: bool,
+    /// The letter that is added next.
+    letter: Option<Letter>,
 }
 
 /// Finds what is in a paragraph with relative inline boxes or out-of-flow ones.
@@ -705,6 +718,7 @@ impl LineVariant {
                 a.range == b.range
                     && a.owner == b.owner
                     && a.align == b.align
+                    && a.letter == b.letter
                     && style::servo_arc::Arc::ptr_eq(&a.css, &b.css)
             })
     }
@@ -722,6 +736,8 @@ impl Inline {
                 style_owner: owner,
                 css,
                 units,
+                from: 0,
+                letter: None,
             }],
             single_line,
             true,
@@ -767,6 +783,7 @@ impl Inline {
             placed_by_width: false,
             align: VerticalAlign::BASELINE,
             starts_segment: false,
+            letter: None,
         };
         let mut space = None;
         // Whether the line has nothing yet, or a collapsed space last, before
@@ -826,7 +843,13 @@ impl Inline {
                     style_owner,
                     css,
                     units,
+                    from,
+                    letter,
                 } => {
+                    if result.letter != letter {
+                        result.letter = letter;
+                        result.starts_segment = true;
+                    }
                     if let Some(relative) = relative {
                         let lookup = result.lookup.get_or_insert_default();
                         lookup.in_relative.insert(style_owner, relative);
@@ -859,7 +882,7 @@ impl Inline {
                                 result.push_space(ahead_of_space, space);
                             }
                             let word = &rest[..count];
-                            result.push_plain(word, style_owner, &css, owner, offset);
+                            result.push_plain(word, style_owner, &css, owner, from + offset);
                             offset += count as u32;
                             at_word_start = (word.iter()).fold(at_word_start, |before, &unit| {
                                 starts_word(before, char::from(unit as u8))
@@ -882,8 +905,8 @@ impl Inline {
                         };
                         let source = TextRange {
                             node: owner,
-                            start_utf16,
-                            end_utf16: offset,
+                            start_utf16: from + start_utf16,
+                            end_utf16: from + offset,
                         };
                         let collapsible = match collapse {
                             Collapse::Collapse => matches!(ch, ' ' | '\t' | '\n'),
@@ -1222,23 +1245,34 @@ impl Inline {
             owner,
             css: css.clone(),
             align: self.align,
+            letter: self.letter,
         };
         self.segments_mut().push(segment);
     }
 
     /// Gives the text and the relative inline boxes the style that `style`
     /// has for their elements, which lays them out the same.
-    pub(crate) fn restyle(&mut self, mut style: impl FnMut(NodeId) -> Option<Css>) {
+    pub(crate) fn restyle(&mut self, mut style: impl FnMut(NodeId, bool) -> Option<Css>) {
         for segment in Rc::make_mut(&mut self.segments) {
-            if let Some(css) = style(segment.owner) {
+            if let Some(css) = style(segment.owner, segment.letter.is_some()) {
                 segment.css = css;
             }
         }
         for Relative { mover, .. } in &mut self.relatives {
-            if let Some(css) = style(mover.owner) {
+            if let Some(css) = style(mover.owner, false) {
                 mover.css = css;
             }
         }
+    }
+
+    /// The element whose style the first part of the text has.
+    pub(crate) fn first_owner(&self) -> Option<NodeId> {
+        self.segments.first().map(|segment| segment.owner)
+    }
+
+    /// Whether a part of the text has the style of a `::first-letter`.
+    pub(crate) fn has_letter(&self) -> bool {
+        self.segments.iter().any(|segment| segment.letter.is_some())
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -1385,8 +1419,18 @@ impl Inline {
     ) -> Paragraph {
         let reuse = self.shares_shaping();
         let segments = self.segments.iter().enumerate();
+        let mut style_of = |segment: &Segment| {
+            let style = styles.get(&segment.css, &self.text[segment.range.clone()], fonts);
+            match segment.letter.and_then(|letter| letter.font_size) {
+                Some(font_size) => Arc::new(parley::TextStyle {
+                    font_size,
+                    ..(*style).clone()
+                }),
+                None => style,
+            }
+        };
         let spans = segments.map(|(index, segment)| Span {
-            style: styles.get(&segment.css, &self.text[segment.range.clone()], fonts),
+            style: style_of(segment),
             range: segment.range.clone(),
             // A shaped layout uses ordinal brushes. Emission maps them back to
             // this paragraph's node IDs.
@@ -1537,11 +1581,21 @@ impl Inline {
     }
 
     pub(crate) fn style_at(&self, byte: usize) -> Option<&Css> {
+        self.segment_at(byte).map(|segment| &segment.css)
+    }
+
+    /// Whether a byte of the text is in the first letter of a block.
+    pub(crate) fn is_letter(&self, byte: usize) -> bool {
+        self.segment_at(byte)
+            .is_some_and(|segment| segment.letter.is_some())
+    }
+
+    fn segment_at(&self, byte: usize) -> Option<&Segment> {
         let index = self
             .segments
             .partition_point(|segment| segment.range.end <= byte);
         let segment = self.segments.get(index)?;
-        segment.range.contains(&byte).then_some(&segment.css)
+        segment.range.contains(&byte).then_some(segment)
     }
 
     pub(crate) fn boxes(&self) -> impl Iterator<Item = Id> + '_ {

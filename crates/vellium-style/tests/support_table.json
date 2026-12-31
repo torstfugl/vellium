@@ -317,7 +317,7 @@
     {"name":"hyphenate-limit-chars","kind":"longhand","support":"dropped","noOps":["none","auto","normal"],"cssSupports":false},
     {"name":"hyphens","kind":"longhand","support":"exceptions","gaps":[{"consumer":"layout","values":"keywords","list":["auto"]}],"cssSupports":true},
     {"name":"image-rendering","kind":"longhand","support":"supported","cssSupports":true},
-    {"name":"initial-letter","kind":"longhand","support":"dropped","noOps":["none","auto","normal"],"cssSupports":false},
+    {"name":"initial-letter","kind":"longhand","support":"supported","cssSupports":true},
     {"name":"inline-size","kind":"longhand","support":"supported","cssSupports":true},
     {"name":"inset","kind":"shorthand","support":"supported","cssSupports":true},
     {"name":"inset-block","kind":"shorthand","support":"supported","cssSupports":true},

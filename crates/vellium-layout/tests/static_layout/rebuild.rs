@@ -609,6 +609,36 @@ const LIMITS: [Declaration; 56] = [
     ("aspect-ratio", "auto"),
 ];
 
+/// What rules for `::first-letter` have.
+const LETTERS: [Declaration; 26] = [
+    ("initial-letter", "2"),
+    ("initial-letter", "3"),
+    ("initial-letter", "3 2"),
+    ("initial-letter", "1.5"),
+    ("initial-letter", "2 4"),
+    ("initial-letter", "normal"),
+    ("float", "left"),
+    ("float", "right"),
+    ("float", "none"),
+    ("font-size", "30px"),
+    ("font-size", "2em"),
+    ("font-weight", "bold"),
+    ("line-height", "1"),
+    ("color", "red"),
+    ("background-color", "#fed"),
+    ("text-transform", "uppercase"),
+    ("margin", "3px"),
+    ("margin-right", "6px"),
+    ("padding", "2px 4px"),
+    ("border", "1px solid red"),
+    ("vertical-align", "top"),
+    ("letter-spacing", "3px"),
+    ("direction", "rtl"),
+    ("text-indent", "9px"),
+    ("width", "90px"),
+    ("display", "block"),
+];
+
 /// Grids in each other, with the tracks of the outer ones.
 const GRIDS: [Declaration; 69] = [
     ("display", "grid"),
@@ -2604,6 +2634,8 @@ struct Author<'a> {
     floats: bool,
     /// Whether most styles are those of grids in each other.
     grids: bool,
+    /// Whether many rules are for first letters.
+    letters: bool,
     /// Whether most styles are those of `LIMITS`.
     limits: bool,
     /// Whether most of the page is text with styles from `TEXTS`.
@@ -2626,6 +2658,7 @@ enum Most {
     Containers,
     Floats,
     Grids,
+    Letters,
     Limits,
     Texts,
     TopLayer,
@@ -2736,6 +2769,8 @@ impl Author<'_> {
             self.random.pick(&GRIDS)
         } else if self.limits && self.random.below(3) != 0 {
             self.random.pick(&LIMITS)
+        } else if self.letters && self.random.below(3) != 0 {
+            self.random.pick(&LETTERS)
         } else if self.anchors && self.random.below(3) != 0 {
             self.random.pick(&ANCHORS)
         } else if self.texts && self.random.below(3) != 0 {
@@ -2763,7 +2798,9 @@ impl Author<'_> {
         };
         let mut selector = selector(random);
         let mut declarations = self.declarations();
-        if self.random.below(5) == 0 {
+        if self.letters && self.random.below(3) != 0 {
+            selector += "::first-letter";
+        } else if self.random.below(5) == 0 {
             let pseudo = self.random.pick(&PSEUDOS);
             selector += pseudo;
             if matches!(pseudo, "::before" | "::after") {
@@ -3398,6 +3435,7 @@ fn write(pack: &Pack, seed: u64, most: Most) -> Vec<Op> {
         floats: most == Most::Floats,
         grids: most == Most::Grids,
         limits: most == Most::Limits,
+        letters: most == Most::Letters,
         texts: matches!(most, Most::Texts | Most::Joined),
         top_layer: most == Most::TopLayer,
         lines: most == Most::Lines,
@@ -3618,6 +3656,11 @@ fn limit_edits_give_what_a_new_document_gives() {
 }
 
 #[test]
+fn first_letter_edits_give_what_a_new_document_gives() {
+    run_seeds("VELLIUM_LETTER_SEEDS", "0..6", Most::Letters, false);
+}
+
+#[test]
 fn anchor_edits_give_what_a_new_document_gives() {
     run_seeds("VELLIUM_ANCHOR_SEEDS", "0..6", Most::Anchors, false);
 }
@@ -3639,12 +3682,17 @@ fn line_edits_give_what_a_new_document_gives() {
 }
 
 /// The first of these seeds once left a line out. The second had columns of
-/// percentages whose sum depended on how it was added up.
+/// percentages whose sum depended on how it was added up. The third did not paint a
+/// letter again whose inline box got another color.
 #[test]
 fn edits_that_once_left_another_page_give_what_a_new_document_gives() {
     let pack = Fixture::new("").pack();
-    for seed in [60056, 60062] {
-        let ops = write(&pack, seed, Most::Usual);
+    for (seed, most) in [
+        (60056, Most::Usual),
+        (60062, Most::Usual),
+        (92658, Most::Letters),
+    ] {
+        let ops = write(&pack, seed, most);
         let failure = outcome(&pack, &ops, 0, &mut Paths::default());
         assert!(failure.is_none(), "seed {seed}");
     }

@@ -4,7 +4,8 @@
 //! going through all of the children again.
 
 use style::{
-    computed_values::white_space_collapse::T as Collapse, values::specified::box_::DisplayOutside,
+    computed_values::white_space_collapse::T as Collapse, selector_parser::PseudoElement,
+    values::specified::box_::DisplayOutside,
 };
 use taffy::Display;
 use vellium_mirror::{ChildChanges, Document};
@@ -120,6 +121,10 @@ pub(crate) fn plan(
         || document.shadow_root(parent).is_some()
         || document.is_slot(parent)
         || document.html_element(parent) == Some("fieldset")
+        // The first letter can go to another line of text.
+        || document
+            .pseudo_style(parent, PseudoElement::FirstLetter)
+            .is_some()
     {
         return Err(SpliceFallback::ParentKind);
     }

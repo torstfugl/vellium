@@ -216,3 +216,12 @@ fn edit_cost_with_heights() {
         measure(blocks, "p { height: 10px; min-height: min-content }");
     }
 }
+
+/// All of the paragraphs have a first letter of their own.
+#[test]
+#[ignore = "prints timings"]
+fn edit_cost_with_first_letters() {
+    for blocks in [1000, 10000] {
+        measure(blocks, "p::first-letter { font-size: 2em; color: red }");
+    }
+}

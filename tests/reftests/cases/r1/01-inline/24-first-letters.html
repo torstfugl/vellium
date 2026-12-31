@@ -1,0 +1,28 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!-- reftest: {"width":480,"height":220,"dpr":1,"maxChannelDelta":16,"maxDiffRatio":0.03} -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>First letters</title>
+  <link rel="stylesheet" href="../_assets/r1.css">
+  <style>
+    html, body { margin: 0; overflow: hidden; background: #ffffff; }
+    p { float: left; box-sizing: border-box; width: 140px; height: 100px; margin: 5px 10px; font: 16px/20px "TestSans"; color: #0f172a; }
+    .plain::first-letter { font-size: 28px; color: #b91c1c; }
+    .quote::first-letter { color: #1d4ed8; font-size: 24px; }
+    .float::first-letter { float: left; font-size: 48px; line-height: 40px; margin: 2px 6px 0 0; padding: 0 4px; background: #fde68a; border: 1px solid #b45309; }
+    .drop::first-letter { initial-letter: 3; margin-right: 6px; color: #15803d; }
+    .raise::first-letter { initial-letter: 3 1; margin-right: 4px; color: #7e22ce; background: #f3e8ff; }
+    .inline::first-letter { text-transform: uppercase; letter-spacing: 4px; color: #be185d; }
+  </style>
+</head>
+<body>
+  <p class="plain">Paint it red.</p>
+  <p class="quote">“Quoted” text.</p>
+  <p class="float">A box beside two lines of text.</p>
+  <p class="drop">Hold three lines beside it, and go on under it.</p>
+  <p class="raise">Raise it over the line.</p>
+  <p class="inline"><b><i>nested</i></b> letter.</p>
+</body>
+</html>

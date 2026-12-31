@@ -19,7 +19,7 @@ use crate::{
     Css, Id,
     anchored::PlacingInline,
     css::Calcs,
-    inline::{Inline, Strut, collapses_spaces},
+    inline::{Inline, collapses_spaces},
     tree::{BoxTree, Content},
 };
 
@@ -437,44 +437,52 @@ impl BoxTree<'_> {
 
     /// The height of an inline box with this style.
     pub fn strut(&mut self, css: &Css) -> &crate::inline::Strut {
-        const TEXT: &str = " ";
-        let fonts = &mut self.fonts;
-        let strut = self.lines.struts.entry(&raw const **css);
-        let strut = strut.or_insert_with(|| {
-            let mut style = vellium_text::style(NodeId::NONE, css);
-            style.vertical_align = parley::VerticalAlign::BASELINE;
-            let style = fonts.with_web_fonts(TEXT, style);
-            let mut builder = fonts
-                .layout
-                .style_run_builder(&mut fonts.context, TEXT, 1.0, true);
-            let style = builder.push_style(style);
-            builder.push_style_run(style, ..);
-            let mut layout = builder.build(TEXT);
-            layout.break_all_lines(None);
-            let line = layout.lines().next();
-            let run = line.as_ref().and_then(|line| {
-                line.items().find_map(|item| match item {
-                    PositionedLayoutItem::GlyphRun(run) => Some(run.span_metrics()),
-                    PositionedLayoutItem::InlineBox(_) => None,
-                })
-            });
-            let extent = run.map_or([0.0; 2], |span| [span.ascent, span.descent]);
-            let x_height = run.map_or(0.0, |span| span.x_height);
-            let line = line.map_or([0.0; 2], |line| {
-                let metrics = line.metrics();
-                let over = metrics.baseline - metrics.block_min_coord;
-                [over, metrics.line_height - over]
-            });
-            Strut {
-                _css: css.clone(),
-                extent,
-                line,
-                x_height,
-                used: true,
-            }
-        });
+        let key = &raw const **css;
+        if !self.lines.struts.contains_key(&key) {
+            let strut = self.line_of(css, None);
+            self.lines.struts.insert(key, strut);
+        }
+        let strut = self.lines.struts.get_mut(&key).expect("one from before");
         strut.used = true;
         strut
+    }
+
+    /// The same, for a font of another size if one is given.
+    pub fn line_of(&mut self, css: &Css, font_size: Option<f32>) -> crate::inline::Strut {
+        const TEXT: &str = " ";
+        let fonts = &mut self.fonts;
+        let mut style = vellium_text::style(NodeId::NONE, css);
+        style.vertical_align = parley::VerticalAlign::BASELINE;
+        style.font_size = font_size.unwrap_or(style.font_size);
+        let style = fonts.with_web_fonts(TEXT, style);
+        let mut builder = fonts
+            .layout
+            .style_run_builder(&mut fonts.context, TEXT, 1.0, true);
+        let style = builder.push_style(style);
+        builder.push_style_run(style, ..);
+        let mut layout = builder.build(TEXT);
+        layout.break_all_lines(None);
+        let line = layout.lines().next();
+        let run = line.as_ref().and_then(|line| {
+            line.items().find_map(|item| match item {
+                PositionedLayoutItem::GlyphRun(run) => Some(run.span_metrics()),
+                PositionedLayoutItem::InlineBox(_) => None,
+            })
+        });
+        let extent = run.map_or([0.0; 2], |span| [span.ascent, span.descent]);
+        let x_height = run.map_or(0.0, |span| span.x_height);
+        let line = line.map_or([0.0; 2], |line| {
+            let metrics = line.metrics();
+            let over = metrics.baseline - metrics.block_min_coord;
+            [over, metrics.line_height - over]
+        });
+        crate::inline::Strut {
+            _css: css.clone(),
+            extent,
+            line,
+            x_height,
+            used: true,
+        }
     }
 
     /// Lays out the absolute boxes that the relative inline boxes of a

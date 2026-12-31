@@ -405,7 +405,15 @@ impl Emitter<'_, '_> {
                             inside.origin.x = left.min(kept[1]);
                             inside.size.width = (right - left).max(0.0);
                         }
-                        if inside.size.width == 0.0 && text_box.size.width > 0.0 {
+                        if first_byte.is_some_and(|byte| inline.is_letter(byte)) {
+                            // It has a size of its own, and one that is a box is beside
+                            // the inline boxes that its text is in.
+                            if !matches!(parent_kind, FragmentKind::FirstLetter) {
+                                let (x, width) = (inside.origin.x, inside.size.width);
+                                slices.inside(self.document, style_owner, owner, x, width);
+                                last_text = Some(style_owner);
+                            }
+                        } else if inside.size.width == 0.0 && text_box.size.width > 0.0 {
                             hanging.push((style_owner, inside, baseline));
                         } else {
                             slices.text(self.document, style_owner, owner, inside, baseline);
@@ -434,7 +442,9 @@ impl Emitter<'_, '_> {
                             decorations::spans(
                                 self.document,
                                 match parent_kind {
-                                    FragmentKind::Before | FragmentKind::After => Some(style_owner),
+                                    FragmentKind::Before
+                                    | FragmentKind::After
+                                    | FragmentKind::FirstLetter => Some(style_owner),
                                     FragmentKind::Marker => None,
                                     _ => self.document.flat_parent(style_owner),
                                 },
@@ -825,7 +835,9 @@ impl Emitter<'_, '_> {
         let data = &self.tree[child];
         match data.kind {
             FragmentKind::Marker => None,
-            FragmentKind::Before | FragmentKind::After => Some(data.owner),
+            FragmentKind::Before | FragmentKind::After | FragmentKind::FirstLetter => {
+                Some(data.owner)
+            }
             _ => self.document.flat_parent(data.owner),
         }
     }

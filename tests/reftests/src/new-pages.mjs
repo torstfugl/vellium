@@ -621,7 +621,6 @@ const browser = await chromium.launch({ ...chromiumRenderOptions(), executablePa
 try {
   if (options.record) {
     const tab = await browser.newPage({ viewport: VIEWPORT });
-    await tab.setContent(`<!doctype html><style>${CSS}</style><body>`);
     const cases = fs.readFileSync(options.record, "utf8").trim().split("\n").map((line) => JSON.parse(line));
     fs.writeFileSync(options.record, (await recordCases(tab, cases)).map((line) => JSON.stringify(line)).join("\n") + "\n");
     process.exitCode = 0;
@@ -631,7 +630,18 @@ try {
   fs.rmSync(scratch, { recursive: true });
 }
 
+/** A case can have rules of its own in `css`. */
 async function recordCases(tab, cases) {
+  const groups = Map.groupBy(cases, ({ css }) => css ?? "");
+  const recorded = new Map();
+  for (const [css, group] of groups) {
+    await tab.setContent(`<!doctype html><style>${CSS}${css}</style><body>`);
+    (await recordGroup(tab, group)).forEach((one, i) => recorded.set(group[i], one));
+  }
+  return cases.map((one) => recorded.get(one));
+}
+
+async function recordGroup(tab, cases) {
   const trees = await tab.evaluate((cases) => {
     const read = (parent) => [...parent.childNodes].map((node) => (node.nodeType === 3 ? node.data : [node.localName, node.getAttribute("style") ?? "", read(node), [...node.attributes].filter(({ name }) => name !== "style").map(({ name, value }) => [name, value])]));
     return cases.map(({ html }) => {

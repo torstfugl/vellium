@@ -1118,7 +1118,8 @@ impl Update<'_> {
 
     fn recolor_box(&self, tree: &mut BoxTree<'_>, id: Id, css: Css, repainted: &Repainted<'_>) {
         let generated = self.principals.get(&tree[id].owner) != Some(&id);
-        if repainted.contains(&tree[id].owner) {
+        // A first letter also goes by the inline box that its text is in.
+        if repainted.contains(&tree[id].owner) || tree[id].kind == FragmentKind::FirstLetter {
             tree.boxes.mark_recolored(id);
         }
         let children = std::mem::take(&mut tree[id].children);
@@ -1163,10 +1164,13 @@ impl Update<'_> {
         let Content::Inline(inline) = &mut node.content else {
             unreachable!("a paragraph")
         };
-        inline.restyle(|owner| {
+        inline.restyle(|owner, is_letter| {
             paints = paints || is_repainted(owner);
             if generated {
                 Some(css.clone())
+            } else if is_letter {
+                self.cascade
+                    .first_letter_style(self.document, around, owner)
             } else {
                 self.document.computed_style(owner)
             }
@@ -1191,9 +1195,19 @@ impl Update<'_> {
                 mover.css = css;
             }
         }
+        let node = &tree[id];
         let css = match node.kind {
             FragmentKind::Before => self.document.pseudo_style(owner, PseudoElement::Before),
             FragmentKind::After => self.document.pseudo_style(owner, PseudoElement::After),
+            FragmentKind::FirstLetter => {
+                let text = node.children.first().map(|&text| &tree[text].content);
+                let around = match text {
+                    Some(Content::Inline(text)) => text.first_owner(),
+                    _ => None,
+                };
+                self.cascade
+                    .first_letter_style(self.document, owner, around.unwrap_or(owner))
+            }
             FragmentKind::Marker => self.document.computed_style(owner),
             _ if matches!(
                 node.content,

@@ -208,6 +208,10 @@ function cssSection(css, chromium) {
     "",
     "`@counter-style` styles the markers of lists only, as there are no other counters.",
     "",
+    "`::first-letter` styles a letter right in its block or in the inline boxes there, and not one in a",
+    "block inside. The background, border and shadow of a letter only show when it floats or has an",
+    "`initial-letter`, which takes numbers and not `drop` or `raise`.",
+    "",
   );
   return out;
 }

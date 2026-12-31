@@ -1244,6 +1244,7 @@ pub(crate) fn computed_style(
                 Pseudo::After => Some(FragmentKind::After),
                 Pseudo::Marker => Some(FragmentKind::Marker),
                 Pseudo::Backdrop => Some(FragmentKind::Backdrop),
+                Pseudo::FirstLetter => Some(FragmentKind::FirstLetter),
                 _ => None,
             };
             kind.and_then(|kind| {
