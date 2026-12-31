@@ -165,9 +165,11 @@ fn what_shows_first_stays_in_place_through_random_edits() {
         state ^= state << 5;
         state as usize % below
     };
-    for _ in 0..40 {
-        let mut page = Page::new("box", 60);
-        page.scroll_to(300.0 + random(400) as f32);
+    for run in 0..40 {
+        // Many rows are in groups, and those out of view are skipped.
+        let rows = [60, 400][run % 2];
+        let mut page = Page::new("box", rows);
+        page.scroll_to(300.0 + random(rows * 7) as f32);
         for _ in 0..12 {
             // The first row that shows as a whole, or else the one across the
             // top, is the anchor. Rows next to it stay as they are.

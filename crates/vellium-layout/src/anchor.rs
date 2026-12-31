@@ -184,8 +184,26 @@ impl<'a> Anchoring<'a> {
             FragmentKind::Marker => return None,
             FragmentKind::Line => return self.inside(search, fragment, base),
             FragmentKind::Group => {
-                let base = base.map(|base| base.offset(fragment.border_box.origin));
-                return self.inside(search, fragment, base);
+                let inner = base.map(|base| base.offset(fragment.border_box.origin));
+                // The bounds of what a group paints have the boxes of all in it.
+                if let Some(ink) = fragment.ink_overflow() {
+                    let ink = match inner {
+                        Some(inner) => Rect {
+                            origin: inner.offset(ink.origin),
+                            ..ink
+                        },
+                        None => {
+                            let within = Some(search.scroller.id);
+                            self.geometry.rect_within(fragment, ink, within)
+                        }
+                    };
+                    // One without a size can be from a transform that gives none.
+                    if ink.size.width > 0.0 && !overlaps(search.visible, ink) {
+                        debug_assert_eq!(self.inside(search, fragment, inner), None);
+                        return None;
+                    }
+                }
+                return self.inside(search, fragment, inner);
             }
             FragmentKind::Text => {
                 let rect = self.shown_from(search.scroller, fragment, base);
@@ -293,6 +311,10 @@ impl<'a> Anchoring<'a> {
             return self.geometry.boxes(anchor.owner).find(of_anchor);
         }
         let document = self.geometry.document;
+        // A node that is gone has no box around it to look in.
+        if !document.is_connected(anchor.owner) {
+            return None;
+        }
         let boxes = std::iter::successors(Some(anchor.owner), |&node| document.flat_parent(node))
             // The text in an inline box is beside it in the line.
             .find_map(|node| {
