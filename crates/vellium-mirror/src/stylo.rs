@@ -1470,10 +1470,17 @@ impl Difference {
             "svg",
             "text",
         ];
-        // Some boxes are there only if they have a background to show.
+        // Inline boxes and parts of tables have a box only if they show something.
         let clear = |css: &ComputedValues| {
             let color = &css.get_background().background_color;
             color.resolve_to_absolute(css.get_color()).alpha == 0.0
+        };
+        use style::values::specified::box_::{DisplayInside, DisplayOutside};
+        let display = a.get_box().display;
+        let always_has_box = match display.outside() {
+            DisplayOutside::Block => true,
+            DisplayOutside::Inline => display.inside() != DisplayInside::Flow,
+            _ => display.inside() == DisplayInside::TableCell,
         };
         // The other flags tell the cascade where values come from.
         let lines = |css: &ComputedValues| {
@@ -1486,7 +1493,7 @@ impl Difference {
             _ => Self::Boxes,
         };
         if !same_values(a, b, APART)
-            || clear(a) != clear(b)
+            || !always_has_box && clear(a) != clear(b)
             || lines(a) != lines(b)
             || visited == Self::Boxes
         {

@@ -4878,6 +4878,39 @@ fn a_box_that_is_moved_keeps_a_scrollbar_with_nothing_to_scroll() {
     check_edits(&ops);
 }
 
+/// The background of the root covers the page, and without one that of the body. An
+/// inline box and a row have a box for theirs alone.
+#[test]
+fn a_background_comes_and_goes() {
+    let mut ops = Vec::from(block(100, "div", super::BODY, "a"));
+    ops.extend(block(110, "span", 100, "b"));
+    ops.extend(block(120, "button", 100, "c"));
+    for (name, parent, tag) in [
+        (130, super::BODY, "table"),
+        (131, 130, "tr"),
+        (135, 131, "td"),
+    ] {
+        ops.extend([Op::Element(name, tag), Op::Insert(parent, name, 0)]);
+    }
+    ops.extend(block(132, "td", 131, "d"));
+    ops.push(Op::Frame(true, true));
+    let all = [super::HTML, super::BODY, 100, 110, 120, 130, 131, 132, 135];
+    for order in [
+        all,
+        [135, 132, 131, 130, 120, 110, 100, super::BODY, super::HTML],
+    ] {
+        for value in ["rgb(0 100 200 / .5)", ""] {
+            for name in order {
+                ops.extend([
+                    Op::Style(name, "background-color", value),
+                    Op::Frame(true, true),
+                ]);
+            }
+        }
+    }
+    check_edits(&ops);
+}
+
 /// A new document has no sizes of containers to start from.
 #[test]
 fn edits_in_containers_give_what_a_new_document_gives() {
