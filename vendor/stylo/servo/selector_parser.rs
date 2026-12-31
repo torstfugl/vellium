@@ -64,12 +64,12 @@ pub enum PseudoElement {
     // APPLIES_TO_PLACEHOLDER properties expect!
     FirstLetter,
     FirstLine,
+    Marker,
 
     // Non-eager pseudos.
     Selection,
     Backdrop,
     DetailsContent,
-    Marker,
 
     WebkitScrollbar,
     WebkitScrollbarThumb,
@@ -173,7 +173,7 @@ impl ::selectors::parser::PseudoElement for PseudoElement {
 }
 
 /// The number of eager pseudo-elements. Keep this in sync with cascade_type.
-pub const EAGER_PSEUDO_COUNT: usize = 4;
+pub const EAGER_PSEUDO_COUNT: usize = 5;
 
 impl PseudoElement {
     /// Whether the embedding supplies part states for this scrollbar pseudo.
@@ -219,6 +219,7 @@ impl PseudoElement {
             PseudoElement::Before,
             PseudoElement::FirstLetter,
             PseudoElement::FirstLine,
+            PseudoElement::Marker,
         ][i];
         debug_assert!(result.is_eager());
         result
@@ -322,7 +323,8 @@ impl PseudoElement {
             PseudoElement::After
             | PseudoElement::Before
             | PseudoElement::FirstLetter
-            | PseudoElement::FirstLine => PseudoElementCascadeType::Eager,
+            | PseudoElement::FirstLine
+            | PseudoElement::Marker => PseudoElementCascadeType::Eager,
             PseudoElement::Selection
             | PseudoElement::Backdrop
             | PseudoElement::WebkitScrollbar
@@ -333,7 +335,6 @@ impl PseudoElement {
             | PseudoElement::WebkitScrollbarButton
             | PseudoElement::ColorSwatch
             | PseudoElement::FileSelectorButton
-            | PseudoElement::Marker
             | PseudoElement::Placeholder
             | PseudoElement::DetailsContent
             | PseudoElement::Highlight(_)
@@ -370,9 +371,7 @@ impl PseudoElement {
         match self {
             PseudoElement::FirstLetter => PropertyFlags::APPLIES_TO_FIRST_LETTER,
             PseudoElement::FirstLine => PropertyFlags::APPLIES_TO_FIRST_LINE,
-            PseudoElement::Marker if crate::pref!("layout.css.marker.restricted") => {
-                PropertyFlags::APPLIES_TO_MARKER
-            },
+            PseudoElement::Marker => PropertyFlags::APPLIES_TO_MARKER,
             PseudoElement::Placeholder => PropertyFlags::APPLIES_TO_PLACEHOLDER,
             PseudoElement::Selection | PseudoElement::Highlight(_) => {
                 PropertyFlags::APPLIES_TO_HIGHLIGHT

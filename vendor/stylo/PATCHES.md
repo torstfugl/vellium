@@ -51,6 +51,16 @@ compound uses the supplied state. The originating element and its
 ancestors match through the ordinary selector engine, with normal
 stylesheet scope, declaration ordering and inheritance.
 
+## Cascade list markers with their elements in Servo builds
+
+In `servo/selector_parser.rs`, `::marker` is an eager pseudo, so that a restyle
+of an element finds the rules for its marker as it does those for `::before`. An
+element that no such rule matches has no style for one. The properties that the
+CSS Lists module allows there are the only ones that apply, without the
+preference for that. In `properties/data.py` Chromium's list adds `letter-spacing`,
+`line-break`, `overflow-wrap`, `tab-size`, `text-decoration-skip-ink`,
+`word-break` and `word-spacing`.
+
 ## Resolve viewport units against unconditional root gutters
 
 In `device/servo.rs`, the embedder can set the space reserved by the root
