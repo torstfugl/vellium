@@ -20,9 +20,11 @@ function readPage(skip) {
     return steps.join("/");
   };
   const lines = [];
+  // What turns without an end has another box each time.
+  const turning = document.getAnimations().map(({ effect }) => effect).filter((effect) => effect.getComputedTiming().endTime === Infinity).map(({ target }) => target);
   const visit = (el, depth) => {
     if (el.matches(skip)) return;
-    const { x, y, width, height } = el.getBoundingClientRect();
+    const { x, y, width, height } = turning.some((target) => target.contains(el)) ? { x: 0, y: 0, width: 0, height: 0 } : el.getBoundingClientRect();
     let line = `${" ".repeat(depth)}${el.localName} ${attributes(el)} [${round(x)} ${round(y)} ${round(x + width)} ${round(y + height)}]`;
     const text = [...el.childNodes].filter((node) => node.nodeType === 3).map((node) => node.data).join("|");
     if (text) line += ` ${JSON.stringify(text)}`;
@@ -62,13 +64,14 @@ const EDGE_TOLERANCE = 0.75;
 
 const BOX = /\[-?[\d.]+ -?[\d.]+ -?[\d.]+ -?[\d.]+\]/;
 
-/** The numbers that a library measured and wrote into an attribute. */
-const MEASURED = /(?<==")-?\d+\.\d+(?=")/g;
+/** The numbers that a library measured and wrote into an attribute, also into a transform or a path. */
+const MEASURED = /(?<==")-?\d+\.\d+(?=")|-?\d+\.\d{3,}/g;
 const MEASURED_TOLERANCE = 0.02;
 
-function sameLine(actual, expected) {
+function sameLine(actual, expected, ignore) {
   if (actual === expected) return true;
   if (actual === undefined || expected === undefined) return false;
+  if (ignore) [actual, expected] = [actual, expected].map((line) => line.replaceAll(ignore, ""));
   const near = (pattern, tolerance) => {
     const [ours, theirs] = [actual, expected].map((line) => line.match(pattern)?.join(" ").match(/-?\d+(\.\d+)?/g) ?? []);
     return ours.length === theirs.length && ours.every((value, at) => Math.abs(value - theirs[at]) <= tolerance);
@@ -77,11 +80,11 @@ function sameLine(actual, expected) {
   return rest(actual) === rest(expected) && near(BOX, EDGE_TOLERANCE) && near(MEASURED, MEASURED_TOLERANCE);
 }
 
-/** What differs between two recorded pages, as lines to read. */
-export function pageDifferences(actual, expected) {
+/** What differs between two recorded pages, as lines to read, without the parts that match `ignore`. */
+export function pageDifferences(actual, expected, ignore) {
   const differences = [];
   for (let at = 0; at < Math.max(actual.page.length, expected.page.length); at++) {
-    if (!sameLine(actual.page[at], expected.page[at])) differences.push(`- ${expected.page[at]}\n+ ${actual.page[at]}`);
+    if (!sameLine(actual.page[at], expected.page[at], ignore)) differences.push(`- ${expected.page[at]}\n+ ${actual.page[at]}`);
   }
   for (const key of ["focus", "selection", "selected", "scroll"]) {
     const [ours, theirs] = [JSON.stringify(actual[key]), JSON.stringify(expected[key])];
@@ -91,8 +94,8 @@ export function pageDifferences(actual, expected) {
 }
 
 /** Throws when a page differs from Chromium's in more than a part of a pixel. */
-export function comparePages(actual, expected) {
-  const differences = pageDifferences(actual, expected);
+export function comparePages(actual, expected, ignore) {
+  const differences = pageDifferences(actual, expected, ignore);
   if (differences.length) throw new Error(`${differences.length} differences, first of them:\n${differences.slice(0, 8).join("\n")}`);
 }
 
@@ -100,8 +103,8 @@ const SKIP = "script, style, link";
 
 export const pageState = (driver, skip = SKIP) => driver.eval(`(${readPage})(${JSON.stringify(skip)})`);
 
-/** Waits until the page looks the same for a while and nothing in it animates. */
-export async function settlePage(driver, { quietMs = 120, timeoutMs = 10_000 } = {}) {
+/** Waits until the page looks the same for a while and nothing in it animates. Gives the time of the last change. */
+export async function settlePage(driver, { quietMs = 250, timeoutMs = 10_000 } = {}) {
   const read = `JSON.stringify([(${readPage})("${SKIP}"), document.getAnimations().filter((animation) =>
     animation.playState === "running" && animation.effect.getComputedTiming().endTime !== Infinity).length])`;
   const deadline = Date.now() + timeoutMs;
@@ -113,7 +116,7 @@ export async function settlePage(driver, { quietMs = 120, timeoutMs = 10_000 } =
     if (now !== last || !now.endsWith(",0]")) {
       last = now;
       since = Date.now();
-    } else if (Date.now() - since >= quietMs) return;
+    } else if (Date.now() - since >= quietMs) return since;
     if (Date.now() >= deadline) throw new Error(`The page did not come to rest in ${timeoutMs}ms`);
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
@@ -156,7 +159,7 @@ export function actions(driver) {
     },
     async keys(...names) {
       for (const name of names) {
-        const held = name.split("+");
+        const held = name.split(/\+(?=.)/);
         const key = held.pop();
         await driver.press(key === "Space" ? " " : key, Object.fromEntries(held.map((each) => [each, true])));
         await driver.nextFrames();
@@ -196,25 +199,28 @@ export function actions(driver) {
  * `[name, step, options]`. Each step gets the actions and the driver. The page
  * comes to rest and is recorded after it. `shot` in the options takes a
  * screenshot too. `skip` is a selector for what a library makes only for some
- * browsers.
+ * browsers. `ignore` matches the parts of a line that count what the library
+ * made on the way.
  */
-export function pageSteps(steps, { skip } = {}) {
+export function pageSteps(steps, { skip, ignore } = {}) {
   const script = async (driver, { screenshotDir = null } = {}) => {
     const { record, snap, checkpoints, screenshots } = createRecorder(driver, { screenshotDir, snapshot: (page) => pageState(page, skip && `${SKIP}, ${skip}`) });
     const act = actions(driver);
+    const times = {};
     await driver.waitForSelector("#root > *");
     await waitForFonts(driver);
     for (const [name, step, { shot = false } = {}] of [["start", () => {}, { shot: true }], ...steps]) {
       try {
+        const start = Date.now();
         await step(act, driver);
-        await settlePage(driver);
+        times[name] = Math.max(0, (await settlePage(driver)) - start);
       } catch (error) {
         throw new Error(`${name}: ${error.message}`, { cause: error });
       }
       await record(name);
       if (shot) await snap(name);
     }
-    return { checkpoints, screenshots };
+    return { checkpoints, screenshots, times };
   };
-  return { script, compareState: comparePages, timeoutMs: 60_000 };
+  return { script, compareState: (actual, expected) => comparePages(actual, expected, ignore), ignore, timeoutMs: 60_000 };
 }

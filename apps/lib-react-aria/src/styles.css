@@ -1,0 +1,71 @@
+/* SPDX-License-Identifier: MIT */
+/* The fonts come from the repository, so text has the same width everywhere. */
+@font-face {
+  font-family: Sans;
+  src: url("../../../tests/reftests/cases/r1/_assets/fonts/LiberationSans-Regular.woff2");
+  font-weight: 400;
+}
+@font-face {
+  font-family: Sans;
+  src: url("../../../tests/reftests/cases/r1/_assets/fonts/LiberationSans-Bold.woff2");
+  font-weight: 700;
+}
+* {
+  box-sizing: border-box;
+}
+html,
+body {
+  margin: 0;
+  background: #f8fafc;
+  color: #0f172a;
+  font: 14px/20px Sans;
+}
+button,
+input {
+  font: inherit;
+  color: inherit;
+}
+main { display: grid; grid-template-columns: 240px 240px 1fr; gap: 12px 20px; padding: 12px; align-items: start; }
+label, .react-aria-Label { display: block; font-weight: 700; }
+.react-aria-Button { border: 1px solid #94a3b8; border-radius: 5px; background: #fff; padding: 3px 9px; }
+.react-aria-Button[data-pressed] { background: #cbd5e1; }
+[data-focus-visible] { outline: 2px solid #2563eb; outline-offset: -1px; }
+.react-aria-Input { border: 1px solid #94a3b8; border-radius: 5px; padding: 3px 8px; background: #fff; }
+.react-aria-Group { display: flex; gap: 4px; align-items: center; }
+.react-aria-NumberField .react-aria-Input { width: 90px; }
+.react-aria-DateInput { display: flex; width: 150px; padding: 3px 8px; border: 1px solid #94a3b8; border-radius: 5px; background: #fff; }
+.react-aria-DateSegment { padding: 0 2px; border-radius: 3px; }
+.react-aria-DateSegment[data-focused] { background: #2563eb; color: #fff; outline: none; }
+.react-aria-DateSegment[data-type="literal"] { padding: 0; }
+.react-aria-Popover { border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; padding: 6px; }
+.react-aria-ListBox { outline: none; max-height: 170px; overflow: auto; }
+.react-aria-ListBoxItem, .react-aria-MenuItem { padding: 4px 8px; border-radius: 4px; outline: none; }
+.react-aria-ListBoxItem[data-focused], .react-aria-MenuItem[data-focused] { background: #2563eb; color: #fff; }
+.react-aria-ListBoxItem[data-selected] { font-weight: 700; }
+.react-aria-CalendarCell { width: 28px; line-height: 28px; text-align: center; border-radius: 14px; }
+.react-aria-CalendarCell[data-outside-month] { display: none; }
+.react-aria-CalendarCell[data-selected] { background: #2563eb; color: #fff; }
+.react-aria-CalendarCell[data-hovered]:not([data-selected]) { background: #e2e8f0; }
+.head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+.head h2 { margin: 0; font-size: 14px; }
+.react-aria-Slider { display: grid; grid-template-columns: 1fr auto; width: 220px; }
+.react-aria-SliderTrack { grid-column: 1 / 3; position: relative; height: 26px; }
+.react-aria-SliderTrack::before { content: ""; position: absolute; top: 11px; left: 0; right: 0; height: 4px; background: #94a3b8; border-radius: 2px; }
+.react-aria-SliderThumb { top: 13px; width: 18px; height: 18px; border-radius: 9px; background: #2563eb; }
+.react-aria-SliderThumb[data-dragging] { background: #1e3a8a; }
+.react-aria-Table { border-collapse: collapse; background: #fff; border: 1px solid #cbd5e1; }
+.react-aria-Column, .react-aria-Cell { padding: 3px 8px; text-align: left; outline-offset: -2px; }
+.react-aria-Column { background: #e2e8f0; }
+.react-aria-Row[data-selected] { background: #dbeafe; }
+.react-aria-TagList { display: flex; flex-wrap: wrap; gap: 4px; }
+.react-aria-Tag { border: 1px solid #94a3b8; border-radius: 10px; padding: 0 8px; background: #fff; }
+.react-aria-Tag[data-selected] { background: #0f172a; color: #fff; }
+.react-aria-Tree { width: 220px; border: 1px solid #cbd5e1; background: #fff; }
+.react-aria-TreeItem { padding: 2px 4px 2px calc(4px + (var(--tree-item-level) - 1) * 16px); }
+.react-aria-TreeItem[data-selected] { background: #dbeafe; }
+.react-aria-TreeItem [slot="chevron"] { border: 0; background: none; padding: 0 4px; width: 20px; }
+.react-aria-TreeItem:not([data-has-child-items]) [slot="chevron"] { visibility: hidden; }
+.react-aria-Checkbox { display: inline-flex; gap: 4px; }
+.react-aria-Checkbox::before { content: ""; width: 14px; height: 14px; margin-top: 3px; border: 1px solid #475569; }
+.react-aria-Checkbox[data-selected]::before { background: #2563eb; }
+.react-aria-Checkbox[data-indeterminate]::before { background: #94a3b8; }

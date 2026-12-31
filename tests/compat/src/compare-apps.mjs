@@ -24,6 +24,8 @@ import { runVirtualListScript } from "./scripts/virtual-list.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../../..");
+/** Less than this is not slow, whatever Chromium takes. */
+const SLOW_STEP_MS = 60;
 
 /**
  * App interaction screenshot tolerance: at most 0.5% of pixels may differ by
@@ -250,6 +252,12 @@ async function compareApp({
     });
   }
 
+  // Steps that take Vellium more than twice as long. They are only told, since a
+  // time depends on the machine and on the adapter that draws.
+  const slowSteps = Object.entries(velliumResult.times ?? {})
+    .map(([name, ms]) => ({ name, ms, chromiumMs: chromiumResult.times[name] }))
+    .filter(({ ms, chromiumMs }) => ms > SLOW_STEP_MS && ms > 2 * chromiumMs);
+
   const allScreenshotsPass = screenshotsPassed === screenshotResults.length;
   const screenshotsReportOnly = entry?.screenshotsReportOnly ?? null;
   return {
@@ -264,6 +272,7 @@ async function compareApp({
     checkpointsPassed,
     checkpointsExactMatch,
     checkpoints: checkpointResults,
+    slowSteps,
     screenshotsTotal: screenshotResults.length,
     screenshotsPassed,
     screenshots: screenshotResults,
@@ -333,6 +342,7 @@ if (isMain) {
     console.log(
       `compat/${appName} (${res.mode}, ${opts.gpuAdapter}, ${res.viewport.width}x${res.viewport.height}@${res.viewport.dpr}x): ${res.pass ? "PASS" : "FAIL"} | checkpoints ${res.checkpointsPassed}/${res.checkpointsTotal} | screenshots ${res.screenshotsPassed}/${res.screenshotsTotal}${res.screenshotsReportOnly ? " (report-only)" : ""} [${shots}]${res.error ? ` | error: ${res.error}` : ""}`,
     );
+    for (const { name, ms, chromiumMs } of res.slowSteps ?? []) console.log(`  slow: ${name} ${ms}ms, ${chromiumMs}ms in Chromium`);
   }
   if (opts.summary) {
     fs.mkdirSync(path.dirname(opts.summary), { recursive: true });

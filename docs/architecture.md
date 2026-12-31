@@ -509,7 +509,7 @@ Each library the README names has an app in `apps/` (`lib-*`, `shadcn`, `workben
 | emotion, styled-components | `<style>` elements, `insertRule` | TIER 1 |
 | Radix UI, Floating UI, shadcn/ui | Portals, focus scopes, `getBoundingClientRect`, ResizeObserver, pointer events on `document` | TIER 1 Checked by `apps/lib-radix`, `apps/lib-cmdk`, `apps/lib-sonner` and `apps/lib-base-ui` against Chromium (menus, selects, dialogs, sliders, tooltips, toasts, a command palette): markup, boxes, focus and selection match. |
 | React Hook Form, Formik | Form elements, `input` events, refs | TIER 1 |
-| TanStack Virtual, react-window | `scrollTop`, `scroll` events, ResizeObserver | TIER 1 Checked by `apps/lib-tanstack-table` against Chromium (1,000 virtual rows with sticky headers, sorting, filters, resizing and a group table). Scroll reads can lag the compositor by a frame. |
+| TanStack Virtual, react-window | `scrollTop`, `scroll` events, ResizeObserver | TIER 1 Checked by `apps/lib-tanstack-table` against Chromium (1,000 virtual rows with sticky headers, sorting, filters, resizing and a group table) and `apps/lib-react-window`. Scroll reads can lag the compositor by a frame. |
 | Recharts, visx | SVG elements, `getBBox`, text measurement | TIER 1 Checked by `apps/lib-recharts` against Chromium (line, pie, bar and area charts, tooltips, a brush, legends). visx is not checked. Patterns, masks and filters in inline SVG are not drawn. |
 | Motion (Framer Motion) | rAF and style writes; `element.animate()` for hardware-accelerated values | TIER 1 Checked by `apps/lib-motion` against Chromium (layout animations, gestures, drags, presence, scroll progress, `pathLength`) where animations come to rest. |
 | Chart.js, Konva | Canvas 2D | TIER 1 Canvas 2D is built, as Excalidraw uses it; these libraries are not checked yet. |
@@ -520,7 +520,13 @@ Each library the README names has an app in `apps/` (`lib-*`, `shadcn`, `workben
 | ProseMirror | `contenteditable`, Selection, Range, MutationObserver, composition events | TIER 1 Checked by `apps/lib-prosemirror` against Chromium (typing, marks, lists, an inline atom, undo, mouse selection, drag, paste, IME): the document, selection and DOM match. |
 | Lexical, CodeMirror 6 | `contenteditable`, Selection, Range, `beforeinput`, range rects | TIER 1 Checked by `apps/lib-lexical` and `apps/lib-codemirror` against Chromium (typing, marks, lists, copy and paste, IME, several cursors, search, folding, completion): the document, selection and DOM match. |
 | dnd-kit, react-resizable-panels, React Day Picker | Pointer capture, `getBoundingClientRect`, key events | TIER 1 Checked by `apps/lib-dnd-kit`, `apps/lib-resizable-panels` and `apps/lib-day-picker` against Chromium. |
-| Slate, TipTap | `contenteditable`, Selection, Range, `beforeinput` | LATER Not checked yet. |
+| Slate, Quill | `contenteditable`, Selection, Range, `beforeinput`, MutationObserver | TIER 1 Checked by `apps/lib-slate` and `apps/lib-quill` against Chromium: the document, selection and DOM match. |
+| TipTap | `contenteditable`, Selection, Range, `beforeinput` | LATER Not checked yet. It is built on ProseMirror. |
+| Headless UI, React Aria, Ant Design, MUI with its date pickers and data grid, react-select, Downshift | Portals, `inert`, focus rings, `<fieldset>` and `<legend>`, fields with sizes in percent, `NodeIterator` and `TreeWalker`, virtual lists | TIER 1 Checked by `apps/lib-headless-ui`, `apps/lib-react-aria`, `apps/lib-antd`, `apps/lib-mui` and `apps/lib-react-select` against Chromium: markup, boxes, focus, values and scroll positions match. `<input type=date>` has no control. |
+| AG Grid Community, react-hot-toast | Virtual rows and columns, `ResizeObserver`, wheel and scroll events | TIER 1 Checked by `apps/lib-ag-grid` and `apps/lib-react-window` against Chromium. |
+| React Flow, Mermaid, Leaflet | SVG under CSS transforms, `getScreenCTM`, `SVGAnimatedLength`, `foreignObject`, pointer events on shapes | TIER 1 Checked by `apps/lib-react-flow`, `apps/lib-mermaid` and `apps/lib-leaflet` (without its network) against Chromium. SVG patterns are not drawn. |
+| Embla, Swiper | Pointer drags, transforms, `transitionend` | TIER 1 Checked by `apps/lib-carousels` against Chromium. |
+| highlight.js, Shiki | Spans in `<pre>` | TIER 1 Checked by `apps/lib-react-window` against Chromium. |
 | three.js, react-three-fiber | WebGL | NO Use `<GpuView>` (§13, planned), or the WebGPU renderer once `navigator.gpu` lands. |
 
 ## §12 Toolchain

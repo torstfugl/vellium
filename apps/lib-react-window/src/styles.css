@@ -1,0 +1,35 @@
+/* SPDX-License-Identifier: MIT */
+/* The fonts come from the repository, so text has the same width everywhere. */
+@font-face {
+  font-family: Sans;
+  src: url("../../../tests/reftests/cases/r1/_assets/fonts/LiberationSans-Regular.woff2");
+  font-weight: 400;
+}
+@font-face {
+  font-family: Sans;
+  src: url("../../../tests/reftests/cases/r1/_assets/fonts/LiberationSans-Bold.woff2");
+  font-weight: 700;
+}
+@font-face {
+  font-family: Mono;
+  src: url("../../../tests/reftests/cases/r1/_assets/fonts/LiberationMono-Regular.woff2");
+}
+* {
+  box-sizing: border-box;
+}
+html,
+body {
+  margin: 0;
+  background: #f8fafc;
+  color: #0f172a;
+  font: 14px/20px Sans;
+}
+main { display: grid; grid-template-columns: 250px 270px 1fr; gap: 12px; padding: 12px; align-items: start; }
+.tools { grid-column: 1 / 4; display: flex; gap: 6px; }
+button { font: inherit; border: 1px solid #94a3b8; border-radius: 4px; background: #fff; padding: 2px 8px; }
+.box { height: 230px; border: 1px solid #cbd5e1; background: #fff; }
+.row { padding: 4px 8px; border-bottom: 1px solid #e2e8f0; }
+.cell { padding: 4px 6px; border: solid #e2e8f0; border-width: 0 1px 1px 0; }
+.code { font: 13px/18px Mono; max-height: 230px; overflow: auto; }
+.code pre { margin: 0; padding: 8px; }
+.code pre, .code code { font: inherit; }
