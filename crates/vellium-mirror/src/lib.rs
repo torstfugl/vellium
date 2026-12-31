@@ -1234,6 +1234,18 @@ impl vellium_types::fragment::MirrorRead for Document {
 #[cfg(all(test, target_pointer_width = "64"))]
 #[test]
 fn a_node_stays_within_its_size_budget() {
-    let size = std::mem::size_of::<Node>();
-    assert!(size <= 144, "Node is {size} bytes; the budget is 144");
+    use std::mem::size_of;
+
+    let size = size_of::<Node>();
+    // Stylo checks the borrows of its data, but only in debug builds.
+    let check = if cfg!(debug_assertions) {
+        size_of::<ElementDataWrapper>() - size_of::<style::data::ElementData>()
+    } else {
+        0
+    };
+    let budget = 144 + check;
+    assert!(
+        size <= budget,
+        "Node is {size} bytes; the budget is {budget}"
+    );
 }
