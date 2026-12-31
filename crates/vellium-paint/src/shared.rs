@@ -769,6 +769,7 @@ fn style(fragment: &css::Fragment, border: Rect, active: bool, dpr: f64) -> inpu
         outline: (box_paint.outline.width > 0.0).then(|| input::Outline {
             side: border_side(box_paint.outline.side, box_paint.outline.width),
             offset: box_paint.outline.offset,
+            ring: box_paint.outline.ring,
         }),
         shadows: art.box_shadows.iter().copied().map(shadow).collect(),
         text_color: color(selection_color(art, art.color, active)),

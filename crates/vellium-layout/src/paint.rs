@@ -28,6 +28,7 @@ use style::{
                 ImageLayerAttachment,
             },
             box_::{DisplayInside, DisplayOutside, Overflow as CssOverflow},
+            outline::OutlineStyle,
         },
     },
 };
@@ -155,6 +156,17 @@ pub(crate) fn project(
     let box_style = css.get_box();
     let border = css.get_border();
     let outline = css.get_outline();
+    // Chromium draws a ring as wide as this whatever its width is, half of it
+    // inside of where an outline begins, or all of it over a border.
+    let ring = outline.outline_style == OutlineStyle::Auto;
+    let widths = border_widths(css);
+    let widths = [widths.top, widths.right, widths.bottom, widths.left];
+    let (width, inside) = if ring {
+        let over = widths.iter().all(|width| *width >= 1.0);
+        (2.0, if over { 2.0 } else { 1.0 })
+    } else {
+        (outline.outline_width.0.to_f32_px(), 0.0)
+    };
     let contain = match crate::css::is_table_part(box_style.display) {
         true => Contain::empty(),
         false => crate::css::effective_contain(css),
@@ -209,16 +221,13 @@ pub(crate) fn project(
             border_current_color: current_border_colors(css),
             radii: radii(border),
             outline: Outline {
-                width: outline.outline_width.0.to_f32_px(),
-                offset: outline.outline_offset.to_f32_px(),
+                width,
+                offset: outline.outline_offset.to_f32_px() - inside,
+                ring,
                 side: BorderSide {
                     style: border_style(match outline.outline_style {
-                        style::values::specified::outline::OutlineStyle::Auto => {
-                            style::values::specified::border::BorderStyle::Solid
-                        }
-                        style::values::specified::outline::OutlineStyle::BorderStyle(style) => {
-                            style
-                        }
+                        OutlineStyle::Auto => style::values::specified::border::BorderStyle::Solid,
+                        OutlineStyle::BorderStyle(style) => style,
                     }),
                     color: color(&outline.outline_color.resolve_to_absolute(current)),
                 },
@@ -877,9 +886,7 @@ pub(crate) fn shows_part(css: &ComputedValues) -> bool {
         || !css.get_effects().box_shadow.0.is_empty()
         || !matches!(
             outline.outline_style,
-            style::values::specified::outline::OutlineStyle::BorderStyle(
-                style::values::specified::BorderStyle::None
-            )
+            OutlineStyle::BorderStyle(style::values::specified::BorderStyle::None)
         )
 }
 

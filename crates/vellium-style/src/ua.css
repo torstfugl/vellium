@@ -248,7 +248,10 @@ button:disabled, input:disabled, textarea:disabled {
 input:disabled:is([type=checkbox i], [type=radio i]) { background-color: transparent; }
 select:disabled { color: #808080; border-color: rgb(118 118 118 / 30%); }
 ::placeholder { color: #757575; }
-:focus-visible { outline: 2px solid #101010; outline-offset: -1px; }
+:focus-visible { outline: auto 1px #101010; }
+:any-link:focus-visible { outline-offset: 1px; }
+input:is([type=checkbox i], [type=radio i]):focus-visible { outline-offset: 2px; }
+iframe:focus-visible { outline: none; }
 table { display: table; border-spacing: 2px; box-sizing: border-box; text-indent: initial; }
 caption { display: table-caption; text-align: -webkit-center; }
 thead { display: table-header-group; }

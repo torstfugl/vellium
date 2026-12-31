@@ -168,7 +168,10 @@ fn paints(fragment: &Fragment, add: &mut impl FnMut(Rect)) -> Option<()> {
     }
     let outline = style.box_paint.outline;
     if outline.side.style != BorderStyle::None {
-        add(grow(border, (outline.width + outline.offset).max(0.0)));
+        // A focus ring has a light line around it.
+        let light = if outline.ring { 1.0 } else { 0.0 };
+        let reach = outline.width + outline.offset + light;
+        add(grow(border, reach.max(0.0)));
     }
     match &fragment.content {
         FragmentContent::Text(runs) => {

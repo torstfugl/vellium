@@ -1034,6 +1034,8 @@ impl Default for BorderSide {
 pub struct Outline {
     pub width: f32,
     pub offset: f32,
+    /// The ring of a style of `auto`, whose corners are always round.
+    pub ring: bool,
     pub side: BorderSide,
 }
 

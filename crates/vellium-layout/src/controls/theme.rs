@@ -115,6 +115,7 @@ pub(crate) fn box_chrome(style: &mut PaintValues, border: Edges<f32>, kind: Kind
         style.box_paint.outline = Outline {
             width: 1.0,
             offset: -1.0,
+            ring: false,
             side: BorderSide {
                 style: BorderStyle::Solid,
                 color,

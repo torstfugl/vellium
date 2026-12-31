@@ -1,0 +1,29 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!-- reftest: {"width":420,"height":330,"maxChannelDelta":12,"maxDiffRatio":0.004} -->
+<!doctype html><meta charset="utf-8">
+<style>
+body { margin: 8px; background: #fff; }
+fieldset { width: 90px; margin: 0; padding: 4px 8px; border: 1px solid #c33; background: #eef; }
+legend { height: 12px; padding: 0; }
+i { display: block; width: 30px; height: 12px; background: #369; }
+.row { display: flex; gap: 12px; margin-bottom: 14px; }
+.ring { width: 50px; height: 18px; outline: auto 1px #00c; background: #ddd; }
+</style>
+<div class="row">
+  <fieldset><legend><i></i></legend><i></i></fieldset>
+  <fieldset style="border-width: 6px"><legend align="center"><i></i></legend><i></i></fieldset>
+  <fieldset style="border: 20px ridge #c93"><legend><i></i></legend></fieldset>
+</div>
+<div class="row">
+  <fieldset style="border-radius: 8px; border-width: 2px"><legend align="right"><i></i></legend><i></i></fieldset>
+  <fieldset style="border: 3px dashed #393; box-shadow: 0 3px 5px #888"><legend style="margin: 9px 0 4px 6px"><i></i></legend><i></i></fieldset>
+  <fieldset style="border: 6px double #393; padding: 0" dir="rtl"><legend><i></i></legend><i></i></fieldset>
+</div>
+<div class="row">
+  <div class="ring"></div><div class="ring" style="outline-offset: 3px"></div><div class="ring" style="border: 1px solid #888"></div>
+  <div class="ring" style="outline-width: 5px; border-radius: 8px"></div>
+</div>
+<div class="row">
+  <div class="ring" style="outline-offset: -5px"></div><div class="ring" style="border: 3px solid #888; outline-offset: 2px"></div>
+  <div class="ring" style="outline: 3px solid #c00; outline-offset: 2px"></div>
+</div>

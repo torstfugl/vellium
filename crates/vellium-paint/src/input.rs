@@ -179,6 +179,8 @@ pub struct TextStroke {
 pub struct Outline {
     pub side: BorderSide,
     pub offset: f32,
+    /// Whether it is round at square corners too.
+    pub ring: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

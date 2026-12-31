@@ -545,6 +545,7 @@ fn outlines_and_text_decorations_keep_their_paint_order() {
                 },
             ]),
             outline: Some(Outline {
+                ring: false,
                 side: border,
                 offset: 1.0,
             }),
@@ -729,6 +730,7 @@ fn positioned_boxes_cover_the_outlines_of_the_context_around_them() {
         position,
         z_index: Some(0),
         outline: Some(Outline {
+            ring: false,
             side: BorderSide {
                 width: 2.0,
                 style: BorderStyle::Solid,

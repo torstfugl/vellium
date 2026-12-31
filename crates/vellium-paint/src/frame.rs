@@ -963,6 +963,12 @@ struct ItemBuilder<'a, 'tree> {
     will_move: bool,
 }
 
+/// The radius of a focus ring at the corners of a square box.
+const RING_RADIUS: f32 = 4.0;
+
+/// How far the light line around a focus ring reaches.
+const RING_LIGHT: f32 = 1.0;
+
 /// The box that the border, the backgrounds and the shadows go by.
 fn decorated(fragment: &Fragment) -> Rect {
     let mut area = fragment.border_box;
@@ -1427,7 +1433,9 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
     fn own_ink(&self) -> Rect {
         let style = &self.fragment.style;
         let own = self.decoration;
-        let outline = style.outline.map_or(0.0, |o| o.side.width + o.offset);
+        let light = |ring| if ring { RING_LIGHT } else { 0.0 };
+        let reach = |o: Outline| o.side.width + o.offset + light(o.ring);
+        let outline = style.outline.map_or(0.0, reach);
         let outer = style.shadows.iter().filter(|shadow| !shadow.inset);
         outer.fold(own.inset([-outline.max(0.0); 4]).rect, |ink, shadow| {
             union(ink, shadow_bounds(own, shadow))
@@ -1660,11 +1668,25 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
         {
             let extent = outline.side.width + outline.offset;
             let mut shape = self.decoration.inset([-extent; 4]);
-            // A square corner has a square outline.
+            // A square corner has a square outline, but a ring is always round.
+            let least = if outline.ring { RING_RADIUS } else { 0.0 };
+            let least = Size {
+                width: least,
+                height: least,
+            };
             for (radius, own) in shape.radii.iter_mut().zip(self.decoration.radii) {
                 if own == Size::default() {
-                    *radius = own;
+                    *radius = least;
                 }
+            }
+            if outline.ring {
+                // A light line around it shows it on a dark page.
+                let light = BorderSide {
+                    width: RING_LIGHT + 1.0,
+                    color: crate::PaintColor::srgb([1.0; 4]),
+                    ..outline.side
+                };
+                self.border(shape.inset([-RING_LIGHT; 4]), [light; 4]);
             }
             self.border(shape, [outline.side; 4]);
         }
