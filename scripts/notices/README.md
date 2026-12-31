@@ -24,7 +24,7 @@ node scripts/notices/generate.mjs
 CI and the release workflow run `node scripts/notices/generate.mjs --check`,
 which fails when the committed file is out of date.
 
-The file has two parts:
+The file has three parts:
 
 1. **Libraries in V8's prebuilt static library.** The `v8` crate links
    `librusty_v8.a`, which bundles more than V8: ICU, Abseil, Highway,
@@ -37,6 +37,8 @@ The file has two parts:
 2. **Rust crates**, from `cargo-about` with `about.toml`: every crate linked
    into a binary on any of the six npm targets. Build-only and dev-only
    dependencies are left out.
+3. **Hyphenation patterns**: the notice at the start of each file in
+   `crates/vellium-text/hyphens`.
 
 ## When the `v8` crate changes
 

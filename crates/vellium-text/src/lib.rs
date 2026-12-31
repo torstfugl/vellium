@@ -5,6 +5,7 @@ mod css;
 mod document_fonts;
 mod edge_sides;
 mod editing;
+mod hyphens;
 mod installed;
 mod line_breaks;
 mod measure;
@@ -23,6 +24,7 @@ pub use css::{
 pub use document_fonts::{DocumentFont, FaceAttributes, FontRequest, decode_font, matching_faces};
 pub use edge_sides::{EdgeSides, EdgedBox, edge_sides};
 pub use editing::{EditText, LineCaret, LineMove, TextPositions, ValueCaret, fit_caret};
+pub use hyphens::{HyphenLanguage, Hyphenation};
 pub use installed::{LazyFontContext, read_installed_fonts_ahead};
 pub use line_breaks::LineBreaks;
 pub use measure::{CanvasAlign, CanvasBaseline, CanvasRun, CanvasText, ControlMetrics, UnitSpan};

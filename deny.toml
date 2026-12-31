@@ -35,6 +35,10 @@ allow = [
     # stay MPL-2.0 and are recorded (vendor/stylo/PATCHES.md, NOTICE).
     "MPL-2.0",
 ]
+# The English and Norwegian hyphenation patterns of hyph-utf8 in
+# crates/vellium-text/hyphens, and nothing else (AGENTS.md, "Licences").
+# scripts/check-licenses.mjs holds the files to what was agreed to.
+exceptions = [{ allow = ["FSFAP"], crate = "vellium-text" }]
 
 [bans]
 multiple-versions = "warn"

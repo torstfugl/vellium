@@ -68,6 +68,21 @@ commit 73f524130ff0664ab5ab3e0714acec25e6a07059. The source and its LICENSE
 remain in the directory, under MPL-2.0. See vendor/avif-parse/PATCHES.md for
 the local panic-to-error fixes.
 
+Hyphenation patterns of the hyph-utf8 collection (https://www.hyphenation.org/tex),
+unchanged, in crates/vellium-text/hyphens. They are packed into the binaries, and
+THIRD_PARTY_NOTICES.txt has the notice of each file.
+- hyph-en-us.tex (Gerard D.C. Kuiken), hyph-no.tex (Rune Kleveland, Ole Michael
+  Selberg), hyph-nb.tex and hyph-nn.tex (these and Karl Ove Hufthammer), each under
+  "Copying and distribution of this file, with or without modification, are
+  permitted in any medium without royalty provided the copyright notice and this
+  notice are preserved" (FSFAP).
+- hyph-en-gb.tex (Dominik Wujastyk, Graham Toal), under the MIT licence.
+hyph-en-us.tex and hyph-no.tex are from the crate hypher 0.1.0, commit
+6b6c862caa5538fc477a5694ddd6401cbc4a9a2e, with the crates.io checksum
+d29349e08e99b98d0e16a0ca738d181d5c73431a9a46b78918318c4bc9b10106. The others are
+from the crate readsight 1.0.2, commit 11742849942ed7a5e9cfaf652234065b4e60a8f7,
+with the checksum 7cc07569367e64a214116fdecc7aa9f4a068f5f49e5c17df506d48a436f4205d.
+
 Bundled reftest fonts under tests/reftests/cases/r1/_assets/fonts/, with
 copies of LiberationSans-Regular and Assistant-Regular under
 tests/reftests/cases/r3-canvas/_assets/fonts/ (used only by the test suite,

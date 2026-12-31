@@ -11,6 +11,8 @@ import { PNG } from "pngjs";
 import os from "node:os";
 import {
   APP_ONLY_EXCEPTIONS,
+  PATTERN_FILES,
+  checkPatternFiles,
   checkWorkspaceLicenses,
   isSpdxAllowed,
   workspacesReaching,
@@ -122,6 +124,24 @@ test("isSpdxAllowed enforces AGENTS.md licence policy", () => {
   assert.equal(isSpdxAllowed(""), false);
   assert.equal(isSpdxAllowed(null), false);
   assert.equal(isSpdxAllowed("Unlicense"), false);
+});
+
+test("only the agreed hyphenation patterns are in the repository, unchanged", () => {
+  const root = path.resolve(testsRoot, "..");
+  assert.deepEqual(checkPatternFiles(root), []);
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "vellium-patterns-"));
+  try {
+    const dir = path.join(tmp, "crates/vellium-text/hyphens");
+    fs.mkdirSync(dir, { recursive: true });
+    const [name] = PATTERN_FILES.keys();
+    fs.copyFileSync(path.join(root, "crates/vellium-text/hyphens", name), path.join(dir, name));
+    assert.deepEqual(checkPatternFiles(tmp), []);
+    fs.writeFileSync(path.join(dir, "hyph-de.tex"), "");
+    fs.appendFileSync(path.join(dir, name), "a1b");
+    assert.deepEqual(checkPatternFiles(tmp).sort(), [name, "hyph-de.tex"].sort());
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 test("workspacesReaching follows package-lock resolution, links and cycles", () => {

@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: MIT
 // Verifies that every installed npm package in the workspace uses a licence
 // permitted by AGENTS.md ("Licences"). Scans node_modules/ excluding vendor/.
+// Also holds crates/vellium-text/hyphens to the files that may be under an
+// all-permissive licence.
 
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -38,6 +41,25 @@ export const APP_ONLY_EXCEPTIONS = new Map([
     },
   ],
 ]);
+
+const PATTERNS_DIR = "crates/vellium-text/hyphens";
+// The pattern files of hyph-utf8 and the SHA-256 of each, as it came with its notice.
+export const PATTERN_FILES = new Map([
+  ["hyph-en-gb.tex", "e95bb4ab350f620c41c231c4785d7bdb4f91949d3e631b30e08b3ead3c340a52"],
+  ["hyph-en-us.tex", "f4ffcd96c5cbc886bdad23f95dcae8edc3cd3620eae62f7946eceda97c4e68f8"],
+  ["hyph-nb.tex", "b111264f46d59089d4cf96691c66b637166f5aae5b86719a5b9fe32737cc0169"],
+  ["hyph-nn.tex", "f217dca0e815443bc9feac27d9eb48cf795b3f4f222afacf7f87fb6c2b0e196e"],
+  ["hyph-no.tex", "05a2ac5fbf88bdc78c580e5cb8a158e6aa760d13756604f9523aa99feec3ec65"],
+]);
+
+/** What is in the folder of the hyphenation patterns that nobody agreed to. */
+export function checkPatternFiles(repoRoot) {
+  const dir = path.join(repoRoot, PATTERNS_DIR);
+  return fs.readdirSync(dir).filter((name) => {
+    const text = fs.readFileSync(path.join(dir, name), "utf8").replace(/\r\n/g, "\n");
+    return createHash("sha256").update(text).digest("hex") !== PATTERN_FILES.get(name);
+  });
+}
 
 // Parse simple SPDX expressions supporting OR, AND, WITH, parentheses.
 // Returns true iff the licence expression can be satisfied using only ALLOWED_LICENSES.
@@ -235,4 +257,9 @@ if (isMain) {
     process.exit(1);
   }
   console.log(`npm licence check passed (${checked.length} packages checked).`);
+  const patterns = checkPatternFiles(repoRoot);
+  if (patterns.length > 0) {
+    console.error(`${PATTERNS_DIR} has other files than those AGENTS.md allows: ${patterns.join(", ")}`);
+    process.exit(1);
+  }
 }

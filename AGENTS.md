@@ -114,6 +114,12 @@ another permissive licence when `scripts/check-licenses.mjs` names it, with the
 licence and the reason, in `APP_ONLY_EXCEPTIONS`; the check fails if a workspace
 outside `apps/` comes to depend on it.
 
+The English and Norwegian hyphenation patterns of hyph-utf8 in
+`crates/vellium-text/hyphens`, and only these files, may also be under its
+all-permissive licence ("Copying and distribution of this file, with or without
+modification, are permitted in any medium without royalty provided the copyright
+notice and this notice are preserved").
+
 Code copied or forked into the repository keeps its original copyright header
 and is recorded in `NOTICE` with its licence and exact commit. `deny.toml`
 (cargo-deny) and the npm licence check in `scripts/` enforce these rules.

@@ -4,7 +4,8 @@
 // linked into the shipped vellium and vellium-runtime binaries:
 //   1. the libraries in V8's prebuilt static library, from
 //      scripts/notices/v8/components.json and the licence texts beside it;
-//   2. the Rust crates, from cargo-about with scripts/notices/about.toml.
+//   2. the Rust crates, from cargo-about with scripts/notices/about.toml;
+//   3. the hyphenation patterns in crates/vellium-text/hyphens.
 // See scripts/notices/README.md.
 //
 // Usage: node scripts/notices/generate.mjs [--check]
@@ -121,6 +122,27 @@ function rustSection() {
   return ["Part 2: Rust crates", "", text, ""].join("\n");
 }
 
+const PATTERNS = path.join(repoRoot, "crates/vellium-text/hyphens");
+
+/** The title, copyright and licence that a pattern file of hyph-utf8 begins with. */
+export function patternNotice(text) {
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  const end = lines.findIndex((line) => /^% =+$/.test(line));
+  const head = lines.slice(0, end);
+  if (end < 1 || !head.every((line) => line.startsWith("%")) || !head.some((line) => line.startsWith("% licence:"))) {
+    throw new Error("a pattern file has no notice at its start");
+  }
+  return head.map((line) => line.replace(/^% ?/, "").trimEnd()).join("\n");
+}
+
+function patternsSection() {
+  const entries = fs.readdirSync(PATTERNS).sort().map((file) => {
+    const notice = patternNotice(fs.readFileSync(path.join(PATTERNS, file), "utf8"));
+    return [RULE, `${file} of hyph-utf8`, "Source: https://www.hyphenation.org/tex", THIN_RULE, "", notice, ""].join("\n");
+  });
+  return ["Part 3: hyphenation patterns, packed into the binaries", "", ...entries].join("\n");
+}
+
 export function renderNotices() {
   return [
     "Third-party software in Vellium",
@@ -134,6 +156,7 @@ export function renderNotices() {
     "",
     v8Section(),
     rustSection(),
+    patternsSection(),
   ].join("\n");
 }
 

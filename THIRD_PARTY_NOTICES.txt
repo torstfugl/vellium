@@ -4756,7 +4756,9 @@ pub(crate) static GB18030_2022_OVERRIDE_BYTES: [[u8; 2]; 18] = [
 BSD 3-Clause "New" or "Revised" License
 Used by:
   tiny-skia-path 0.11.4 <https://github.com/RazrFalcon/tiny-skia/tree/master/path>
+  tiny-skia-path 0.12.0 <https://github.com/linebender/tiny-skia/tree/master/path>
   tiny-skia 0.11.4 <https://github.com/RazrFalcon/tiny-skia>
+  tiny-skia 0.12.0 <https://github.com/linebender/tiny-skia>
 --------------------------------------------------------------------------------
 
 Copyright (c) 2011 Google Inc. All rights reserved.
@@ -6708,6 +6710,7 @@ MIT License
 Used by:
   heck 0.5.0 <https://github.com/withoutboats/heck>
   leb128 0.2.7 <https://github.com/gimli-rs/leb128>
+  unicode-bidi 0.3.18 <https://github.com/servo/unicode-bidi>
   unicode-segmentation 1.13.3 <https://github.com/unicode-rs/unicode-segmentation>
   unicode-width 0.2.3 <https://github.com/unicode-rs/unicode-width>
 --------------------------------------------------------------------------------
@@ -6818,7 +6821,6 @@ THE SOFTWARE.
 ================================================================================
 MIT License
 Used by:
-  png 0.17.16 <https://github.com/image-rs/image-png>
   png 0.18.1 <https://github.com/image-rs/image-png>
 --------------------------------------------------------------------------------
 
@@ -10093,8 +10095,8 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 ================================================================================
 MIT License
 Used by:
-  resvg 0.46.0 <https://github.com/linebender/resvg>
-  usvg 0.46.0 <https://github.com/linebender/resvg>
+  resvg 0.50.0 <https://github.com/linebender/resvg>
+  usvg 0.50.0 <https://github.com/linebender/resvg>
 --------------------------------------------------------------------------------
 
 Copyright 2017 the Resvg Authors
@@ -10253,8 +10255,8 @@ DEALINGS IN THE SOFTWARE.
 ================================================================================
 MIT License
 Used by:
-  parlance 0.1.1 <https://github.com/linebender/parley>
   parley 0.13.0 <https://github.com/linebender/parley>
+  parlance 0.1.1 <https://github.com/linebender/parley>
   parley_data 0.13.0 <https://github.com/linebender/parley>
 --------------------------------------------------------------------------------
 
@@ -10785,6 +10787,34 @@ SOFTWARE.
 ================================================================================
 MIT License
 Used by:
+  imagesize 0.15.0 <https://github.com/Roughsketch/imagesize>
+--------------------------------------------------------------------------------
+
+MIT License
+
+Copyright (c) 2017 Maiddog
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+================================================================================
+MIT License
+Used by:
   static_assertions 1.1.0 <https://github.com/nvzqz/static-assertions-rs>
 --------------------------------------------------------------------------------
 
@@ -10880,6 +10910,35 @@ Used by:
 MIT License
 
 Copyright (c) 2018 Sam Rijs, Alex Crichton and contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+================================================================================
+MIT License
+Used by:
+  taffy 0.16.0 <https://github.com/DioxusLabs/taffy>
+--------------------------------------------------------------------------------
+
+MIT License
+
+Copyright (c) 2018 Visly Inc.
+Copyright (c) 2026 Taffy Authors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -11184,6 +11243,34 @@ Used by:
 MIT License
 
 Copyright (c) 2020 myrrlyn (Alexander Payne)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+================================================================================
+MIT License
+Used by:
+  fontconfig-parser 0.5.9 <https://github.com/Riey/fontconfig-parser>
+--------------------------------------------------------------------------------
+
+MIT License
+
+Copyright (c) 2021 Riey
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -11570,7 +11657,6 @@ Used by:
   profiling 1.0.18 <https://github.com/aclysma/profiling>
   puffin 0.20.0 <https://github.com/EmbarkStudios/puffin>
   svg_fmt 0.4.5 <https://github.com/nical/rust_debug>
-  taffy 0.16.0 <https://github.com/DioxusLabs/taffy>
   v8 158.0.0 <https://github.com/denoland/rusty_v8>
   void 1.0.2 <https://github.com/reem/rust-void.git>
   windows-collections 0.3.2 <https://github.com/microsoft/windows-rs>
@@ -11857,30 +11943,36 @@ SOFTWARE.
 ================================================================================
 MIT License
 Used by:
-  imagesize 0.14.0 <https://github.com/Roughsketch/imagesize>
+  unicode-script 0.5.9 <https://github.com/unicode-rs/unicode-script>
 --------------------------------------------------------------------------------
 
 MIT License
 
-Copyright (c) 2017 Maiddog
+Copyright (c) 2019 Manish Goregaokar
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 MIT License
@@ -12154,6 +12246,18 @@ Permission is hereby granted, free of charge, to any person obtaining a copy of 
 The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+================================================================================
+MIT License
+Used by:
+  tinyvec 1.13.3 <https://github.com/Lokathor/tinyvec>
+--------------------------------------------------------------------------------
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
 ================================================================================
 MIT License
 Used by:
@@ -12571,6 +12675,7 @@ THE SOFTWARE.
 MIT License
 Used by:
   simplecss 0.2.2 <https://github.com/linebender/simplecss>
+  unicode-vo 0.1.0 <https://github.com/RazrFalcon/unicode-vo>
 --------------------------------------------------------------------------------
 
 The MIT License (MIT)
@@ -12741,6 +12846,34 @@ FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
 COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+================================================================================
+MIT License
+Used by:
+  fontdb 0.24.0 <https://github.com/RazrFalcon/fontdb>
+--------------------------------------------------------------------------------
+
+The MIT License (MIT)
+
+Copyright (c) 2020 Yevhenii Reizner
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 ================================================================================
 MIT License
@@ -14904,3 +15037,200 @@ the following restrictions:
     misrepresented as being the original software.
 
 3. This notice may not be removed or altered from any source distribution.
+
+Part 3: hyphenation patterns, packed into the binaries
+
+================================================================================
+hyph-en-gb.tex of hyph-utf8
+Source: https://www.hyphenation.org/tex
+--------------------------------------------------------------------------------
+
+title: Hyphenation patterns for British English
+copyright: Copyright (C) 1992, 1996, 2005, 2016 Dominik Wujastyk, Graham Toal
+notice: This file is part of the hyph-utf8 package.
+    See http://www.hyphenation.org/tex for more information.
+language:
+    name: English, British spelling
+    tag: en-gb
+authors:
+  -
+    name: Dominik Wujastyk
+    contact: wujastyk (at) gmail.com
+  -
+    name: Graham Toal
+licence:
+    name: MIT
+    url: https://opensource.org/licenses/MIT
+    text: >
+          Permission is hereby granted, free of charge, to any person
+          obtaining a copy of this software and associated documentation
+          files (the “Software”), to deal in the Software without
+          restriction, including without limitation the rights to use,
+          copy, modify, merge, publish, distribute, sublicense, and/or
+          sell copies of the Software, and to permit persons to whom the
+          Software is furnished to do so, subject to the following
+          conditions:
+
+          The above copyright notice and this permission notice shall be
+          included in all copies or substantial portions of the Software.
+
+          THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND,
+          EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES
+          OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+          NONINFRINGEMENT.  IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+          HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+          WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+          FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+          OTHER DEALINGS IN THE SOFTWARE.
+hyphenmins:
+    typesetting:
+        left: 2
+        right: 3
+changes:
+    - Version 1.0  Released 17 April 1992.
+    - Revision 2.0  1996/09/10 15:04:04  ucgadkw
+      o  added list of hyphenation exceptions at the end of this file.
+    - Version 1.0a.  Released 18th October 2005/PT.
+texlive:
+    synonyms:
+        - british
+        - UKenglish
+    encoding: ascii
+    babelname: ukenglish
+    legacy_patterns: ukhyphen.tex
+    message: Hyphenation patterns for British English
+    package: english
+
+================================================================================
+hyph-en-us.tex of hyph-utf8
+Source: https://www.hyphenation.org/tex
+--------------------------------------------------------------------------------
+
+title: Hyphenation patterns for American English
+copyright: Copyright (C) 1990, 2004, 2005 Gerard D.C. Kuiken
+notice: This file is part of the hyph-utf8 package.
+    See http://www.hyphenation.org/tex for more information.
+language:
+    name: English, American spelling
+    tag: en-us
+version: 2005-05-30
+authors:
+  -
+    name: Gerard D.C. Kuiken
+licence:
+    text: >
+        Copying and distribution of this file, with or without modification,
+        are permitted in any medium without royalty provided the copyright
+        notice and this notice are preserved.
+hyphenmins:
+    typesetting:
+        left: 2
+        right: 3
+changes:
+    March 1, 1990 Initial release
+    May 30, 2005 Added copyright notice, no patterns change.
+texlive:
+    encoding: ascii
+    babelname: usenglishmax
+    legacy_patterns: ushyphmax.tex
+    message: Hyphenation patterns for American English
+    package: english
+known_bugs:
+    de-mo-c-rat: 'instead of dem-o-crat (see GitHub issue #15)'
+
+================================================================================
+hyph-nb.tex of hyph-utf8
+Source: https://www.hyphenation.org/tex
+--------------------------------------------------------------------------------
+
+title: Hyphenation patterns for Norwegian, bokmål
+copyright: Copyright (C) 2004–2005 Rune Kleveland, Ole Michael Selberg, 2007 Karl Ove Hufthammer
+notice: This file is part of the hyph-utf8 package.
+    See http://www.hyphenation.org/tex for more information.
+language:
+    name: Norwegian Bokmål, bokmål, norsk bokmål
+    tag: nb
+authors:
+    - name: Rune Kleveland
+    - name: Ole Michael Selberg
+    - name: Karl Ove HuftHammer
+version: 2007-02-10
+licence:
+    text: >
+        Copying and distribution of this file, with or without modification,
+        are permitted in any medium without royalty, provided the copyright
+        notice and this notice are preserved.
+hyphenmins:
+    typesetting:
+        left: 2
+        right: 2
+texlive:
+    synonyms:
+        - norwegian
+        - norsk
+    encoding: ec
+    babelname: bokmal
+    message: Norwegian Bokmal hyphenation patterns
+    package: norwegian
+
+================================================================================
+hyph-nn.tex of hyph-utf8
+Source: https://www.hyphenation.org/tex
+--------------------------------------------------------------------------------
+
+title: Hyphenation patterns for Norwegian, nynorsk
+copyright: Copyright (C) 2007 Karl Ove Hufthammer
+notice: This file is part of the hyph-utf8 package.
+    See http://www.hyphenation.org/tex for more information.
+language:
+    name: Norwegian Nynorsk, nynorsk
+    tag: nn
+authors:
+    - name: Karl Ove Hufthammer
+    - name: Rune Kleveland
+    - name: Ole Michael Selberg
+version: 2007-02-10
+licence:
+    text: >
+        Copying and distribution of this file, with or without modification,
+        are permitted in any medium without royalty, provided the copyright
+        notice and this notice are preserved.
+hyphenmins:
+    typesetting:
+        left: 2
+        right: 2
+texlive:
+    encoding: ec
+    babelname: nynorsk
+    message: Norwegian Nynorsk hyphenation patterns
+    package: norwegian
+
+================================================================================
+hyph-no.tex of hyph-utf8
+Source: https://www.hyphenation.org/tex
+--------------------------------------------------------------------------------
+
+title: Hyphenation patterns for Norwegian
+copyright: Copyright (C) 2004, 2005 Rune Kleveland, Ole Michael Selberg
+notice: This file is part of the hyph-utf8 package.
+    See http://www.hyphenation.org/tex for more information.
+language:
+    name: Norwegian, norsk
+    tag: "no"
+version: 2012-05-18
+    Patterns of January 25, 2005, with later additions and changes
+authors:
+    - name: Rune Kleveland
+    - name: Ole Michael Selberg
+licence:
+    - text: >
+        Copying and distribution of this file, with or without modification,
+        is permitted in any medium without royalty provided the copyright
+        notice and this notice are preserved.
+hyphenmins:
+    typesetting:
+        left: 2
+        right: 2
+texlive:
+    use_old_loader: true
+    message: Norwegian hyphenation patterns

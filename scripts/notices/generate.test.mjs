@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
 import test from "node:test";
-import { renderRustLicenses } from "./generate.mjs";
+import { patternNotice, renderRustLicenses } from "./generate.mjs";
 
 test("notices omit workspace package IDs and retain third-party users of a shared licence", () => {
   const member = { id: "path+file:///project/crates/public#1.0.0", name: "public", version: "1.0.0", publish: ["crates-io"] };
@@ -16,4 +16,11 @@ test("notices omit workspace package IDs and retain third-party users of a share
   assert.doesNotMatch(text, /first-party text|public 1\.0\.0|private 1\.0\.0/);
   assert.match(text, /vendor 1\.0\.0 <https:\/\/example.com\/vendor>\n  public 0\.1\n/);
   assert.match(text, /shared licence text$/);
+});
+
+test("a pattern file gives its whole notice, and one without a notice is refused", () => {
+  const notice = "% title: Words\n% copyright: Somebody\n% licence:\n%     text: >\n%         Keep this.\n";
+  assert.equal(patternNotice(`${notice}% ======\n% More.\n\\patterns{a1b}`), "title: Words\ncopyright: Somebody\nlicence:\n    text: >\n        Keep this.");
+  assert.throws(() => patternNotice("\\patterns{a1b}"));
+  assert.throws(() => patternNotice("% title: Words\n% ======\n"));
 });
