@@ -41,6 +41,10 @@ fn has(state: State, bit: State) -> bool {
 /// Default Linux appearance keeps the UA box-model edges for geometry and
 /// draws the thin rounded frame using the ordinary paint outline.
 pub(crate) fn box_chrome(style: &mut PaintValues, border: Edges<f32>, kind: Kind, state: State) {
+    // As in Chromium, a menu shows no focus ring beside its open list.
+    if kind == Kind::Menu && has(state, State::OPEN) && style.box_paint.outline.ring {
+        style.box_paint.outline = Outline::default();
+    }
     let dark = match kind {
         Kind::Menu => style.art.background_color == DARK_BUTTON,
         Kind::List => style.art.background_color == DARK_FIELD,

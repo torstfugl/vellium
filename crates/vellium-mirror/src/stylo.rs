@@ -438,6 +438,16 @@ fn element_state(element: &Element, inherited_disabled: bool) -> ElementState {
         {
             state.insert(ElementState::INDETERMINATE);
         }
+        state.set(
+            ElementState::OPEN,
+            match name {
+                "details" | "dialog" => element
+                    .attr(&ns!(), &markup5ever::local_name!("open"))
+                    .is_some(),
+                "select" | "input" => bits & JournalState::OPEN.bits() != 0,
+                _ => false,
+            },
+        );
         // The style of a dialog in the top layer, which one that closes keeps
         // until it has left.
         state.set(

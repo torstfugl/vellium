@@ -15,6 +15,7 @@ import { editingKey } from "./editing/typing.js";
 import { scrollByKey } from "./keyboard-scroll.js";
 import { closePopup, pointerInPopup, popupIn } from "./control-popup.js";
 import { controlOf } from "./input-controls.js";
+import { openList } from "./select-list.js";
 import { dragSlider, pressSlider, releaseSlider } from "./range-input.js";
 import type { SliderDrag } from "./range-input.js";
 import { dragGrip, pressGrip } from "./resize.js";
@@ -23,7 +24,7 @@ import { documentSelection, moveDocumentSelection, selectionMoves } from "./sele
 import type { DragHost } from "./drag.js";
 import {
   beginPointerSelection, changeStateChain, connectedInputTarget, dismissModal, disabledControl, Document, documentJournal, Element, elementChain, flatTreeContains, hasLayout, nativeRead, pointedAt,
-  flushDocument, focusedElement, focusFromPointer, HTMLInputElement, implementsNode, inputComposition, isComposing, keyboardDefault, nodeId, noteKeyboardModality, startTabAt,
+  flushDocument, focusedElement, focusFromPointer, HTMLElement, HTMLInputElement, HTMLSelectElement, implementsNode, inputComposition, isComposing, keyboardDefault, nodeId, noteKeyboardModality, startTabAt,
   textControl,
   onInputDetach, onInputWindowBlur, popoverHooks, shadowIncludingContains, pressedOnSelection, spaceActivates, SVGElement, updatePointerSelection, endPointerSelection,
 } from "./document.js";
@@ -120,7 +121,7 @@ class InputController {
     });
     onInputDetach(document, child => {
       const popup = popupIn(document);
-      if (popup !== undefined && shadowIncludingContains(child, popup.input)) closePopup(popup.input);
+      if (popup !== undefined && shadowIncludingContains(child, popup.owner)) closePopup(popup.owner);
       const hover = this.chain("hover");
       const active = this.chain("active");
       // A detached subtree takes its shadow trees with it.
@@ -404,6 +405,7 @@ class InputController {
         if (fields.isPrimary && focused !== null && implementsNode(focused, HTMLInputElement) && elementChain(target).includes(focused)) {
           controlOf(focused)?.pressed?.(focused, elementChain(target), time);
         }
+        if (fields.isPrimary && focused !== null && implementsNode(focused, HTMLSelectElement) && elementChain(target).includes(focused)) openList(focused, time);
         if (!touch && pointer.slider === null && dragSource(target) === null && carried === null) {
           pointer.selection = beginPointerSelection(this.document, target, fields.x, fields.y, detail, fields.shiftKey);
           if (pointer.selection === null && !elementChain(target).some(el =>
@@ -561,11 +563,14 @@ class InputController {
         const root = message.target === 0 && !leaves && !message.fields.boundaryUpdate && message.type !== "pointercancel" ?
           this.document.documentElement : null;
         const target = implementsNode(hit, Element) ? hit : hit?.parentElement ?? root;
-        if (popupIn(this.document) !== undefined && !message.fields.boundaryUpdate) {
+        const popup = popupIn(this.document);
+        if (popup !== undefined && !message.fields.boundaryUpdate) {
           const primary = message.fields.isPrimary && message.fields.button <= 0;
           if (pointerInPopup(this.document, message.type, target, { x, y }, primary, time)) {
             const pointer = this.pointers.get(pointerId);
-            if (pointer !== undefined && pointer.buttons === 0) this.hover(pointer, null, message.fields, time);
+            if (pointer === undefined) return true;
+            if (popup.content.list !== undefined) this.heldInList(pointer, message.type, message.fields, popup.told ? null : popup.owner);
+            if (pointer.buttons === 0) this.hover(pointer, null, message.fields, time);
             return true;
           }
         }
@@ -575,7 +580,12 @@ class InputController {
       }
       case "wheel": {
         const target = pointedAt(this.document, message.target, message.fields);
-        if (target === null || popupIn(this.document)?.box.contains(target)) return false;
+        const popup = popupIn(this.document);
+        if (target === null || popup?.box.contains(target)) return false;
+        if (popup?.content.list !== undefined) {
+          closePopup(undefined, time, this.document);
+          if (popup.content.list.takesAll) return true;
+        }
         const { x, y, ...init } = message.fields;
         return !dispatchTrustedEvent(target, new WheelEvent("wheel", {
           ...init, clientX: x, clientY: y, screenX: message.fields.screenX ?? x, screenY: message.fields.screenY ?? y, bubbles: true, composed: true, cancelable: message.cancelable,
@@ -585,7 +595,7 @@ class InputController {
       case "keydown": case "keyup":
         return this.keyboard(message.type, message.fields, time);
       case "ime":
-        if (popupIn(this.document) !== undefined) return true;
+        if (popupIn(this.document)?.content.list?.takesAll ?? popupIn(this.document) !== undefined) return true;
         return inputComposition(this.document, message.target, message.fields.kind, message.fields.text, message.fields.selection, time);
       case "drop": {
         const hit = pointedAt(this.document, message.target, message.fields);
@@ -617,8 +627,9 @@ class InputController {
     if (type === "keydown" && fields.key === "Escape" && this.drag.cancel()) return true;
     const popup = popupIn(this.document);
     if (popup !== undefined) {
-      if (type === "keydown" && !fields.altKey && !fields.ctrlKey && !fields.metaKey) popup.content.key(fields, time);
-      return true;
+      const { key, list } = popup.content;
+      const passes = type === "keydown" && !fields.metaKey && (list !== undefined || !fields.ctrlKey && !fields.altKey) ? key(fields, time) === false : list?.takesAll === false;
+      if (!passes) return true;
     }
     if (this.os === "windows" && fields.code === "AltRight") {
       this.#altGraph = type === "keydown" && fields.key === "AltGraph";
@@ -691,6 +702,17 @@ class InputController {
     const host = target.isConnected && this.document.defaultView !== null && target === focusedElement(this.document, false) && editingHostFor(target) === target;
     const os = this.os === "macos" || this.os === "windows" ? this.os : "linux";
     return (host ? editingKey(target, os, key, char, time) : null) ?? keyboardDefault(this.document, target, key, time, char);
+  }
+
+  /** Keeps what a pointer holds right while a list takes its presses and releases. */
+  heldInList(pointer: Pointer, type: string, fields: PointerFields, owner: HTMLElement | null): void {
+    pointer.buttons = fields.buttons;
+    if (type === "pointermove") return;
+    pointer.clickPress = pointer.selection = pointer.scrolls = null;
+    this.active(pointer, null);
+    this.drag.disarm();
+    // The page gets the release of a press that closed the list. As in Chromium its click goes to what is around both.
+    pointer.down = type === "pointerdown" && popupIn(this.document) === undefined ? owner : null;
   }
 
   setSpaceTarget(target: Element | null): void {

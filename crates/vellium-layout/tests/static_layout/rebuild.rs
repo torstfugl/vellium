@@ -3431,7 +3431,11 @@ impl Author<'_> {
                 let size = self.random.pick(&["1", "2", "5"]);
                 self.push(Op::Attribute(select, "size", on.then(|| size.to_owned())));
             }
-            4..=6 => {
+            4 | 5 => {
+                let open = self.random.pick(&[select, option]);
+                self.push(Op::State(open, on, ElementState::OPEN));
+            }
+            6 => {
                 let state = self
                     .random
                     .pick(&[ElementState::HOVER, ElementState::FOCUS]);

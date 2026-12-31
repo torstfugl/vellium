@@ -37,9 +37,11 @@ import { blobData } from "./fetch.js";
 import type { FileSystemEntry } from "./file-entries.js";
 import type { DOMFile } from "./file-list.js";
 import { AbortController, AbortSignal } from "./abort.js";
-import { hasTransientActivation } from "./activation.js";
+import { consumeUserActivation, hasTransientActivation } from "./activation.js";
+import { closePopup } from "./control-popup.js";
 import { controlOf, inputAround, syncControl } from "./input-controls.js";
 import type { HostOS } from "./navigator-identity.js";
+import { openList, selectKey } from "./select-list.js";
 import { isDateType, sanitizeDate } from "./input-values.js";
 import { computedStyle, CSSStyleDeclaration, type InlineStyle, type StyleChanges } from "./style.js";
 import { hasNodeIterators, NodeFilter, NodeIterator, nodeIterator, nodeIteratorsBeforeRemove, TreeWalker, treeWalker } from "./tree-walker.js";
@@ -1565,6 +1567,32 @@ export function controlShadow(element: Element, slotNameOf?: (child: Node) => st
 /** Puts the children in the slots that are theirs now, after the slots or their names changed. */
 export { assignSlottablesForTree as assignSlots };
 
+/**
+ * A shadow tree over the page for a control that shows none of its children. Its
+ * host is at the end of the page for the engine alone, so no script and no
+ * selector finds it. Focus, input and events take it for a part of `owner`.
+ */
+export function overlayShadow(owner: Element): { root: ShadowRoot; remove(): void } {
+  const { ownerDocument: document } = owner;
+  const { journal } = documents.get(document)!;
+  const host = document.createElement("vellium-overlay");
+  const root = controlShadow(host);
+  const state = nodeState(host);
+  state.host = owner;
+  const page = nodeId(document.documentElement!);
+  engineAttribute(host, "style", "display: contents !important");
+  journal?.record(Opcode.Insert, page, state.id, 0);
+  return {
+    root,
+    remove() {
+      state.host = undefined;
+      if (journal === null || documents.get(document)!.journal !== journal) return;
+      journal.record(Opcode.Remove, page, state.id, 0);
+      if (journal.nodes !== undefined) noteRoot(journal.nodes, state, host);
+    },
+  };
+}
+
 type GetHTMLOptions = { serializableShadowRoots?: boolean; shadowRoots?: readonly ShadowRoot[] };
 
 /** HTML's fragment serialization with shadow roots, as getHTML() gives it. */
@@ -2275,8 +2303,13 @@ function displayed(element: Element, known: Map<Element, boolean>): boolean {
  * `displayed` right after a layout. An element with a box is rendered, and so
  * is all that is around it, which spares a style read for each of them.
  */
+/** Whether an element has boxes. Without layout nothing tells, and it counts as there. */
+export function hasBoxes(element: Element): boolean {
+  return !hasLayout(element) || (nativeRead(element, 2) as Rect[]).length > 0;
+}
+
 function stillDisplayed(element: Element): boolean {
-  if (!hasLayout(element) || (nativeRead(element, 2) as Rect[]).length === 0) return displayed(element, new Map());
+  if (!hasLayout(element) || !hasBoxes(element)) return displayed(element, new Map());
   for (let node: Element | null = element; node !== null; node = flatParentElement(node)) {
     if (node.hasAttribute("hidden") || node.hasAttribute("inert")) return false;
   }
@@ -2487,6 +2520,7 @@ function setLocalFocus(document: Document, next: FocusTarget | null, preventScro
   if (previous !== null) {
     finishComposition(document, time);
     if (implementsNode(previous, HTMLInputElement)) controlOf(previous)?.leaving?.(previous, time);
+    closePopup(previous, time);
     if (revision !== state.focusRevision) return;
     state.active = null;
     stateOn(previous, ElementState.Focus | ElementState.FocusVisible, false);
@@ -3522,6 +3556,7 @@ function selectFor(option: HTMLOptionElement): HTMLSelectElement | null {
 }
 
 const selectionState: unique symbol = sharedSymbol("document.selectionState") as typeof selectionState;
+export const chooseOption: unique symbol = sharedSymbol("document.chooseOption") as typeof chooseOption;
 const resetOption: unique symbol = sharedSymbol("document.resetOption") as typeof resetOption;
 
 export class HTMLOptionElement extends HTMLElement {
@@ -3695,6 +3730,26 @@ export class HTMLSelectElement extends HTMLElement {
     const target = selected ?? (this.size <= 1 ? options.find(option => !option.disabled && !(option.parentElement !== this && option.parentElement!.hasAttribute("disabled"))) : undefined);
     this.#chosen = target;
     for (const option of options) if (option.selected !== (option === target)) option[selectionState](option === target);
+  }
+
+  /** Selects what the user chose, and tells the page if that is another option. */
+  [chooseOption](option: HTMLOptionElement, time?: number): boolean {
+    if (option.selected) return false;
+    for (const each of optionsIn(this)) each[selectionState](each === option, each === option);
+    writeValue(this, option.value);
+    formHooks.changed(this);
+    formHooks.touched(this, true);
+    dispatchTrustedEvent(this, new Event("input", { bubbles: true, composed: true }), time);
+    dispatchTrustedEvent(this, new Event("change", { bubbles: true }), time);
+    return true;
+  }
+
+  showPicker(): void {
+    const prefix = "Failed to execute 'showPicker' on 'HTMLSelectElement': showPicker() ";
+    if (disabledControl(this)) fail("InvalidStateError", prefix + "cannot be used on immutable controls.");
+    if (!this.isConnected || !hasBoxes(this)) fail("NotSupportedError", prefix + "requires the select is rendered.");
+    if (!consumeUserActivation(this.ownerDocument)) fail("NotAllowedError", prefix + "requires user activation.");
+    openList(this);
   }
 
   override [attributeChanged](name: string, _oldValue?: string | null): void {
@@ -4773,6 +4828,8 @@ export function keyboardDefault(document: Document, target: Element, key: Keyboa
     const handled = controlOf(target)?.key?.(target, key, time, text);
     if (handled !== undefined) return handled;
   }
+  if (!key.isComposing && target === focusedElement(document) && implementsNode(target, HTMLSelectElement) && target.isConnected && !disabledControl(target) &&
+      selectKey(target, key, time, text)) return true;
   const word = (key.key === "ArrowLeft" || key.key === "ArrowRight") && !key.metaKey &&
     (documents.get(document)!.platform?.mac ? key.altKey && !key.ctrlKey : key.ctrlKey && !key.altKey);
   if (!key.isComposing && key.type === "keydown" && (!key.altKey || word) && target === focusedElement(document) &&

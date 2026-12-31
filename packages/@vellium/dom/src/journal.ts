@@ -88,6 +88,8 @@ export const ElementState = {
   OutOfRange: 1 << 17,
   /** A custom element that takes part in forms. */
   FormAssociated: 1 << 18,
+  /** A select or input that shows its list or picker, so :open matches it, and the option that is marked there. */
+  Open: 1 << 19,
 } as const;
 
 export const ListenerFlags = {

@@ -658,6 +658,7 @@ impl DomNode {
         let (NodeKind::Element(new), NodeKind::Element(old)) = (&self.kind, &old.kind) else {
             return self.kind != old.kind;
         };
+        const OPEN: u32 = vellium_types::journal::ElementState::OPEN.bits();
         new.top_layer != old.top_layer
             || new.invoker != old.invoker
             || new.value != old.value
@@ -665,7 +666,8 @@ impl DomNode {
             || new.image_generation != old.image_generation
             || new.blob_image_unavailable != old.blob_image_unavailable
             || new.canvas_size != old.canvas_size
-            || (new.state != old.state
+            // The mark on an option in an open list is not for the closed select.
+            || ((new.state ^ old.state) & !(OPEN * u32::from(&*new.name == "option")) != 0
                 && matches!(
                     &*new.name,
                     "input" | "select" | "textarea" | "button" | "option" | "optgroup"

@@ -167,9 +167,12 @@ impl ElementState {
     pub const OUT_OF_RANGE: Self = Self(1 << 17);
     /// A custom element that takes part in forms.
     pub const FORM_ASSOCIATED: Self = Self(1 << 18);
+    /// A select or input that shows its list or picker, so `:open` matches it,
+    /// and the one of its options that is marked there.
+    pub const OPEN: Self = Self(1 << 19);
 
     pub const fn from_bits(bits: u32) -> Option<Self> {
-        if bits >> 19 == 0 {
+        if bits >> 20 == 0 {
             Some(Self(bits))
         } else {
             None

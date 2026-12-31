@@ -145,6 +145,9 @@ fn properties(
     if let Some(v @ ("true" | "false")) = attr("aria-expanded") {
         node.set_expanded(v == "true");
     }
+    if tag == Some("select") && role == Role::ComboBox {
+        node.set_expanded(has(ElementState::OPEN));
+    }
     if matches!(role, Role::Dialog | Role::AlertDialog)
         && (attr_true(doc, id, "aria-modal") || has(ElementState::MODAL))
     {
@@ -222,10 +225,7 @@ fn properties(
     {
         node.set_expanded(doc.attribute_str(parent, "open").is_some());
     }
-    if tag != Some("select")
-        && !disabled
-        && let Some(expanded) = node.is_expanded()
-    {
+    if !disabled && let Some(expanded) = node.is_expanded() {
         node.add_action(if expanded {
             Action::Collapse
         } else {
@@ -376,6 +376,23 @@ fn relate(
     if let Some(target) = targets("aria-activedescendant").first() {
         node.set_active_descendant(*target);
     }
+    if doc.control_state(id).bits() & ElementState::OPEN.bits() != 0
+        && let Some(target) = marked(doc, id).and_then(&resolve)
+    {
+        node.set_active_descendant(target);
+    }
+}
+
+/// The option that is marked in the open list of a select.
+fn marked(doc: &Document, select: NodeId) -> Option<NodeId> {
+    let mut pending = vec![select];
+    while let Some(id) = pending.pop() {
+        if id != select && doc.control_state(id).bits() & ElementState::OPEN.bits() != 0 {
+            return Some(id);
+        }
+        pending.extend(doc.children(id).unwrap_or_default());
+    }
+    None
 }
 
 /// The option that a closed select shows, from its options in tree order.

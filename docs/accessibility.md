@@ -44,7 +44,7 @@ Assistive tools can also select a range or move the caret in a text field, inclu
 
 Linux AT-SPI counts Unicode code points, and its range end is exclusive. In `A😀e\u0301\nBC` (an e with a combining acute accent, followed by a newline), selecting `[1, 5)` includes the emoji, accented e and newline. Vellium returns those same bounds from `GetSelection`. The equivalent DOM range is `[1, 6)` because the emoji occupies two UTF-16 code units. Chromium 159 also selects through the newline and puts the AT-SPI caret at 5, but its Linux selection getter converts the offsets from UTF-16 twice and reports `[1, 4)`. Vellium keeps the endpoint at 5 so reading the returned range yields the selected text, including the newline. [AT-SPI text ranges](https://gnome.pages.gitlab.gnome.org/at-spi2-core/libatspi/method.Text.get_text.html) · [Chromium 159 selection getter](https://github.com/chromium/chromium/blob/159.0.8154.6/ui/accessibility/platform/ax_platform_node_auralinux.cc#L4993-L5060)
 
-Disclosure, scrolling and context-menu requests act on the requested element. Implement a custom context menu on `contextmenu` and make its commands keyboard accessible. An HTML `select` has closed-control selection and keyboard behavior. Vellium 0.6 has no desktop picker for the open control.
+Disclosure, scrolling and context-menu requests act on the requested element. Implement a custom context menu on `contextmenu` and make its commands keyboard accessible. An HTML `select` tells whether its list is open and which option is marked in it. Assistive tools can open and close the list, and choose an option whether it is open or not.
 
 ## Windows, menus and announcements
 

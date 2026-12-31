@@ -1,8 +1,7 @@
 /* SPDX-License-Identifier: MIT */
-/* The popups of date, time and color inputs (control-popup.ts, date-picker.ts
-   and color-input.ts). They are here and not in a sheet of their own, as a new
-   sheet has the whole page styled again. Their rules go by classes that no page
-   has, so other elements never meet them. */
+/* The popups of selects and inputs (control-popup.ts). They are here and not in a
+   sheet of their own, as a new sheet has the whole page styled again. Their rules
+   go by classes that no page has, so other elements never meet them. */
 .-vellium-popup { all: initial; position: fixed; inset: auto; margin: 0; box-sizing: border-box; max-width: 100vw; max-height: 100vh; overflow: auto; overscroll-behavior: contain;
   border: 1px solid #bfbfbf; border-radius: 2px; background: #fff; color: #101010; font: 12px Arial, "Liberation Sans", sans-serif; user-select: none; cursor: default; }
 .-vellium-row { display: flex; }
@@ -54,3 +53,11 @@
 .-vellium-swatch { box-sizing: border-box; width: 20px; height: 20px; border: 1px solid rgb(0 0 0 / 20%); border-radius: 2px; }
 .-vellium-swatch.-vellium-focus, .-vellium-more.-vellium-focus { outline: 2px solid #101010; }
 .-vellium-more { width: max-content; margin: 0 13px 9px; padding: 2px; border-radius: 2px; }
+/* The list of a select (select-list.ts). */
+.-vellium-list { border-color: light-dark(#767676, #858585); border-radius: 0; background: light-dark(#fff, #121212); overflow: hidden auto; }
+.-vellium-item { box-sizing: border-box; min-height: 24px; padding: 4px 2px 4px 4px; align-content: center; white-space: nowrap; }
+.-vellium-group { min-height: 0; padding-bottom: 0; }
+.-vellium-group > div { min-height: 1.2em; padding: 0 2px 1px; }
+.-vellium-rule { margin: 0 .5em; border-bottom: 1px solid #000; }
+.-vellium-chosen { background-color: light-dark(#1967d2, #99c8ff) !important; color: light-dark(#fff, #3b3b3b) !important; }
+.-vellium-off.-vellium-chosen { background-color: light-dark(#c8c8c8, rgb(57 57 57 / 30%)) !important; color: #fff !important; }

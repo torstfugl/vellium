@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: MIT
-// The options of a select, and which of them is selected.
+// What the keys do to a select without layout. Its list and Chromium are in
+// tests/compat/src/select-list.test.mjs.
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { installDOM } from "@vellium/dom";
+import { bootstrapDocument, installDOM, installInput } from "@vellium/dom";
+import { Journal } from "@vellium/dom/journal";
+import { nodeId } from "../dist/document.js";
 
 /** `!` disables an option, `/` starts a group and ends it, and `-` is a rule. A label comes after `=`. */
 function setup(options, attributes = {}) {
@@ -23,7 +26,17 @@ function setup(options, attributes = {}) {
     else if (text === "/") parent = parent === select ? select.appendChild(make("optgroup", own)) : select;
     else parent.append(make("option", own, text));
   }
-  return { document, select };
+  const send = installInput(document, { os: "linux", inputResult() {} });
+  const events = [];
+  for (const type of ["input", "change"]) document.addEventListener(type, event => events.push(`${type} ${select.value}`));
+  let id = 0, time = 0;
+  const press = (key, after = 10, modifiers = {}) => {
+    send({ id: ++id, target: 0, related: 0, time: time += after, cancelable: true, type: "keydown",
+      fields: { key, code: key, location: 0, repeat: false, isComposing: false, altKey: false, ctrlKey: false, metaKey: false, shiftKey: false, ...modifiers } });
+    return select.selectedIndex;
+  };
+  select.focus();
+  return { document, select, events, press };
 }
 
 test("the options are those in the tree, and the selected one stays while others come and go", () => {
@@ -46,4 +59,77 @@ test("the options are those in the tree, and the selected one stays while others
   assert.deepEqual([texts(), select.value], ["acbdef", "f"]);
   chosen.remove();
   assert.equal(select.selectedIndex, 0);
+});
+
+test("arrows, pages and edges go to the options that can be chosen", () => {
+  const { events, press } = setup(["a", "!b", "!/=g", "c", "/", "d", "-", "e", "f", "g", "!h"]);
+  assert.deepEqual(["ArrowDown", "ArrowRight", "ArrowLeft", "PageDown", "PageDown", "ArrowDown", "Home", "End", "PageUp"].map(key => press(key)), [3, 4, 3, 5, 6, 6, 0, 6, 3]);
+  assert.deepEqual(events.slice(0, 2), ["input d", "change d"]);
+  // Keys that change nothing say nothing.
+  assert.equal(events.length, 2 * 8);
+  assert.equal(press("ArrowDown", 10, { ctrlKey: true }), 3);
+});
+
+test("typing finds options by how they start", () => {
+  const { events, press } = setup(["One", "New York", "new age", "Äpfel", "x=neon", "!Two"]);
+  assert.equal(press("n"), 1);
+  assert.equal(press("e"), 1);
+  assert.equal(press("w"), 1);
+  assert.equal(press(" "), 1);
+  assert.equal(press("a"), 2);
+  // After a second it starts again, and the same character goes on to the next.
+  assert.deepEqual([press("n", 1500), press("n"), press("n")], [4, 1, 2]);
+  assert.equal(press("a", 1500), 3);
+  assert.equal(press("t", 1500), 3);
+  assert.equal(events.at(-1), "change Äpfel");
+});
+
+test("a disabled select and one that shows its options have no list to choose from", () => {
+  for (const attributes of [{ disabled: "" }, { multiple: "" }, { size: "3" }]) {
+    const { select, events, press } = setup(["a", "b"], attributes);
+    select.selectedIndex = 0;
+    assert.equal(press("ArrowDown"), 0, JSON.stringify(attributes));
+    assert.deepEqual(events, []);
+  }
+});
+
+test("showPicker says why it can not open the list", () => {
+  const { document, select } = setup(["a"]);
+  const refused = (element, name) => assert.throws(() => element.showPicker(), { name });
+  refused(select, "NotAllowedError");
+  refused(document.createElement("select"), "NotSupportedError");
+  select.disabled = true;
+  refused(select, "InvalidStateError");
+});
+
+test("a list over the page is out of the reach of script", async () => {
+  const { overlayShadow } = await import("../dist/document.js");
+  const { document, select } = setup(["a"]);
+  const before = document.documentElement.outerHTML;
+  const { root, remove } = overlayShadow(select);
+  const box = root.appendChild(document.createElement("div"));
+  assert.equal(document.documentElement.outerHTML, before);
+  assert.equal(document.getElementsByTagName("vellium-overlay").length, 0);
+  assert.equal(select.shadowRoot, null);
+  assert.equal(box.isConnected, true);
+  remove();
+  assert.equal(box.isConnected, false);
+});
+
+test("a screen reader chooses an option of a closed select", () => {
+  const document = bootstrapDocument(new Journal(), 1, 0, []);
+  const body = document.appendChild(document.createElement("html")).appendChild(document.createElement("body"));
+  const select = body.appendChild(document.createElement("select"));
+  const options = ["a", "b", "c"].map(text => Object.assign(document.createElement("option"), { textContent: text }));
+  select.append(...options);
+  options[2].disabled = true;
+  const events = [];
+  for (const type of ["pointerdown", "input", "change", "click"]) select.addEventListener(type, event => events.push([type, event.isTrusted, select.value]));
+  const { performAccessibility } = installInput(document, { inputResult() {} });
+  performAccessibility(nodeId(options[1]), "click", 1);
+  assert.deepEqual(events, [["input", true, "b"], ["change", true, "b"]]);
+  performAccessibility(nodeId(options[1]), "click", 2);
+  performAccessibility(nodeId(options[2]), "click", 3);
+  assert.equal(select.value, "b");
+  assert.equal(events.length, 2);
 });

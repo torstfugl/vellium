@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 import { noteUserActivation } from "./activation.js";
-import { clickInPopup } from "./control-popup.js";
+import { clickInPopup, closePopup, popupIn } from "./control-popup.js";
 import { controlOf, inputAround } from "./input-controls.js";
 import {
-  connectedInputTarget, disabledControl, elementChain, focusedElement, detailsForSummary, accessibilityDisabled, Document, documentJournal, Element, HTMLElement, HTMLInputElement,
+  connectedInputTarget, disabledControl, elementChain, focusedElement, detailsForSummary, accessibilityDisabled, Document, documentJournal, Element, HTMLElement, HTMLInputElement, HTMLOptionElement, HTMLSelectElement,
   implementsNode, nativeRead, replaceAccessibleText, setAccessibleSelection, setAccessibleValue, stepAccessibleValue,
 } from "./document.js";
 import { dispatchTrustedEvent, runNativeTask, KeyboardEvent, MouseEvent, PointerEvent } from "./events.js";
@@ -11,6 +11,7 @@ import { canSetPopoverExpanded } from "./popover.js";
 import { scrollAccessibility } from "./scroll.js";
 import { isEditingHost } from "./editing/host.js";
 import { typeText } from "./editing/typing.js";
+import { chooseInList, openList } from "./select-list.js";
 
 const pointerEvents = { bubbles: true, cancelable: true, composed: true };
 const arrowCodes = { ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40 };
@@ -79,8 +80,19 @@ function applyAction(document: Document, id: number, action: string, time: numbe
     return;
   }
   if (action === "expand" || action === "collapse") {
-    if (target.localName === "select") return;
     const expand = action === "expand";
+    if (implementsNode(target, HTMLSelectElement)) {
+      const open = popupIn(document)?.owner === target;
+      if (open === expand) return;
+      if (open) closePopup(target, time);
+      else {
+        noteUserActivation(document);
+        HTMLElement.prototype.focus.call(target);
+        if (focusedElement(document, false) !== target) return;
+        openList(target, time);
+      }
+      return;
+    }
     const popover = canSetPopoverExpanded(target, expand);
     if (popover === false) return;
     if (popover === undefined) {
@@ -141,7 +153,9 @@ function applyAction(document: Document, id: number, action: string, time: numbe
   noteUserActivation(document);
   if (implementsNode(target, HTMLElement)) HTMLElement.prototype.focus.call(target);
   if (!live() || accessibilityDisabled(target)) return;
+  if (implementsNode(target, HTMLOptionElement) && chooseInList(target, time)) return;
 
+  const opened = popupIn(document)?.owner === target;
   const init = {
     ...pointerEvents, view: document.defaultView,
     ...targetCenter(target, false),
@@ -153,5 +167,9 @@ function applyAction(document: Document, id: number, action: string, time: numbe
   if (mouseEvents && live()) dispatchTrustedEvent(target, new MouseEvent("mouseup", init), time);
   if (live() && !accessibilityDisabled(target)) {
     dispatchTrustedEvent(target, new PointerEvent("click", { ...init, buttons: 1, detail: 1 }), time);
+  }
+  if (implementsNode(target, HTMLSelectElement) && live()) {
+    if (opened) closePopup(target, time);
+    else if (focusedElement(document, false) === target) openList(target, time);
   }
 }
