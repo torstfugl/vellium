@@ -213,11 +213,50 @@ const WORDS: [&str; 8] = [
     "\u{1f600} ",
 ];
 
+/// What a box can have on a page with drawings, from the elements in
+/// [`DEFINITIONS`].
+const REFERRED: [Declaration; 10] = [
+    ("clip-path", "url(#cut)"),
+    ("clip-path", "url(#cuts)"),
+    ("clip-path", "none"),
+    ("mask", "url(#veil)"),
+    ("mask", "url(#veil), linear-gradient(#000, #0002)"),
+    ("mask", "none"),
+    ("filter", "url(#soft)"),
+    ("filter", "url(#shade) opacity(.8)"),
+    ("filter", "none"),
+    ("color", "#c04"),
+];
+
+const DEFINITIONS: &str = "<svg width=0 height=0 style='position:absolute'>
+    <clipPath id=cut clipPathUnits=objectBoundingBox><path d='M0 0H1V.8L.5 1L0 .8Z'/></clipPath>
+    <clipPath id=inner><rect x=6 width=300 height=70 /></clipPath>
+    <clipPath id=cuts clip-path='url(#inner)'><circle cx=60 cy=40 r=50 /></clipPath>
+    <linearGradient id=fade y2=1 x2=0><stop stop-color='#fff'/><stop offset=1 stop-color='#333'/></linearGradient>
+    <mask id=veil maskContentUnits=objectBoundingBox><rect width=1 height=1 fill='url(#fade)'/></mask>
+    <filter id=soft><feGaussianBlur stdDeviation=2 /></filter>
+    <filter id=shade x=-.4 y=-.4 width=1.8 height=1.8><feDropShadow dx=3 dy=4 stdDeviation=2 /></filter>
+    <pattern id=dots width=8 height=8 patternUnits=userSpaceOnUse><circle cx=4 cy=4 r=2.5 fill='#36c'/></pattern>
+    <symbol id=icon viewBox='0 0 24 24'><path d='M3 12L12 3L21 12V21H3Z' fill=currentColor /></symbol></svg>";
+
+/// Drawings with parts that are more than paths.
+const DRAWINGS: [&str; 8] = [
+    "<svg width=60 height=40><use href=#icon width=30 height=30 /></svg>",
+    "<svg width=90 height=50><rect width=90 height=50 fill='url(#dots)'/></svg>",
+    "<svg width=90 height=50><g opacity=.6><rect width=60 height=30 fill=red /><circle cx=50 cy=30 r=18 /></g></svg>",
+    "<svg width=90 height=50 style='overflow:visible'><circle cx=70 cy=20 r=22 fill=gold filter='url(#shade)'/></svg>",
+    "<svg width=80 height=80 viewBox='0 0 100 100'><rect width=90 height=90 fill=green mask='url(#veil)'/></svg>",
+    "<svg width=80 height=60><rect width=50 height=40 fill=cyan style='mix-blend-mode:multiply'/></svg>",
+    "<svg width=80 height=60 style='transform:rotate(9deg)'><g filter='url(#soft)'><path d='M9 9H60V40Z'/></g></svg>",
+    "<svg width=80 height=60><path id=p d='M5 50Q40 0 75 50' fill=none stroke='#777'/><text font-size=11><textPath href=#p>along it</textPath></text></svg>",
+];
+
 struct Page {
     html: String,
     boxes: usize,
     floats: bool,
     masks: bool,
+    drawings: bool,
 }
 
 impl Page {
@@ -276,7 +315,14 @@ impl Page {
         } else if random.one_in(4) {
             let _ = write!(style, "height:{}px;", 5 + random.below(150));
         }
+        if self.drawings && random.one_in(5) {
+            let (name, value) = random.of(&REFERRED);
+            let _ = write!(style, "{name}:{value};");
+        }
         self.open(&style);
+        if self.drawings && random.one_in(3) {
+            self.html += random.of(&DRAWINGS);
+        }
         if depth == 0 || random.one_in(4) {
             self.text(random);
         } else {
@@ -289,7 +335,7 @@ impl Page {
     }
 
     /// Either the window scrolls, or a pane beside bars as in an app.
-    fn new(random: &mut Random, floats: bool, masks: bool) -> Self {
+    fn new(random: &mut Random, floats: bool, masks: bool, drawings: bool) -> Self {
         let mut page = Self {
             html: String::from(
                 "<!doctype html><html id=root><body style='margin:0;font:14px/1.3 sans-serif'>",
@@ -297,7 +343,11 @@ impl Page {
             boxes: 0,
             floats,
             masks,
+            drawings,
         };
+        if drawings {
+            page.html += DEFINITIONS;
+        }
         let effects = random.of(&[0, 0, 4, 20, 60]);
         let app = random.one_in(2);
         if app {
@@ -397,6 +447,7 @@ struct Edits {
     last: Option<NodeId>,
     floats: bool,
     masks: bool,
+    drawings: bool,
 }
 
 impl Edits {
@@ -465,6 +516,11 @@ impl Edits {
         }
         if self.masks && random.one_in(4) {
             let (name, value) = random.of(&MASKS);
+            self.style(node, name, value);
+            return format!("{raw} {name}:{value}");
+        }
+        if self.drawings && random.one_in(4) {
+            let (name, value) = random.of(&REFERRED);
             self.style(node, name, value);
             return format!("{raw} {name}:{value}");
         }
@@ -550,7 +606,8 @@ fn check(seed: u64, renderer: &mut StaticRenderer, counts: &mut Counts) -> Resul
     let mut random = Random((seed + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
     let floats = seed / 4 % 5 == 4;
     let masks = seed / 4 % 5 == 2;
-    let page = Page::new(&mut random, floats, masks);
+    let drawings = seed / 4 % 5 == 3;
+    let page = Page::new(&mut random, floats, masks, drawings);
     let compiled = vellium_packer::compile_html_to_document_bin(&page.html, "/index.html").unwrap();
     let mut pack = vellium_packer::PackBuilder::new();
     let mime = vellium_packer::MimeSpec::Builtin(0);
@@ -580,6 +637,7 @@ fn check(seed: u64, renderer: &mut StaticRenderer, counts: &mut Counts) -> Resul
     let mut edits = Edits {
         floats,
         masks,
+        drawings,
         ..Edits::default()
     };
     let mut seen = (0, 0, Vec::new());
