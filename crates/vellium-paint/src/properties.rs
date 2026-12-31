@@ -210,6 +210,9 @@ pub struct ClipNode {
     pub overflow: bool,
 }
 
+/// How many groups can be in each other.
+const MOST_NESTED: usize = 64;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct EffectNode {
     pub parent: EffectId,
@@ -868,14 +871,14 @@ impl PropertyBuilder {
             decoration = self.add_clip(decoration, border_box.clone());
         }
         if style.has_effect() {
-            let parent = decoration.effect;
+            let (parent, around) = self.effect_around(decoration.effect);
             decoration.effect = EffectId::next(self.effects.len());
             self.effects.push(EffectNode {
                 parent,
                 bounds: RoundedRect::new(fragment.border_box, fragment.style.radii),
                 space: decoration.transform,
                 clip: decoration.clip,
-                opacity: style.opacity,
+                opacity: around * style.opacity,
                 filters: style.filters.clone(),
                 backdrop: style.backdrop.clone(),
                 blend: style.blend,
@@ -973,6 +976,22 @@ impl PropertyBuilder {
         refs = self.add_group(refs, rect, BlendMode::Normal);
         self.effects[refs.effect.0 as usize].filters = Box::new([Filter::TextShadow(shadow)]);
         refs
+    }
+
+    /// The group for one in `parent` to be in, and the opacity to add to its
+    /// own. Each group in another takes a texture as large as what it shows, so
+    /// those deeper than [`MOST_NESTED`] are beside each other.
+    fn effect_around(&self, parent: EffectId) -> (EffectId, f32) {
+        let around = |id: EffectId| self.effects[id.0 as usize].parent;
+        let outer = std::iter::successors(Some(parent), |&id| {
+            (id != self.viewport.effect && around(id) != id).then(|| around(id))
+        });
+        let node = &self.effects[parent.0 as usize];
+        if node.compose == Compose::Over && outer.take(MOST_NESTED + 1).count() > MOST_NESTED {
+            (node.parent, node.opacity)
+        } else {
+            (parent, 1.0)
+        }
     }
 
     /// Starts a group that is drawn on its own and then blended.

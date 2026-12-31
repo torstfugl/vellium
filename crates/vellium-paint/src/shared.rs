@@ -1217,7 +1217,10 @@ fn clip_shape(clip: &css::Clip, reference: Rect) -> ClipShape {
                 (f64::from(radii.x), f64::from(radii.y)),
                 0.0,
             );
-            ClipShape::Path(Arc::new(ellipse.to_path(0.01)), FillRule::NonZero)
+            // A huge one would take millions of curves to be as exact.
+            let radii = ellipse.radii();
+            let accuracy = (radii.x.max(radii.y) * 1e-10).max(0.01);
+            ClipShape::Path(Arc::new(ellipse.to_path(accuracy)), FillRule::NonZero)
         }
         css::ClipShape::Polygon {
             points,

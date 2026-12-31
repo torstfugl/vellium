@@ -16,6 +16,14 @@ pub(crate) struct Part {
     pub path: Option<BezPath>,
 }
 
+/// A line that would have more dots, dashes or waves than this is solid.
+const MOST_PIECES: f64 = 200_000.0;
+
+/// How far a curve can be off, which is less than a pixel but for huge lines.
+fn accuracy(thickness: f32) -> f64 {
+    (f64::from(thickness) * 1e-5).max(0.05)
+}
+
 pub(crate) fn parts(line: &DecorationSpan) -> Vec<Part> {
     let [start, end] = line.x;
     let thickness = line.thickness;
@@ -33,6 +41,15 @@ pub(crate) fn parts(line: &DecorationSpan) -> Vec<Part> {
         path: Some(path),
     };
     let kept = kept(line);
+    let length = f64::from(end) - f64::from(start);
+    let too_many = |step: f64| length.is_nan() || length > MOST_PIECES * step;
+    // A thicker line takes more points for each of its curves than one of this size.
+    let turns = |size: f32| f64::from((thickness / size).clamp(1.0, 5000.0)).sqrt();
+    let solid = DecorationSpan {
+        style: DecorationStyle::Solid,
+        gaps: Box::default(),
+        ..*line
+    };
     // Dashes and gaps have whole lengths, unlike the line's height.
     let unit = thickness.round().max(1.0);
     match line.style {
@@ -49,16 +66,20 @@ pub(crate) fn parts(line: &DecorationSpan) -> Vec<Part> {
         }
         DecorationStyle::Dotted if unit > 3.0 => {
             let step = (best_gap(end - start, unit, unit) + unit - 0.01).max(1.0);
+            if too_many(f64::from(step) / turns(4.0)) {
+                return parts(&solid);
+            }
             let radius = f64::from(thickness / 2.0);
+            let accuracy = accuracy(thickness);
             let middle = f64::from(middle(line));
             let mut path = BezPath::new();
-            let mut x = start;
-            while x + thickness <= end + 0.5 {
-                let dot = Circle::new((f64::from(x) + radius, middle), radius);
-                path.extend(dot.path_elements(0.05));
-                x += step;
+            let mut x = f64::from(start);
+            while x + f64::from(thickness) <= f64::from(end) + 0.5 {
+                let dot = Circle::new((x + radius, middle), radius);
+                path.extend(dot.path_elements(accuracy));
+                x += f64::from(step);
             }
-            vec![whole(cut(path, &kept))]
+            vec![whole(cut(path, &kept, accuracy))]
         }
         DecorationStyle::Dotted | DecorationStyle::Dashed => {
             let [dash, gap] = if line.style == DecorationStyle::Dotted {
@@ -74,12 +95,16 @@ pub(crate) fn parts(line: &DecorationSpan) -> Vec<Part> {
                 best_gap(end - start, dash, gap)
             };
             let step = (dash + gap).max(1.0);
+            if too_many(step.into()) {
+                return parts(&solid);
+            }
             let top = middle(line) - thickness / 2.0;
             let mut path = BezPath::new();
-            for &[left, right] in &kept {
+            let [start, step, dash] = [start, step, dash].map(f64::from);
+            for [left, right] in kept.iter().map(|kept| kept.map(f64::from)) {
                 let mut x = start + ((left - start) / step).floor() * step;
                 while x < right {
-                    let (from, to) = (x.max(left), (x + dash).min(right));
+                    let [from, to] = [x.max(left), (x + dash).min(right)].map(|x| x as f32);
                     if from < to {
                         let dash = Rect::new(from, top, to - from, thickness);
                         path.extend(rect(dash).path_elements(0.1));
@@ -92,6 +117,10 @@ pub(crate) fn parts(line: &DecorationSpan) -> Vec<Part> {
         DecorationStyle::Wavy => {
             let wave = line.wave();
             let [center, step, reach] = [wave.center, wave.step, wave.reach].map(f64::from);
+            let points = (1.0 + turns(1.0)) / 2.0;
+            if too_many(step / points) {
+                return parts(&solid);
+            }
             let mut path = BezPath::new();
             // One more wave on both sides, so that the ends are cut upright.
             let mut x = f64::from(start) - 2.0 * step;
@@ -105,16 +134,17 @@ pub(crate) fn parts(line: &DecorationSpan) -> Vec<Part> {
                 x += 2.0 * step;
             }
             let stroke = Stroke::new(thickness.max(1.0).into());
-            let outline = kurbo::stroke(path, &stroke, &StrokeOpts::default(), 0.05);
-            vec![whole(cut(outline, &kept))]
+            let accuracy = accuracy(thickness);
+            let outline = kurbo::stroke(path, &stroke, &StrokeOpts::default(), accuracy);
+            vec![whole(cut(outline, &kept, accuracy))]
         }
     }
 }
 
 /// The parts of a shape that are between the gaps.
-fn cut(path: BezPath, kept: &[[f32; 2]]) -> BezPath {
+fn cut(path: BezPath, kept: &[[f32; 2]], accuracy: f64) -> BezPath {
     let mut contours: Vec<Vec<Point>> = Vec::new();
-    kurbo::flatten(path, 0.05, |element| match element {
+    kurbo::flatten(path, accuracy, |element| match element {
         PathEl::MoveTo(point) => contours.push(vec![point]),
         PathEl::LineTo(point) => contours.last_mut().expect("a start").push(point),
         _ => {}
@@ -264,6 +294,29 @@ mod tests {
                         .any(|x| (f64::from(x[0])..=f64::from(x[1])).contains(&point.x))
                 })
             }));
+        }
+    }
+
+    #[test]
+    fn a_long_line_has_a_path_of_limited_size() {
+        for style in [
+            DecorationStyle::Dotted,
+            DecorationStyle::Dashed,
+            DecorationStyle::Wavy,
+        ] {
+            for thickness in [1.0, 3.0, 4.0, 30.0, 1000.0, 1e5, 1e7] {
+                for length in [1e4, 1e6, 1e8, 4e9] {
+                    let line = DecorationSpan {
+                        x: [0.0, length],
+                        ..line(style, thickness, &[])
+                    };
+                    let parts = parts(&line);
+                    let paths = parts.iter().flat_map(|part| &part.path);
+                    let most = paths.map(|path| path.elements().len()).max();
+                    let most = most.unwrap_or(0);
+                    assert!(most < 3_000_000, "{most} for {thickness} and {length}");
+                }
+            }
         }
     }
 
