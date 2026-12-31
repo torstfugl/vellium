@@ -8,13 +8,14 @@ use taffy::{
     Contain, ContainingBlockClaims, CoreStyle, DetailedLayoutInfo, FlexboxContainerStyle,
     FloatRecord, FloatShape, GridContainerStyle, Layout, LayoutBlockContainer,
     LayoutContainingBlock, LayoutFlexboxContainer, LayoutGridContainer, LayoutInput, LayoutOutput,
-    LayoutPartialTree, MaybeResolve, Overflow, ResolveOrZero, TraversePartialTree,
+    LayoutPartialTree, MaybeResolve, MinMax, Overflow, ResolveOrZero, TraversePartialTree,
 };
 use vellium_types::fragment::FragmentKind;
 
 use crate::{
     clamp::{Clamp, Used},
     float_shapes::{FloatBox, float_shape, has_shape},
+    limits::{NO_LIMITS, NO_STRETCH},
     results::{Answer, Question, Subgrid},
     tree::{BoxTree, Content},
 };
@@ -27,6 +28,8 @@ pub(crate) struct Container<'a> {
     style: &'a CssStyle,
     claims: ContainingBlockClaims,
     without_ratio: bool,
+    /// Its height is that of its content, whatever the limits.
+    without_limits: MinMax<bool, bool>,
 }
 
 macro_rules! forward {
@@ -44,6 +47,21 @@ impl CoreStyle for Container<'_> {
         self.style.aspect_ratio.filter(|_| !self.without_ratio)
     }
 
+    fn min_size(&self) -> Size<LengthPercentageAuto> {
+        let mut size = self.style.min_size;
+        if self.without_limits.min {
+            size.height = LengthPercentageAuto::AUTO;
+        }
+        size
+    }
+    fn max_size(&self) -> Size<LengthPercentageAuto> {
+        let mut size = self.style.max_size;
+        if self.without_limits.max {
+            size.height = LengthPercentageAuto::AUTO;
+        }
+        size
+    }
+
     forward!(CoreStyle;
         box_generation_mode -> BoxGenerationMode,
         is_block -> bool,
@@ -56,8 +74,6 @@ impl CoreStyle for Container<'_> {
         position -> Position,
         inset -> Rect<LengthPercentageAuto>,
         size -> Size<Dimension>,
-        min_size -> Size<LengthPercentageAuto>,
-        max_size -> Size<LengthPercentageAuto>,
         margin -> Rect<LengthPercentageAuto>,
         padding -> Rect<LengthPercentage>,
         border -> Rect<LengthPercentage>,
@@ -151,10 +167,12 @@ impl LayoutPartialTree for BoxTree<'_> {
     type CustomIdent = Atom;
 
     fn get_core_container_style(&self, id: Id) -> Self::CoreContainerStyle<'_> {
+        let node = &self[id];
         Container {
-            style: &self[id].style,
-            claims: self[id].claims,
-            without_ratio: self[id].without_ratio,
+            style: &node.style,
+            claims: node.claims,
+            without_ratio: node.without_ratio,
+            without_limits: node.without_height_limits(),
         }
     }
     fn resolve_calc_value(&self, handle: CalcHandle, basis: f32) -> f32 {
@@ -166,6 +184,17 @@ impl LayoutPartialTree for BoxTree<'_> {
             width: gutter.left + gutter.right,
             height: gutter.bottom,
         }
+    }
+    fn content_limits(&self, id: Id) -> MinMax<bool, bool> {
+        self[id].limits.map_or(NO_LIMITS, |limits| limits.height)
+    }
+    fn stretch_limits(&self, id: Id) -> MinMax<Size<bool>, Size<bool>> {
+        self[id]
+            .limits
+            .map_or(NO_STRETCH, |limits| limits.stretches)
+    }
+    fn percentage_height(&self, id: Id) -> Option<f32> {
+        self[id].percentage_height
     }
     fn set_unrounded_layout(&mut self, id: Id, layout: &Layout) {
         let old = std::mem::replace(&mut self[id].layout, *layout);
@@ -340,11 +369,12 @@ impl BoxTree<'_> {
         if display == Display::None || input.run_mode == taffy::RunMode::PerformHiddenLayout {
             return taffy::compute_hidden_layout(tree, id);
         }
-        tree.resolve_limits(id);
+        tree.resolve_limits(id, &input);
         if input.run_mode == taffy::RunMode::PerformLayout {
             // A fresh layout places the children unshifted.
             tree[id].content_offset = 0.0;
         }
+        let limited = tree.limit_height(id, &mut input, block.as_deref());
         let mut contained_height = None;
         if let Some(known) = tree.size_contained(id, &input) {
             if input.run_mode == taffy::RunMode::ComputeSize
@@ -456,6 +486,9 @@ impl BoxTree<'_> {
         };
         if let Some(height) = contained_height {
             output.size.height = height;
+        }
+        if limited {
+            tree[id].percentage_height = None;
         }
         if input.run_mode == taffy::RunMode::PerformLayout {
             if matches!(tree[id].content, Content::Container) {
@@ -672,6 +705,7 @@ impl BoxTree<'_> {
         if style.overflow.y.is_scroll_container()
             || !style.size.height.is_auto()
             || !style.min_size.height.is_auto()
+            || self[id].limits.is_some_and(|limits| limits.height.min)
             || self.has_percent_heights(id)
             || self.fills_with_items(id)
         {

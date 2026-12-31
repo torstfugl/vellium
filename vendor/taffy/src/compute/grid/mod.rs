@@ -105,8 +105,11 @@ fn compute_container_constants<Tree: LayoutGridContainer>(
     style: &Tree::GridContainerStyle<'_>,
     inputs: LayoutInput,
     around: Option<&Subgrid<Tree::CustomIdent>>,
+    percentage_height: Option<f32>,
 ) -> GridContainerConstants {
-    let LayoutInput { known_dimensions, parent_size, available_space, .. } = inputs;
+    let LayoutInput { mut known_dimensions, parent_size, available_space, .. } = inputs;
+    // Vellium: a grid that is measured for its content still shares out the height that it would have.
+    known_dimensions.height = known_dimensions.height.or(percentage_height);
 
     let direction = style.direction();
     let contain = style.contain();
@@ -625,8 +628,10 @@ pub fn compute_grid_layout<Tree: LayoutGridContainer>(
     let LayoutInput { known_dimensions, run_mode, .. } = inputs;
 
     let around = tree.subgrid(node);
+    let percentage_height = tree.percentage_height(node);
+    let measures_content = percentage_height.is_some() && known_dimensions.height.is_none();
     let style = tree.get_grid_container_style(node);
-    let constants = compute_container_constants(tree, &style, inputs, around.as_deref());
+    let constants = compute_container_constants(tree, &style, inputs, around.as_deref(), percentage_height);
     let GridContainerConstants {
         direction,
         contain,
@@ -656,7 +661,7 @@ pub fn compute_grid_layout<Tree: LayoutGridContainer>(
     // Short-circuit layout if the container's size is fully determined by the container's size and the run mode
     // is ComputeSize (and thus the container's size is all that we're interested in)
     if run_mode == RunMode::ComputeSize {
-        if let Size { width: Some(width), height: Some(height) } = outer_node_size {
+        if let (Size { width: Some(width), height: Some(height) }, false) = (outer_node_size, measures_content) {
             return LayoutOutput::from_outer_size(Size { width, height });
         }
 

@@ -102,3 +102,18 @@ with `Vellium:` marks it. The tests are in
   large for its area goes on in the containing block. The boxes come in document
   order, those that come out of others too, and then those in the top layer.
   `adds_overflow` leaves the fixed boxes out of what the root scrolls.
+- `common/content_limits.rs` is new: `min-height` and `max-height` by content.
+  `content_limits` in `traits.rs` says which boxes have one. Such a box holds its
+  height between them itself when it is laid out, and flex, grid and absolute layout
+  measure it for the result (`limited_height`). A column needs the height of the
+  content for all its items first (`hold_content_height`). While such a box is laid out,
+  `percentage_height` has the height that it would have without those limits: its
+  percentages, its rows and the lines of a column go by that, and with no known
+  height the layout only measures the content.
+- `flexbox.rs`, `oof.rs`: a minimum or maximum size of `stretch` is that of the line or
+  of the space in the containing block (`stretch_limits` in `traits.rs`).
+- `flexbox.rs`: a minimum size in percent of nothing is none, and not the automatic one.
+  A column as high as its content holds the flex basis of its items under their maximum.
+- `block.rs`: a block without a height that is only measured lets its margins collapse
+  through it. The last margin in a block whose height comes from `aspect-ratio` stays in
+  it.

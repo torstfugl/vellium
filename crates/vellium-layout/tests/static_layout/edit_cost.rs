@@ -207,3 +207,12 @@ fn edit_cost_with_limits() {
         measure(blocks, "p { max-width: fit-content }");
     }
 }
+
+/// All of the paragraphs are as high as their text at least.
+#[test]
+#[ignore = "prints timings"]
+fn edit_cost_with_heights() {
+    for blocks in [1000, 10000] {
+        measure(blocks, "p { height: 10px; min-height: min-content }");
+    }
+}

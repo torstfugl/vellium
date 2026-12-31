@@ -2,7 +2,7 @@
 use crate::compute::common::alignment::{
     child_first_baseline, compute_alignment_offset, resolve_self_alignment_safety,
 };
-use crate::geometry::{Line, Point, Rect, Size};
+use crate::geometry::{Line, MinMax, Point, Rect, Size};
 use crate::style::{
     AlignContent, AlignContentKeyword, AlignItems, AlignItemsKeyword, AlignSelf, AvailableSpace, Contain,
     JustifyContent, LengthPercentageAuto, Overflow, Position,
@@ -25,6 +25,7 @@ use super::common::alignment::apply_alignment_fallback;
 use super::common::scrollable_overflow::{
     ScrollableOverflowContainer, compute_scrollable_overflow_contribution, finalize_scrollable_overflow,
 };
+use super::common::content_limits::{hold_content_height, limited_height};
 use super::common::sizing_keyword::{SizingKeywordResolution, resolve_sizing_keyword};
 use super::common::table::{hold_table_height, hold_table_width};
 
@@ -37,6 +38,11 @@ struct FlexItem {
     is_table: bool,
     /// Vellium: the least width of an image or a field with a percentage of an unknown width
     compressed_width: Option<f32>,
+
+    /// Vellium: whether its content limits its height
+    content_limits: MinMax<bool, bool>,
+    /// Vellium: the height that an item in a row has before its content limits it
+    unlimited_height: Option<f32>,
 
     /// The order of the node relative to it's siblings
     order: u32,
@@ -129,6 +135,11 @@ impl FlexItem {
     /// The size that the item's size styles exclude: padding + border for `box-sizing: content-box`, otherwise zero
     fn box_sizing_adjustment(&self, style: &impl CoreStyle) -> Size<f32> {
         if style.box_sizing() == BoxSizing::ContentBox { (self.padding + self.border).sum_axes() } else { Size::ZERO }
+    }
+
+    /// Vellium: whether the item gets its height from the row, but its content can change it
+    fn limits_cross_size(&self, constants: &AlgoConstants) -> bool {
+        constants.is_row && (self.content_limits.min || self.content_limits.max)
     }
 
     /// Returns true if the item is a <https://www.w3.org/TR/css-overflow-3/#scroll-container>
@@ -235,6 +246,8 @@ struct AlgoConstants {
     /// A size resolved by fit-content sizing against definite available space is itself definite
     /// (see <https://www.w3.org/TR/css-sizing-3/#definite>).
     cross_axis_available_space_is_definite: bool,
+    /// Vellium: the height that percentages go by, if its content gives the box another
+    percentage_height: Option<f32>,
 
     /// The size of the virtual container containing the flex items.
     container_size: Size<f32>,
@@ -368,6 +381,7 @@ fn compute_preliminary(tree: &mut impl LayoutFlexboxContainer, node: NodeId, inp
         inputs.known_dimensions_are_definite,
         parent_size,
         available_space,
+        tree.percentage_height(node),
     );
 
     // A container with no children has no flex items or lines, so its size follows directly
@@ -679,6 +693,7 @@ fn compute_constants(
     known_dimensions_are_definite: Size<bool>,
     parent_size: Size<Option<f32>>,
     available_space: Size<AvailableSpace>,
+    percentage_height: Option<f32>,
 ) -> AlgoConstants {
     let dir = style.flex_direction();
     let is_row = dir.is_row();
@@ -802,6 +817,7 @@ fn compute_constants(
         has_definite_main_size,
         has_definite_cross_size,
         cross_axis_available_space_is_definite,
+        percentage_height: percentage_height.maybe_sub(content_box_inset.vertical_axis_sum()).maybe_max(0.0),
         container_size,
         inner_container_size,
     }
@@ -850,7 +866,9 @@ fn generate_anonymous_flex_items(
     };
     // Vellium: the same goes for a height in the cross axis.
     let percent_resolution_size = Size {
-        height: percent_resolution_size.height.filter(|_| constants.is_column || constants.has_definite_cross_size),
+        height: constants.percentage_height.or(percent_resolution_size
+            .height
+            .filter(|_| constants.is_column || constants.has_definite_cross_size)),
         ..percent_resolution_size
     };
 
@@ -883,6 +901,8 @@ fn generate_anonymous_flex_items(
                 is_table: child_style.is_table(),
                 compressed_width: child_style
                     .compressed_width((padding + border).horizontal_axis_sum(), |val, basis| tree.calc(val, basis)),
+                content_limits: tree.content_limits(child),
+                unlimited_height: None,
                 order: index as u32,
                 size: child_style
                     .size()
@@ -1037,13 +1057,16 @@ fn determine_flex_base_size(
 
         // Parent size for child sizing
         let cross_axis_parent_size = constants.node_inner_size.cross(dir);
-        let child_parent_size = Size::from_cross(dir, cross_axis_parent_size);
+        let mut child_parent_size = Size::from_cross(dir, cross_axis_parent_size);
+        if constants.is_row {
+            child_parent_size.height = constants.percentage_height.or(child_parent_size.height);
+        }
 
         // Available space for child sizing (excluding the child's margins)
         // Min/max sizes transferred through the aspect ratio are taken into account here
         // https://github.com/w3c/csswg-drafts/issues/10997
-        let transferred_min_size = child.min_size.maybe_apply_aspect_ratio(child.aspect_ratio);
-        let transferred_max_size = child.max_size.maybe_apply_aspect_ratio(child.aspect_ratio);
+        let mut transferred_min_size = child.min_size.maybe_apply_aspect_ratio(child.aspect_ratio);
+        let mut transferred_max_size = child.max_size.maybe_apply_aspect_ratio(child.aspect_ratio);
         let child_min_cross = transferred_min_size.cross(dir);
         let child_max_cross = transferred_max_size.cross(dir);
 
@@ -1105,12 +1128,33 @@ fn determine_flex_base_size(
         // content is treated as indefinite here.
         let percent_resolution_main_size =
             if constants.known_main_size_is_definite { constants.node_inner_size.main(dir) } else { None };
+        let percent_resolution_main_size =
+            constants.percentage_height.filter(|_| constants.is_column).or(percent_resolution_main_size);
         let flex_basis_style = child_style.flex_basis();
         let flex_basis = flex_basis_style
             .maybe_resolve(percent_resolution_main_size, |val, basis| tree.calc(val, basis))
             .maybe_add(box_sizing_adjustment);
 
+        let has_min_main_size = !child_style.min_size().main(dir).is_auto();
+        let around = child.box_sizing_adjustment(&child_style);
         drop(child_style);
+
+        // Vellium: a column shares its height among its items within those limits.
+        if constants.is_column && (child.content_limits.min || child.content_limits.max) {
+            hold_content_height(
+                tree,
+                child.node,
+                child.content_limits,
+                child_known_dimensions.width,
+                child.aspect_ratio,
+                around,
+                child_parent_size,
+                Size { width: cross_axis_available_space, height: AvailableSpace::MaxContent },
+                [&mut child.min_size, &mut child.max_size],
+            );
+            transferred_min_size.height = child.min_size.height;
+            transferred_max_size.height = child.max_size.height;
+        }
 
         child.flex_basis = 'flex_basis: {
             // A. If the item has a definite used flex basis, that’s the flex base size.
@@ -1269,8 +1313,12 @@ fn determine_flex_base_size(
         // be set to their usual values in the cross axis so that wrapping content can wrap correctly.
         //
         // See https://drafts.csswg.org/css-sizing-3/#min-percentage-contribution
-        let style_min_main_size =
-            child.min_size.or(child.overflow.map(Overflow::maybe_into_automatic_min_size).into()).main(dir);
+        // Vellium: a minimum size that has nothing to go by is none, and not the automatic one.
+        let style_min_main_size = child
+            .min_size
+            .or(child.overflow.map(Overflow::maybe_into_automatic_min_size).into())
+            .main(dir)
+            .or(has_min_main_size.then_some(0.0));
 
         child.resolved_minimum_main_size = style_min_main_size.unwrap_or_else(|| {
             let min_content_main_size = {
@@ -1521,7 +1569,8 @@ fn item_known_dimension_definiteness(constants: &AlgoConstants, item: &FlexItem)
 #[inline]
 fn item_parent_size(constants: &AlgoConstants) -> Size<Option<f32>> {
     let Size { width, height } = constants.node_inner_size;
-    Size { width, height: height.filter(|_| constants.is_row || constants.has_definite_main_size) }
+    let height = height.filter(|_| constants.is_row || constants.has_definite_main_size);
+    Size { width, height: constants.percentage_height.or(height) }
 }
 
 /// Determine the container's main size (if not already known)
@@ -2139,8 +2188,12 @@ fn determine_hypothetical_cross_size(
             _ => child_available_cross,
         };
 
-        let child_inner_cross = child_cross.unwrap_or_else(|| {
-            tree.compute_child_layout(
+        // Vellium: the item can limit its height itself.
+        let limits_itself = child.limits_cross_size(constants);
+        child.unlimited_height = child_cross.filter(|_| limits_itself);
+        let child_inner_cross = child_cross.filter(|_| !limits_itself).unwrap_or_else(|| {
+            let measured = tree
+                .compute_child_layout(
                 child.node,
                 LayoutInput {
                     run_mode: RunMode::ComputeSize,
@@ -2160,9 +2213,11 @@ fn determine_hypothetical_cross_size(
                 },
             )
             .size
-            .get_abs(constants.dir.cross_axis())
-            .maybe_clamp(transferred_min_cross, transferred_max_cross)
-            .max(padding_border_sum)
+            .get_abs(constants.dir.cross_axis());
+            if limits_itself {
+                return measured;
+            }
+            measured.maybe_clamp(transferred_min_cross, transferred_max_cross).max(padding_border_sum)
         });
         let child_outer_cross = child_inner_cross + child.margin.cross_axis_sum(constants.dir);
 
@@ -2214,7 +2269,7 @@ fn calculate_children_base_lines(
                             child.hypothetical_inner_size.width.into()
                         },
                         height: if constants.is_row {
-                            child.hypothetical_inner_size.height.into()
+                            child.unlimited_height.or(Some(child.hypothetical_inner_size.height))
                         } else {
                             child.target_size.height.into()
                         },
@@ -2282,13 +2337,17 @@ fn calculate_cross_size(flex_lines: &mut [FlexLine], node_size: Size<Option<f32>
 
         //    3. The used cross-size of the flex line is the largest of the numbers found in the
         //       previous two steps and zero.
+        let stretched_height = constants.percentage_height.filter(|_| constants.is_row && !constants.is_wrap);
         for line in flex_lines.iter_mut() {
             let max_baseline: f32 = line.items.iter().map(|child| child.baseline).fold(0.0, |acc, x| acc.max(x));
             line.cross_size = line
                 .items
                 .iter()
                 .map(|child| {
-                    if child.participates_in_baseline_alignment(constants.dir) {
+                    // Vellium: an item that stretches has the height that the row would have.
+                    if let Some(height) = stretched_height.filter(|_| child.is_stretched(constants.dir)) {
+                        height
+                    } else if child.participates_in_baseline_alignment(constants.dir) {
                         max_baseline - child.baseline + child.hypothetical_outer_size.cross(constants.dir)
                     } else {
                         child.hypothetical_outer_size.cross(constants.dir)
@@ -2356,7 +2415,7 @@ fn handle_align_content_stretch(flex_lines: &mut [FlexLine], node_size: Size<Opt
 ///   **Note that this step does not affect the main size of the flex item, even if it has an intrinsic aspect ratio**.
 #[inline]
 fn determine_used_cross_size(
-    tree: &impl LayoutFlexboxContainer,
+    tree: &mut impl LayoutFlexboxContainer,
     flex_lines: &mut [FlexLine],
     constants: &AlgoConstants,
 ) {
@@ -2390,6 +2449,29 @@ fn determine_used_cross_size(
                     child.hypothetical_inner_size.cross(constants.dir)
                 },
             );
+            drop(child_style);
+            // Vellium: a minimum or maximum height of `stretch` goes by the line.
+            let stretches = tree.stretch_limits(child.node);
+            if constants.is_row && (stretches.min.height || stretches.max.height) {
+                let height = (line_cross_size - child.margin.vertical_axis_sum()).max(0.0);
+                let target = child.unlimited_height.unwrap_or(child.target_size.height);
+                let target = if stretches.max.height { target.min(height) } else { target };
+                child.target_size.height = if stretches.min.height { target.max(height) } else { target };
+                if child.unlimited_height.is_some() {
+                    child.unlimited_height = Some(child.target_size.height);
+                    let size = child.target_size.map(Some);
+                    let available_space = child.target_size.map(AvailableSpace::Definite);
+                    child.target_size.height =
+                        limited_height(tree, child.node, size, item_parent_size(constants), available_space);
+                }
+            }
+            if child.is_stretched(constants.dir) && child.limits_cross_size(constants) {
+                let size = child.target_size.map(Some);
+                let available_space = child.target_size.map(AvailableSpace::Definite);
+                child.unlimited_height = size.height;
+                child.target_size.height =
+                    limited_height(tree, child.node, size, item_parent_size(constants), available_space);
+            }
 
             child.outer_target_size.set_cross(
                 constants.dir,
@@ -2710,7 +2792,10 @@ fn calculate_flex_item(
             run_mode: RunMode::PerformLayout,
             sizing_mode: SizingMode::ContentSize,
             axis: RequestedAxis::Both,
-            known_dimensions: item.target_size.map(|s| s.into()),
+            known_dimensions: Size {
+                width: Some(item.target_size.width),
+                height: item.unlimited_height.or(Some(item.target_size.height)),
+            },
             known_dimensions_are_definite: item_known_dimension_definiteness,
             parent_size: item_parent_size(constants),
             // The available space passed to the child excludes the child's margins

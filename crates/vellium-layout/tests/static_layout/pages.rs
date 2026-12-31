@@ -433,7 +433,7 @@ fn inline_boxes_reach_over_justified_text() {
 }
 
 #[test]
-fn widths_by_content_limit_boxes_as_in_chromium() {
+fn sizes_by_content_limit_boxes_as_in_chromium() {
     check_cases(include_str!("limits.jsonl"));
 }
 

@@ -671,11 +671,10 @@ impl Calcs {
         self.insert_adjusted(value, 0.0, None)
     }
 
-    /// The space there is less `inset`, but no less than `least` and no more
-    /// than `most`.
-    pub(crate) fn fit(&mut self, least: f32, most: f32, inset: f32) -> LengthPercentage {
+    /// The space there is less `inset`, held between two lengths.
+    pub(crate) fn fit(&mut self, inset: f32, within: [f32; 2]) -> LengthPercentage {
         let space = stylo::LengthPercentage::new_percent(stylo::Percentage(1.0));
-        LengthPercentage::calc(self.insert_adjusted(&space, inset, Some([least, most])))
+        LengthPercentage::calc(self.insert_adjusted(&space, inset, Some(within)))
     }
 
     fn insert_adjusted(

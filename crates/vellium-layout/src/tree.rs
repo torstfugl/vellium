@@ -201,8 +201,13 @@ pub(crate) struct RareParts {
     pub last_shown: Option<Id>,
     /// The text of a list item's marker.
     pub label: Option<vellium_mirror::MarkerText>,
-    /// The widths it takes from its content as limits.
+    /// The sizes it takes from its content or its container as limits.
     pub limits: Option<Limits>,
+    /// The height that percentages in it go by while it is laid out, where its
+    /// content gives it another.
+    pub percentage_height: Option<f32>,
+    /// Being measured for the height of its content.
+    pub measures_content: bool,
     /// The tracks it has from the grid around it, if it is a subgrid.
     pub subgrid: Option<Rc<Subgrid>>,
     /// What an out-of-flow box goes by that others give a place.
@@ -234,6 +239,8 @@ impl RareParts {
         last_shown: None,
         label: None,
         limits: None,
+        percentage_height: None,
+        measures_content: false,
         subgrid: None,
         anchored: None,
         legend: None,

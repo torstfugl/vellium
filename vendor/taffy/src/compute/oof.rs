@@ -23,6 +23,7 @@ use crate::{AxisStaticEdge, BoxSizing, Direction};
 use super::common::scrollable_overflow::{
     ScrollableOverflowContainer, compute_scrollable_overflow_contribution, finalize_scrollable_overflow,
 };
+use super::common::content_limits::{NO_STRETCH_LIMITS, limited_height};
 use super::common::sizing_keyword::resolve_absolute_sizing_keywords;
 use super::common::table::{hold_table_height, hold_table_width};
 
@@ -630,7 +631,7 @@ pub(crate) fn layout_oof_box<Tree: LayoutContainingBlock>(
         .maybe_add(box_sizing_adjustment)
         .or(padding_border_sum.map(Some))
         .maybe_max(padding_border_sum);
-    let max_size = child_style
+    let mut max_size = child_style
         .max_size()
         .maybe_resolve(area_size, |val, basis| tree.calc(val, basis))
         .maybe_apply_aspect_ratio(aspect_ratio)
@@ -694,6 +695,17 @@ pub(crate) fn layout_oof_box<Tree: LayoutContainingBlock>(
         center: center.y.map(|center| center - area_offset.y),
     };
     let stretch_fit_size = Size { width: horizontal.stretch_fit_size(), height: vertical.stretch_fit_size() };
+    // Vellium: a minimum or maximum size of `stretch`.
+    let stretches = tree.stretch_limits(candidate.node);
+    if stretches != NO_STRETCH_LIMITS {
+        let stretch = |limit: Size<Option<f32>>, stretches: Size<bool>| Size {
+            width: if stretches.width { Some(stretch_fit_size.width) } else { limit.width },
+            height: if stretches.height { Some(stretch_fit_size.height) } else { limit.height },
+        };
+        min_size = stretch(min_size, stretches.min).maybe_max(padding_border_sum);
+        max_size = stretch(max_size, stretches.max);
+        known_dimensions = style_size.maybe_clamp(min_size, max_size);
+    }
     // The space available to the box's border box is its stretch-fit size (the IMCB minus its
     // non-auto margins). The available space for a table never exceeds that of the containing
     // block (minus the margins) <https://www.w3.org/TR/css-tables-3/#abspos>
@@ -783,9 +795,19 @@ pub(crate) fn layout_oof_box<Tree: LayoutContainingBlock>(
         }
     }
     .maybe_clamp(min_size, max_size);
+    let known_dimensions = final_size.map(Some);
+    // Vellium: the content of the box can limit its height.
+    let limits = tree.content_limits(candidate.node);
+    let final_size = if limits.min || limits.max {
+        let parent_size = area_size.map(Some);
+        let height = limited_height(tree, candidate.node, known_dimensions, parent_size, available_space);
+        Size { height, ..final_size }
+    } else {
+        final_size
+    };
 
     let layout_input = LayoutInput {
-        known_dimensions: final_size.map(Some),
+        known_dimensions,
         known_dimensions_are_definite: Size { width: true, height: true },
         parent_size: area_size.map(Some),
         available_space,

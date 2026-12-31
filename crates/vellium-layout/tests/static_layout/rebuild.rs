@@ -549,6 +549,66 @@ const FLOATS: [Declaration; 56] = [
     ("border-radius", "30px"),
 ];
 
+/// Sizes that come from content or from the box around, and what they go by.
+const LIMITS: [Declaration; 56] = [
+    ("min-height", "min-content"),
+    ("min-height", "max-content"),
+    ("min-height", "fit-content"),
+    ("min-height", "fit-content"),
+    ("min-height", "stretch"),
+    ("min-height", "0"),
+    ("max-height", "min-content"),
+    ("max-height", "max-content"),
+    ("max-height", "fit-content"),
+    ("max-height", "fit-content"),
+    ("max-height", "stretch"),
+    ("max-height", "none"),
+    ("max-height", "40px"),
+    ("min-width", "stretch"),
+    ("max-width", "stretch"),
+    ("max-width", "min-content"),
+    ("height", "10px"),
+    ("height", "70px"),
+    ("height", "70px"),
+    ("height", "150px"),
+    ("height", "50%"),
+    ("height", "100%"),
+    ("height", "auto"),
+    ("height", "stretch"),
+    ("width", "30px"),
+    ("width", "120px"),
+    ("display", "flex"),
+    ("display", "flex"),
+    ("display", "inline-flex"),
+    ("display", "grid"),
+    ("display", "inline-block"),
+    ("display", "block"),
+    ("flex-direction", "column"),
+    ("flex-direction", "column"),
+    ("flex-direction", "row"),
+    ("flex-wrap", "wrap"),
+    ("flex", "1"),
+    ("align-items", "center"),
+    ("align-items", "stretch"),
+    ("align-self", "flex-end"),
+    ("align-content", "start"),
+    ("align-content", "space-between"),
+    ("grid-template-rows", "1fr 20px"),
+    ("grid-template-rows", "50% auto"),
+    ("position", "absolute"),
+    ("position", "static"),
+    ("inset", "0"),
+    ("inset", "auto"),
+    ("margin", "4px"),
+    ("padding", "3px 5%"),
+    ("box-sizing", "border-box"),
+    ("overflow", "auto"),
+    ("overflow", "hidden"),
+    ("float", "left"),
+    ("aspect-ratio", "2"),
+    ("aspect-ratio", "auto"),
+];
+
 /// Grids in each other, with the tracks of the outer ones.
 const GRIDS: [Declaration; 69] = [
     ("display", "grid"),
@@ -2544,6 +2604,8 @@ struct Author<'a> {
     floats: bool,
     /// Whether most styles are those of grids in each other.
     grids: bool,
+    /// Whether most styles are those of `LIMITS`.
+    limits: bool,
     /// Whether most of the page is text with styles from `TEXTS`.
     texts: bool,
     top_layer: bool,
@@ -2564,6 +2626,7 @@ enum Most {
     Containers,
     Floats,
     Grids,
+    Limits,
     Texts,
     TopLayer,
     Lines,
@@ -2671,6 +2734,8 @@ impl Author<'_> {
             self.random.pick(&FLOATS)
         } else if self.grids && self.random.below(3) != 0 {
             self.random.pick(&GRIDS)
+        } else if self.limits && self.random.below(3) != 0 {
+            self.random.pick(&LIMITS)
         } else if self.anchors && self.random.below(3) != 0 {
             self.random.pick(&ANCHORS)
         } else if self.texts && self.random.below(3) != 0 {
@@ -3332,6 +3397,7 @@ fn write(pack: &Pack, seed: u64, most: Most) -> Vec<Op> {
         containers: most == Most::Containers,
         floats: most == Most::Floats,
         grids: most == Most::Grids,
+        limits: most == Most::Limits,
         texts: matches!(most, Most::Texts | Most::Joined),
         top_layer: most == Most::TopLayer,
         lines: most == Most::Lines,
@@ -3544,6 +3610,11 @@ fn float_edits_give_what_a_new_document_gives() {
 #[test]
 fn grid_edits_give_what_a_new_document_gives() {
     run_seeds("VELLIUM_GRID_SEEDS", "0..6", Most::Grids, false);
+}
+
+#[test]
+fn limit_edits_give_what_a_new_document_gives() {
+    run_seeds("VELLIUM_LIMIT_SEEDS", "0..6", Most::Limits, false);
 }
 
 #[test]

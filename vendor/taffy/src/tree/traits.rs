@@ -130,8 +130,9 @@ use super::{DetailedLayoutInfo, Layout, LayoutInput, LayoutOutput, NodeId, Reque
 use super::{OofCandidate, OofPositioningArea};
 use crate::CheapCloneStr;
 use crate::compute::AnchoredPlace;
+use crate::compute::common::content_limits::NO_STRETCH_LIMITS;
 use crate::debug::debug_log;
-use crate::geometry::{AbsoluteAxis, Line, Point, Rect, Size};
+use crate::geometry::{AbsoluteAxis, Line, MinMax, Point, Rect, Size};
 use crate::style::{Direction, Overflow};
 use crate::style::CalcHandle;
 use crate::style::{AvailableSpace, CoreStyle, OofItemStyle};
@@ -207,6 +208,25 @@ pub trait LayoutPartialTree: TraversePartialTree {
     #[inline(always)]
     fn scrollbars_in_border(&self, _node_id: NodeId) -> Size<f32> {
         Size::ZERO
+    }
+
+    /// Vellium: whether the height of its content is the minimum or the maximum height of a box
+    #[inline(always)]
+    fn content_limits(&self, _node_id: NodeId) -> MinMax<bool, bool> {
+        MinMax { min: false, max: false }
+    }
+
+    /// Vellium: whether the minimum and maximum sizes of a box are `stretch`
+    #[inline(always)]
+    fn stretch_limits(&self, _node_id: NodeId) -> MinMax<Size<bool>, Size<bool>> {
+        NO_STRETCH_LIMITS
+    }
+
+    /// Vellium: the height that percentages in the box being laid out go by, if its content gives it another.
+    /// It is only measured for that content if its own height is not known.
+    #[inline(always)]
+    fn percentage_height(&self, _node_id: NodeId) -> Option<f32> {
+        None
     }
 
     /// Compute the specified node's size or full layout given the specified constraints

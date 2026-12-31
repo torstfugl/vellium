@@ -1,23 +1,30 @@
 // SPDX-License-Identifier: MIT
-//! `min-width` and `max-width` by content: `min-content`, `max-content` and
-//! `fit-content`. Taffy takes lengths there. Before a box lays out or measures
-//! its children, those with such a limit are measured, and their style gets the
-//! length. The widths are kept with the answers of the box, so that content which
-//! stays is not measured again. Content that changes always has the box around
-//! such a one lay out again.
+//! Minimum and maximum sizes by content, `min-content`, `max-content` and
+//! `fit-content`, and by the container, `stretch`. Taffy takes lengths there.
+//!
+//! Before a box lays out or measures its children, those with such a limit of
+//! their width are measured, and their style gets the length. The widths are kept
+//! with the answers of the box, so that content which stays is not measured again.
+//! Content that changes always has the box around such a one lay out again.
+//! `stretch` is a length by the size of the container, so nothing is measured.
+//!
+//! The height of the content depends on the width and on the height that the box
+//! would have without those limits. So the box holds that height between them
+//! itself when it is laid out, and Taffy asks it where it needs the result first.
 use std::rc::Rc;
 
 use taffy::{
-    AvailableSpace, BoxSizing, Dimension, LayoutInput, LengthPercentageAuto, Line, RequestedAxis,
-    RunMode, Size, SizingMode,
+    AvailableSpace, BlockContext, BoxSizing, Dimension, Display, FlexDirection, LayoutInput,
+    LengthPercentageAuto, Line, MaybeResolve, MinMax, RequestedAxis, ResolveOrZero, RunMode, Size,
+    SizingMode,
     prelude::TaffyAuto,
-    style::{ExpandedLengthPercentage, ExpandedLengthPercentageAuto},
+    style::{AlignContentKeyword, ExpandedLengthPercentage, ExpandedLengthPercentageAuto},
 };
 
 use crate::{
     Id,
-    css::stylo::{ComputedValues, MaxSize, Size as CssSize},
-    tree::{BoxTree, Content},
+    css::stylo::{ComputedValues, DisplayInside, MaxSize, Size as CssSize},
+    tree::{BoxNode, BoxTree, Content},
 };
 
 /// A width that comes from content.
@@ -28,27 +35,72 @@ enum Keyword {
     Fit,
 }
 
-/// The limits of a box that come from its content.
+/// The limits of a box that come from its content or its container.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Limits {
-    min: Option<Keyword>,
-    max: Option<Keyword>,
+    width: MinMax<Option<Keyword>, Option<Keyword>>,
+    /// Whether they are the height of the content. All keywords are alike there.
+    pub height: MinMax<bool, bool>,
+    /// Which of them are the space in the container.
+    pub stretches: MinMax<Size<bool>, Size<bool>>,
 }
+
+pub(crate) const NO_LIMITS: MinMax<bool, bool> = MinMax {
+    min: false,
+    max: false,
+};
+
+pub(crate) const NO_STRETCH: MinMax<Size<bool>, Size<bool>> = MinMax {
+    min: Size {
+        width: false,
+        height: false,
+    },
+    max: Size {
+        width: false,
+        height: false,
+    },
+};
 
 impl Limits {
     pub fn of(css: &ComputedValues, content: &Content) -> Option<Self> {
         let position = css.get_position();
-        let min = match position.min_width {
+        let min = |size: &CssSize| match size {
             CssSize::MinContent => Some(Keyword::Min),
             CssSize::MaxContent => Some(Keyword::Max),
             CssSize::FitContent => Some(Keyword::Fit),
             _ => None,
         };
-        let max = match position.max_width {
+        let max = |size: &MaxSize| match size {
             MaxSize::MinContent => Some(Keyword::Min),
             MaxSize::MaxContent => Some(Keyword::Max),
             MaxSize::FitContent => Some(Keyword::Fit),
             _ => None,
+        };
+        let stretches_min =
+            |size: &CssSize| matches!(size, CssSize::Stretch | CssSize::WebkitFillAvailable);
+        let stretches_max =
+            |size: &MaxSize| matches!(size, MaxSize::Stretch | MaxSize::WebkitFillAvailable);
+        // A table is as high as its content at least, and has no maximum.
+        let is_table = css.get_display().inside() == DisplayInside::Table;
+        let limits = Self {
+            width: MinMax {
+                min: min(&position.min_width),
+                max: max(&position.max_width),
+            },
+            height: MinMax {
+                min: !is_table && min(&position.min_height).is_some(),
+                max: !is_table && max(&position.max_height).is_some(),
+            },
+            stretches: MinMax {
+                min: Size {
+                    width: stretches_min(&position.min_width),
+                    height: stretches_min(&position.min_height),
+                },
+                max: Size {
+                    width: stretches_max(&position.max_width),
+                    height: stretches_max(&position.max_height),
+                },
+            },
         };
         let sized = matches!(
             content,
@@ -58,26 +110,62 @@ impl Limits {
                 | Content::Replaced(_)
                 | Content::Control(_)
         );
-        (sized && (min.is_some() || max.is_some())).then_some(Self { min, max })
+        let some =
+            limits.takes_width_of_content() || limits.height != NO_LIMITS || limits.stretches();
+        (sized && some).then_some(limits)
+    }
+}
+
+impl Limits {
+    fn takes_width_of_content(self) -> bool {
+        self.width.min.is_some() || self.width.max.is_some()
+    }
+
+    fn stretches(self) -> bool {
+        self.stretches != NO_STRETCH
+    }
+}
+
+impl BoxNode {
+    /// Which of its limits do not count for the height of its content. A minimum
+    /// by content is larger than any maximum.
+    pub(crate) fn without_height_limits(&self) -> MinMax<bool, bool> {
+        let Some(limits) = self.limits else {
+            return NO_LIMITS;
+        };
+        let measured = self.measures_content;
+        MinMax {
+            min: measured,
+            max: measured || limits.height.min,
+        }
     }
 }
 
 impl BoxTree<'_> {
     /// Gives the children of a box the lengths of their limits.
-    pub fn resolve_limits(&mut self, id: Id) {
+    pub fn resolve_limits(&mut self, id: Id, input: &LayoutInput) {
         // The segments of a stack each do that for the children they lay out.
         if !self.boxes.has_limits || self[id].stack.is_some() {
             return;
         }
+        let mut around = None;
         for index in 0..self[id].children.len() {
             let child = self[id].children[index];
-            if let Some(limits) = self[child].limits {
-                self.resolve_limits_of(child, limits);
+            let Some(limits) = self[child].limits else {
+                continue;
+            };
+            if limits.takes_width_of_content() {
+                self.resolve_widths_of(child, limits);
+            }
+            // Taffy knows what an out-of-flow box has around it.
+            if limits.stretches() && !self[child].style.position.is_out_of_flow() {
+                let around = *around.get_or_insert_with(|| self.around(id, input));
+                self.resolve_stretch_of(child, limits, around);
             }
         }
     }
 
-    fn resolve_limits_of(&mut self, id: Id, limits: Limits) {
+    fn resolve_widths_of(&mut self, id: Id, limits: Limits) {
         let style = &self[id].style;
         // Percentages count for nothing in what content asks for.
         let length = |value: taffy::LengthPercentage| match value.expand() {
@@ -120,26 +208,34 @@ impl BoxTree<'_> {
             let slot = &mut widths[usize::from(space == AvailableSpace::MaxContent)];
             *slot.get_or_insert_with(|| (tree.content_width(id, space) - edges).max(0.0))
         };
-        let min = limits.min.map(|keyword| match keyword {
-            Keyword::Min => LengthPercentageAuto::length(width(self, AvailableSpace::MinContent)),
-            Keyword::Max => LengthPercentageAuto::length(width(self, AvailableSpace::MaxContent)),
-            Keyword::Fit => {
+        let min = match limits.width.min {
+            Some(Keyword::Min) => {
+                LengthPercentageAuto::length(width(self, AvailableSpace::MinContent))
+            }
+            Some(Keyword::Max) => {
+                LengthPercentageAuto::length(width(self, AvailableSpace::MaxContent))
+            }
+            Some(Keyword::Fit) => {
                 let least = width(self, AvailableSpace::MinContent);
                 let most = width(self, AvailableSpace::MaxContent);
                 Rc::make_mut(&mut self.calcs)
-                    .fit(least, most, edges + margins)
+                    .fit(edges + margins, [least, most])
                     .into()
             }
-        });
+            None => own.1,
+        };
         // A box is no wider than the space it has unless it says so, which makes
         // `fit-content` the same as `max-content` here.
-        let max = limits.max.map(|keyword| {
-            LengthPercentageAuto::length(match keyword {
-                Keyword::Min => width(self, AvailableSpace::MinContent),
-                Keyword::Max | Keyword::Fit => width(self, AvailableSpace::MaxContent),
-            })
-        });
-        let new = (own.0, min.unwrap_or(own.1), max.unwrap_or(own.2));
+        let max = match limits.width.max {
+            Some(Keyword::Min) => {
+                LengthPercentageAuto::length(width(self, AvailableSpace::MinContent))
+            }
+            Some(Keyword::Max | Keyword::Fit) => {
+                LengthPercentageAuto::length(width(self, AvailableSpace::MaxContent))
+            }
+            None => own.2,
+        };
+        let new = (own.0, min, max);
         self.set_widths(id, new);
         let cache = &mut self[id].cache;
         *cache = if new == own { kept } else { Default::default() };
@@ -176,4 +272,246 @@ impl BoxTree<'_> {
         };
         self.compute(id, input, None).size.width
     }
+
+    /// What a box is around the children that stretch in it.
+    fn around(&self, id: Id, input: &LayoutInput) -> Around {
+        let node = match self[id].parent {
+            Some(parent) if self.is_segment(id) => &self[parent],
+            _ => &self[id],
+        };
+        let style = &node.style;
+        let resolve = |handle, basis| self.calcs.resolve(handle, basis);
+        let sides = |edges: taffy::Rect<taffy::LengthPercentage>| {
+            edges.resolve_or_zero(input.parent_size.width, resolve)
+        };
+        let (padding, border) = (sides(style.padding), sides(style.border));
+        let edges = padding + border;
+        let is_segment = !std::ptr::eq(node, &self[id]);
+        let width = input.known_dimensions.width.map(|width| {
+            let inside = if is_segment {
+                0.0
+            } else {
+                edges.left + edges.right
+            };
+            width - inside
+        });
+        // A margin that goes out of the container takes no room in it.
+        let lets_out = matches!(node.content, Content::Container)
+            && style.display == Display::Block
+            && !style.overflow.x.is_scroll_container()
+            && !style.overflow.y.is_scroll_container()
+            && style.align_content.keyword == AlignContentKeyword::Normal
+            && !style.contain.establishes_independent_formatting_context()
+            && !style.position.is_out_of_flow();
+        let collapsible = input.vertical_margins_are_collapsible;
+        Around {
+            width,
+            lets_out: Line {
+                start: lets_out && collapsible.start && edges.top == 0.0,
+                end: lets_out && collapsible.end && edges.bottom == 0.0,
+            },
+        }
+    }
+
+    /// `stretch` as a limit: the space in the container, less what the box has
+    /// around it.
+    fn resolve_stretch_of(&mut self, id: Id, limits: Limits, around: Around) {
+        let style = Rc::clone(&self[id].style);
+        let calcs = Rc::clone(&self.calcs);
+        let resolve = |handle, basis| calcs.resolve(handle, basis);
+        let margin = style.margin.resolve_or_zero(around.width, resolve);
+        let edges = match style.box_sizing {
+            BoxSizing::BorderBox => taffy::Rect::ZERO,
+            BoxSizing::ContentBox => {
+                style.padding.resolve_or_zero(around.width, resolve)
+                    + style.border.resolve_or_zero(around.width, resolve)
+            }
+        };
+        let lets_out = Line {
+            start: around.lets_out.start && !style.float.is_floated(),
+            end: around.lets_out.end && !style.float.is_floated(),
+        };
+        let top = if lets_out.start { 0.0 } else { margin.top };
+        let bottom = if lets_out.end { 0.0 } else { margin.bottom };
+        let calcs = Rc::make_mut(&mut self.calcs);
+        let mut space = |taken: f32| calcs.fit(taken, [0.0, f32::INFINITY]).into();
+        let mut new = (*style).clone();
+        let stretches = limits.stretches;
+        if stretches.min.width || stretches.max.width {
+            let width = space(margin.left + margin.right + edges.left + edges.right);
+            let limits = [
+                (&mut new.min_size, stretches.min),
+                (&mut new.max_size, stretches.max),
+            ];
+            for (limit, _) in limits.into_iter().filter(|(_, stretches)| stretches.width) {
+                limit.width = width;
+            }
+        }
+        if stretches.min.height || stretches.max.height {
+            let height = space(top + bottom + edges.top + edges.bottom);
+            let limits = [
+                (&mut new.min_size, stretches.min),
+                (&mut new.max_size, stretches.max),
+            ];
+            for (limit, _) in limits.into_iter().filter(|(_, stretches)| stretches.height) {
+                limit.height = height;
+            }
+        }
+        if new != *style {
+            self[id].style = Rc::new(new);
+            self[id].cache.clear();
+        }
+    }
+
+    /// Holds the height that a box gets, or that its style asks for, between the
+    /// limits that its content gives. Says whether `percentage_height` is set.
+    pub fn limit_height(
+        &mut self,
+        id: Id,
+        input: &mut LayoutInput,
+        block: Option<&BlockContext<'_>>,
+    ) -> bool {
+        let node = &self[id];
+        let Some(limits) = node.limits.filter(|limits| limits.height != NO_LIMITS) else {
+            return false;
+        };
+        if node.measures_content
+            || input.run_mode == RunMode::ComputeSize && input.axis == RequestedAxis::Horizontal
+        {
+            return false;
+        }
+        // A column gives its items their heights by those limits.
+        let known = input.known_dimensions;
+        let is_item_of_column = !node.style.position.is_out_of_flow()
+            && node.parent.is_some_and(|parent| {
+                let parent = &self[parent];
+                matches!(parent.content, Content::Container)
+                    && parent.style.display == Display::Flex
+                    && matches!(
+                        parent.style.flex_direction,
+                        FlexDirection::Column | FlexDirection::ColumnReverse
+                    )
+            });
+        if is_item_of_column && known.height.is_some() {
+            return false;
+        }
+        let calcs = Rc::clone(&self.calcs);
+        let resolve = |handle, basis| calcs.resolve(handle, basis);
+        let style = Rc::clone(&node.style);
+        let basis = input.parent_size.width;
+        let edges = (style.padding.resolve_or_zero(basis, resolve)
+            + style.border.resolve_or_zero(basis, resolve))
+        .sum_axes();
+        let outside = match style.box_sizing {
+            BoxSizing::ContentBox => edges,
+            BoxSizing::BorderBox => Size::ZERO,
+        };
+        let own = |size: Size<Option<f32>>| size.zip_map(outside, |a, b| a.map(|a: f32| a + b));
+        let asked = own(style.size.maybe_resolve(input.parent_size, resolve));
+        let inherent = input.sizing_mode == SizingMode::InherentSize;
+        let Some(height) = known.height.or(asked.height.filter(|_| inherent)) else {
+            return false;
+        };
+        let min = own(style.min_size.maybe_resolve(input.parent_size, resolve));
+        let max = own(style.max_size.maybe_resolve(input.parent_size, resolve));
+        let mut width = known.width.or(asked.width.filter(|_| inherent));
+        let replaced = match &node.content {
+            Content::Replaced(replaced) => Some(replaced.0),
+            _ => None,
+        };
+        let content = match (style.aspect_ratio, width) {
+            (Some(ratio), Some(width)) if replaced.is_none() => {
+                (width - outside.width) / ratio + outside.height
+            }
+            (Some(_), None) if replaced.is_none() => height,
+            _ => {
+                // An image as wide as this height makes it goes by its own size.
+                let ratio = replaced.and_then(|intrinsic| style.aspect_ratio.or(intrinsic.ratio));
+                if let (Some(ratio), Some(known)) = (ratio, width)
+                    && style.size.width.is_auto()
+                    && ((known - edges.width) - (height - edges.height) * ratio).abs() < 0.5
+                {
+                    width = None;
+                    input.known_dimensions.width = None;
+                }
+                let is_definite =
+                    known.height.is_none() || input.known_dimensions_are_definite.height;
+                self.content_height(id, input, block, width, is_definite.then_some(height))
+            }
+        };
+        let most = if limits.height.max {
+            Some(content)
+        } else {
+            max.height
+        };
+        let least = if limits.height.min {
+            Some(content)
+        } else {
+            min.height
+        };
+        let limited = most.map_or(height, |most| height.min(most));
+        let limited = least
+            .map_or(limited, |least| limited.max(least))
+            .max(edges.height);
+        if known.height.is_none() {
+            input.known_dimensions_are_definite.height = true;
+        }
+        input.known_dimensions.height = Some(limited);
+        let differs = limited != height && input.known_dimensions_are_definite.height;
+        if differs {
+            self[id].percentage_height = Some(height);
+        }
+        differs
+    }
+
+    /// How high a box is by its content, in which percentages are of `height`.
+    fn content_height(
+        &mut self,
+        id: Id,
+        input: &LayoutInput,
+        block: Option<&BlockContext<'_>>,
+        width: Option<f32>,
+        height: Option<f32>,
+    ) -> f32 {
+        let question = LayoutInput {
+            run_mode: RunMode::ComputeSize,
+            sizing_mode: SizingMode::ContentSize,
+            axis: RequestedAxis::Both,
+            known_dimensions: Size {
+                width,
+                height: None,
+            },
+            known_dimensions_are_definite: Size {
+                width: input.known_dimensions_are_definite.width,
+                height: true,
+            },
+            available_space: Size {
+                height: AvailableSpace::MaxContent,
+                ..input.available_space
+            },
+            ..*input
+        };
+        let mut block = block.map(|block| BlockContext::again(&block.place()));
+        self[id].measures_content = true;
+        self[id].percentage_height = height;
+        // The lines that count are for the layout after this.
+        let lines = self.clamp;
+        let output = match self[id].clamps {
+            Some(count) => self.compute_clamped(id, question, block.as_mut(), count),
+            None => self.compute_uncached(id, question, block.as_mut()),
+        };
+        self.clamp = lines;
+        self[id].percentage_height = None;
+        self[id].measures_content = false;
+        output.size.height
+    }
+}
+
+/// The box around those that `stretch`.
+#[derive(Clone, Copy)]
+struct Around {
+    /// Of its content box, if it is known.
+    width: Option<f32>,
+    /// Whether margins of its children go out of it above and below.
+    lets_out: Line<bool>,
 }

@@ -2,6 +2,7 @@
 use super::GridTrack;
 use crate::compute::common::alignment::child_first_baseline;
 use crate::compute::grid::alignment::fill_subgridded;
+use crate::compute::common::content_limits::limited_height;
 use crate::compute::common::sizing_keyword::{SizingKeywordResolution, resolve_sizing_keyword};
 use crate::compute::common::table::{hold_table_height, hold_table_width};
 use crate::compute::grid::OriginZeroLine;
@@ -565,9 +566,17 @@ impl GridItem {
                 hold_table_height(tree, self.node, width, available_width, grid_area_size, &mut min_size);
             }
         }
-        let Size { width, height } = Size { width, height }.maybe_clamp(min_size, max_size);
+        let size = Size { width, height }.maybe_clamp(min_size, max_size);
 
-        Size { width, height }
+        // Vellium: the content of the item can limit its height.
+        let limits = tree.content_limits(self.node);
+        if (limits.min || limits.max) && size.height.is_some() {
+            let available_space =
+                grid_area_minus_item_margins_size.map(|size| size.map_or(AvailableSpace::MaxContent, Into::into));
+            let height = limited_height(tree, self.node, size, grid_area_size, available_space);
+            return Size { height: Some(height), ..size };
+        }
+        size
     }
 
     /// Returns the grid area's size in the specified axis when every spanned track has a definite fixed size.
@@ -861,7 +870,9 @@ impl GridItem {
         grid_area_size: Size<Option<f32>>,
         inner_node_size: Size<Option<f32>>,
     ) -> f32 {
-        if self.is_table {
+        let limits = tree.content_limits(self.node);
+        let is_limited = axis == AbstractAxis::Block && (limits.min || limits.max);
+        if self.is_table || is_limited && !self.size.height.is_auto() {
             return self.min_content_contribution_cached(axis, tree, grid_area_size, grid_area_size);
         }
         let padding = self.padding.resolve_or_zero(grid_area_size.width, |val, basis| tree.calc(val, basis));
@@ -907,6 +918,10 @@ impl GridItem {
                     .map(|size| f32_max(size, padding_border_size.get(axis)))
             })
             .or_else(|| {
+                // Vellium: as in Chromium, a minimum by its content counts as nothing for the row of an item.
+                if is_limited && limits.min {
+                    return Some(padding_border_size.height);
+                }
                 // Vellium: what a scroll container has around its content still counts, but its scrollbars do not.
                 let content = self.overflow.get(axis).maybe_into_automatic_min_size()?;
                 let around = padding_border_size - tree.scrollbars_in_border(self.node);

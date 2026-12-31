@@ -68,7 +68,7 @@ function random(seed) {
 }
 
 /** A page with a container can crash Chromium, and the kinds for text have texts of their own. */
-const ONLY_WHEN_ASKED = ["container", "tabs", "clamp", "wrap", "caption", "breaks", "lines", "subgrid", "anchor", "shape", "blocks", "fieldset", "field"];
+const ONLY_WHEN_ASKED = ["container", "tabs", "clamp", "wrap", "caption", "breaks", "lines", "subgrid", "anchor", "shape", "blocks", "fieldset", "field", "limits"];
 
 /** Kinds of styles. Each gives the declarations one box gets of it. */
 const KINDS = {
@@ -84,6 +84,16 @@ const KINDS = {
     if (r.chance(0.1)) out.push(`max-height: ${length(80)}`);
     if (r.chance(0.08)) out.push(`width: ${r.pick(["min-content", "max-content", "fit-content"])}`);
     if (r.chance(0.2)) out.push("box-sizing: border-box");
+    return out;
+  },
+  limits(r) {
+    const out = [];
+    const keyword = () => r.pick(["min-content", "max-content", "fit-content", "stretch"]);
+    if (r.chance(0.35)) out.push(`min-height: ${keyword()}`);
+    if (r.chance(0.35)) out.push(`max-height: ${keyword()}`);
+    if (r.chance(0.08)) out.push(`min-width: ${keyword()}`);
+    if (r.chance(0.08)) out.push(`max-width: ${keyword()}`);
+    if (r.chance(0.4)) out.push(`height: ${r.pick([r.int(0, 30), r.int(30, 150)])}${r.pick(["px", "px", "%"])}`);
     return out;
   },
   edges(r) {

@@ -124,6 +124,7 @@ pub(super) fn align_and_position_item(
     let aspect_ratio = style.aspect_ratio().filter(|_| !(subgridded.horizontal && subgridded.vertical));
     let is_replaced = style.is_replaced();
     let is_table = style.is_table();
+    let limits = tree.content_limits(node);
     // Fall back to the container's justify-items/align-items if unset (`None`), and then resolve
     // writing-mode-relative self-start/self-end keywords against the item's own direction.
     // The horizontal axis is the inline axis (Taffy only supports horizontal-tb); the vertical
@@ -399,8 +400,12 @@ pub(super) fn align_and_position_item(
     );
 
     // Resolve final size
-    let Size { width, height } =
-        if is_table { layout_output.size } else { size.unwrap_or(layout_output.size).maybe_clamp(min_size, max_size) };
+    // Vellium: a table or a box with a limit by its content can have a height of its own.
+    let Size { width, height } = if is_table || limits.min || limits.max {
+        layout_output.size
+    } else {
+        size.unwrap_or(layout_output.size).maybe_clamp(min_size, max_size)
+    };
 
     let (x, x_margin) = align_item_within_area(
         Line { start: grid_area.left, end: grid_area.right },

@@ -554,11 +554,14 @@ pub fn compute_block_layout(
         && border.top == 0.0
         && starts_with_margin(tree, node_id);
 
+    // Vellium: the margins of a block without a height collapse through it.
+    let collapses = block_ctx.is_some() && !establishes_new_bfc && styled_based_known_dimensions.height == Some(0.0);
+
     // Short-circuit layout if the container's size is fully determined by the container's size and the run mode
     // is ComputeSize (and thus the container's size is all that we're interested in)
     if run_mode == RunMode::ComputeSize {
         if let (Size { width: Some(width), height: Some(height) }, false) =
-            (styled_based_known_dimensions, lets_out_floats || lets_out_margin)
+            (styled_based_known_dimensions, lets_out_floats || lets_out_margin || collapses)
         {
             return LayoutOutput::from_outer_size(Size { width, height });
         }
@@ -693,8 +696,12 @@ fn compute_inner(
     };
     let percentage_basis_dimensions = Size {
         width: known_dimensions.width,
-        height: known_dimensions.height.filter(|_| inputs.known_dimensions_are_definite.height),
+        // Vellium: a height that comes from the content is not what percentages go by.
+        height: tree
+            .percentage_height(node_id)
+            .or(known_dimensions.height.filter(|_| inputs.known_dimensions_are_definite.height)),
     };
+    let measures_content = known_dimensions.height.is_none() && tree.percentage_height(node_id).is_some();
     let container_content_box_size = percentage_basis_dimensions.maybe_sub(content_box_inset.sum_axes());
 
     let overflow = style.overflow();
@@ -721,7 +728,8 @@ fn compute_inner(
     };
     let own_margins_collapse_with_children = Line {
         start: children_margins_adjoin_own_edges.start,
-        end: children_margins_adjoin_own_edges.end && size.height.is_none(),
+        // Vellium: a height that comes from the content has no such margin in it.
+        end: children_margins_adjoin_own_edges.end && (size.height.is_none() || measures_content),
     };
     let has_styles_preventing_being_collapsed_through = !style.is_block()
         || block_ctx.is_bfc_root()
@@ -753,8 +761,9 @@ fn compute_inner(
     let lets_out_margin = run_mode == RunMode::ComputeSize
         && own_margins_collapse_with_children.start
         && starts_with_margin(tree, node_id);
+    let collapses = !has_styles_preventing_being_collapsed_through && known_dimensions.height == Some(0.0);
     if let (RunMode::ComputeSize, Some(container_outer_height), false) =
-        (run_mode, known_dimensions.height, lets_out_floats || lets_out_margin)
+        (run_mode, known_dimensions.height, lets_out_floats || lets_out_margin || collapses)
     {
         return LayoutOutput::from_outer_size(Size { width: container_outer_width, height: container_outer_height });
     }
