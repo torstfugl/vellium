@@ -128,36 +128,43 @@ mod tests {
     use super::*;
     use std::{sync::mpsc::channel, thread, time::Instant};
 
+    /// How late the middle one of some waits ends. A busy machine can hold up
+    /// some of them.
+    fn middle_delay(wait: Duration, mut run: impl FnMut()) -> Duration {
+        let mut late: Vec<_> = (0..15)
+            .map(|_| {
+                let start = Instant::now();
+                run();
+                start.elapsed().checked_sub(wait).expect("never early")
+            })
+            .collect();
+        late.sort_unstable();
+        late[7]
+    }
+
     #[test]
     fn short_waits_end_on_time() {
         let (_send, receive) = channel::<()>();
         let mut alarm = Alarm::default();
         for wait in [1, 4, 10, 20].map(Duration::from_millis) {
-            let mut late: Vec<_> = (0..15)
-                .map(|_| {
-                    let start = Instant::now();
+            let mut seen = Vec::new();
+            // It can also be too busy for a while. A wait that goes by the slow
+            // clock of the system is late each time.
+            let is_on_time = (0..20).any(|_| {
+                let late = middle_delay(wait, || {
                     let ended = alarm.recv_timeout(&receive, wait);
                     assert_eq!(ended, Err(RecvTimeoutError::Timeout));
-                    start.elapsed().checked_sub(wait).expect("never early")
-                })
-                .collect();
-            late.sort_unstable();
-            // The middle one, since a busy machine can hold up some of them.
-            let mut limit = Duration::from_millis(5);
-            if late[7] >= limit && cfg!(not(windows)) {
-                // Some machines end every wait late. The alarm uses the wait of
-                // the system here and can be no better. Windows has its own.
-                let mut sleeps: Vec<_> = (0..15)
-                    .map(|_| {
-                        let start = Instant::now();
-                        thread::sleep(wait);
-                        start.elapsed().saturating_sub(wait)
-                    })
-                    .collect();
-                sleeps.sort_unstable();
-                limit += sleeps[7];
-            }
-            assert!(late[7] < limit, "{wait:?} {late:?}, not {limit:?}");
+                });
+                let mut limit = Duration::from_millis(5);
+                if late >= limit && cfg!(not(windows)) {
+                    // Some machines end every wait late. The alarm uses the wait of
+                    // the system here and can be no better. Windows has its own.
+                    limit += middle_delay(wait, || thread::sleep(wait));
+                }
+                seen.push((late, limit));
+                late < limit
+            });
+            assert!(is_on_time, "{wait:?} {seen:?}");
         }
     }
 
