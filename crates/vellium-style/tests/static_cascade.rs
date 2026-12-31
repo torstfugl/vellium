@@ -2150,6 +2150,52 @@ fn an_inline_style_reaches_the_values_that_depend_on_it() {
     }
 }
 
+/// An element with `display: none` has no styles for its `::before`, but gets one
+/// in whatever way it shows, and a script can read it before that.
+#[test]
+fn the_pseudo_elements_of_a_hidden_element_get_styles_when_it_shows() {
+    use style::{properties::LonghandId, selector_parser::PseudoElement};
+    let before = PseudoElement::Before;
+    let pack = fixture();
+    let rules = ".row { --size: 6px } .row::before { content: 'x'; width: var(--size) }
+        :root { --shown: none } :root.shown { --shown: block }
+        .shown .row[style*=top] { display: block !important }";
+    let styles = [
+        "display: none",
+        "display: var(--shown)",
+        "top: 0; display: none",
+    ];
+    let count = styles.len() as u32;
+    let (mut document, mut decoder, mut cascade) = page_of_rows(&pack, rules, count, |index| {
+        styles[index as usize].to_owned()
+    });
+    let width = |css: Arc<style::properties::ComputedValues>| {
+        css.computed_value_to_string(style::properties::PropertyDeclarationId::Longhand(
+            LonghandId::Width,
+        ))
+    };
+    let edits = [
+        record(Opcode::SetAttr, HTML, CLASS, 0),
+        record(Opcode::SetAttr, 1000, 40, 1),
+    ];
+    let texts = [["", "display: none"], ["shown", "display: flex"]];
+    for round in 0..4 {
+        let shown = round % 2 == 1;
+        let edit = batch_bytes(&edits, &texts[round % 2]);
+        document.apply_journal(&mut decoder, &edit).unwrap();
+        cascade
+            .update(&mut document, screen(800.0, 600.0, 1.0))
+            .unwrap();
+        for index in 0..count {
+            let row = id(1000 + 2 * index);
+            let kept = document.pseudo_style(row, before);
+            assert_eq!(kept.is_some(), shown, "{}", styles[index as usize]);
+            let read = cascade.computed_style(&document, row, Some(&before));
+            assert_eq!(width(read.unwrap()), "6px");
+        }
+    }
+}
+
 /// Another size of the window restyles what the rules in a flipped `@media`
 /// match, and all of the page only where a rule in one can reach all.
 #[test]

@@ -280,9 +280,26 @@ where
         layout_parent_style: Option<&ComputedValues>,
     ) -> ResolvedElementStyles {
         let mut primary_style = self.resolve_primary_style(parent_style, layout_parent_style);
+        let pseudo_styles = self.resolve_pseudos(&mut primary_style, layout_parent_style);
+        ResolvedElementStyles {
+            primary: primary_style,
+            pseudos: pseudo_styles,
+        }
+    }
+
+    /// Matches and cascades the eager pseudo-elements of an element with this
+    /// style. One with `display: none` has none, unless they are asked for.
+    fn resolve_pseudos(
+        &mut self,
+        primary_style: &mut PrimaryStyle,
+        layout_parent_style: Option<&ComputedValues>,
+    ) -> EagerPseudoStyles {
         self.pseudo_queries = ComputedValueFlags::empty();
 
         let mut pseudo_styles = EagerPseudoStyles::default();
+        if self.leaves_out_pseudos(primary_style) {
+            return pseudo_styles;
+        }
 
         if self
             .element
@@ -290,11 +307,11 @@ where
             .is_none_or(|p| p.is_element_backed())
         {
             let layout_parent_style_for_pseudo =
-                layout_parent_style_for_pseudo(&primary_style, layout_parent_style);
+                layout_parent_style_for_pseudo(primary_style, layout_parent_style);
             SelectorImpl::each_eagerly_cascaded_pseudo_element(|pseudo| {
                 let pseudo_style = self.resolve_pseudo_style(
                     &pseudo,
-                    &primary_style,
+                    primary_style,
                     layout_parent_style_for_pseudo,
                 );
 
@@ -318,11 +335,25 @@ where
                 .clone_with_flags(flags | self.pseudo_queries, pseudo.as_ref());
             primary_style.style = ResolvedStyle(style);
         }
+        pseudo_styles
+    }
 
-        ResolvedElementStyles {
-            primary: primary_style,
-            pseudos: pseudo_styles,
-        }
+    /// Whether the pseudo-elements of an element with this style are not styled.
+    fn leaves_out_pseudos(&self, primary_style: &PrimaryStyle) -> bool {
+        cfg!(feature = "servo")
+            && !matches!(self.pseudo_resolution, PseudoElementResolution::Force)
+            && primary_style.style().get_box().get_display().is_none()
+    }
+
+    /// Matches the pseudo-elements of an element that is no longer
+    /// `display: none`, where only its own rules were cascaded.
+    pub fn resolve_shown_pseudos(&mut self, styles: &mut ResolvedElementStyles) {
+        let depth = self.context.thread_local.current_dom_depth;
+        let bloom_filter = &mut self.context.thread_local.bloom_filter;
+        bloom_filter.insert_parents_recovering(self.element, depth);
+        with_default_parent_styles(self.element, |_, layout_parent_style| {
+            styles.pseudos = self.resolve_pseudos(&mut styles.primary, layout_parent_style);
+        });
     }
 
     /// Resolve an element's styles with the default inheritance parent/layout
@@ -588,7 +619,9 @@ where
                 self.cascade_primary_style(inputs.primary, parent_style, layout_parent_style);
 
             let mut pseudo_styles = EagerPseudoStyles::default();
-            if let Some(mut pseudo_array) = inputs.pseudos.into_array() {
+            let pseudos = inputs.pseudos.into_array();
+            if let Some(mut pseudo_array) = pseudos.filter(|_| !self.leaves_out_pseudos(&primary_style))
+            {
                 let layout_parent_style_for_pseudo = if primary_style.style().is_display_contents()
                 {
                     layout_parent_style

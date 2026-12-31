@@ -632,13 +632,19 @@ trait PrivateMatchMethods: TElement {
                     included_cascade_flags: RuleCascadeFlags::empty(),
                 };
 
-                new_resolved_styles.primary.style = StyleResolverForElement::new(
+                let hidden = primary_style.get_display().is_none();
+                let mut resolver = StyleResolverForElement::new(
                     *self,
                     context,
                     RuleInclusion::All,
                     PseudoElementResolution::IfApplicable,
-                )
-                .cascade_style_and_visited_with_default_parents(inputs);
+                );
+                new_resolved_styles.primary.style =
+                    resolver.cascade_style_and_visited_with_default_parents(inputs);
+                // A transition of `display` shows what the rules hide.
+                if hidden && !new_resolved_styles.primary_style().get_display().is_none() {
+                    resolver.resolve_shown_pseudos(new_resolved_styles);
+                }
             }
         }
 

@@ -470,3 +470,11 @@ have the whole document matched again.
 In `properties/longhands.toml` and `properties/shorthands.toml`, `field-sizing` and the
 `contain-intrinsic-*` properties are properties of Servo builds as well. The embedding
 layout engine reads them.
+
+## Leave out the pseudo-elements of an element with `display: none`
+
+Upstream candidate. In `style_resolver.rs`, an element with `display: none` gets
+no styles for `::before` and the others that are cascaded with it, unless
+`PseudoElementResolution::Force` asks for them. When only its own rules are
+cascaded again and it shows, `traversal.rs` matches them. So does `matching.rs`
+when a transition of `display` shows it.

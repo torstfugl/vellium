@@ -3241,7 +3241,7 @@ impl Document {
         let style = match pseudo {
             Some(pseudo) => self.query_pseudo_style(id, pseudo, stylist),
             None => {
-                let styles = self.undisplayed_styles(id, stylist)?;
+                let styles = self.undisplayed_styles(id, None, stylist)?;
                 Some(styles.primary().clone())
             }
         }?;
@@ -3344,10 +3344,14 @@ impl Document {
         pseudo: &PseudoElement,
         stylist: &Stylist,
     ) -> Option<Arc<ComputedValues>> {
-        let originating = match self.computed_style(id) {
+        // An element that is hidden itself keeps no styles for these either.
+        let known = self
+            .computed_style(id)
+            .filter(|css| !(pseudo.is_eager() && css.get_display().is_none()));
+        let originating = match known {
             Some(css) => css,
             None => {
-                let styles = self.undisplayed_styles(id, stylist)?;
+                let styles = self.undisplayed_styles(id, Some(pseudo), stylist)?;
                 if pseudo.is_eager()
                     && let Some(css) = styles.pseudos.get(pseudo)
                 {
@@ -3485,14 +3489,20 @@ impl Document {
         Some(marker)
     }
 
-    /// The styles of an element that no restyle reaches, since something around it is not displayed.
-    fn undisplayed_styles(&self, id: NodeId, stylist: &Stylist) -> Option<ElementStyles> {
+    /// The styles of an element that no restyle reaches, since something around it is not displayed,
+    /// or with those of a pseudo-element of one that is not displayed itself.
+    fn undisplayed_styles(
+        &self,
+        id: NodeId,
+        pseudo: Option<&PseudoElement>,
+        stylist: &Stylist,
+    ) -> Option<ElementStyles> {
         self.resolve_apart(id, stylist, |context, element| {
             style::traversal::resolve_style(
                 context,
                 element,
                 style::stylist::RuleInclusion::All,
-                None,
+                pseudo,
                 None,
             )
         })

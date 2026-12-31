@@ -92,6 +92,15 @@ impl Page<'_> {
             .collect()
     }
 
+    /// Whether the element has a `::before` with a box.
+    fn generates(&mut self, ms: u64, node: u32) -> bool {
+        self.engine.update_layout(&self.at(ms)).unwrap();
+        let (tree, _) = self.engine.snapshot();
+        let mut fragments = tree.nodes.values();
+        fragments
+            .any(|fragment| fragment.owner.raw() == node && fragment.kind == FragmentKind::Before)
+    }
+
     /// Whether the element has a box, and its place in the top layer.
     fn placed(&mut self, ms: u64, node: u32) -> (bool, Option<u32>) {
         self.engine.update_layout(&self.at(ms)).unwrap();
@@ -164,6 +173,8 @@ fn an_element_transitions_from_its_starting_style_each_time_it_is_rendered() {
 
         page.set_class(node, "fade gone");
         assert_eq!(page.style(2000, node, "display"), "block");
+        // What is generated stays with the element until it is gone.
+        assert!(page.generates(2100, node));
         assert_eq!(page.style(2250, node, "opacity"), "0.75");
         assert_eq!(page.style(2999, node, "display"), "block");
         assert_eq!(page.style(3000, node, "display"), "none");

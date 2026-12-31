@@ -12,7 +12,7 @@ use vellium_types::{
 
 use super::{
     Fixture,
-    accessibility::{Client, engine},
+    accessibility::{Client, engine, walk},
     editor::{Edits, sentence},
     incremental::Random,
     query_tests::input,
@@ -783,6 +783,30 @@ fn what_was_in_a_released_element_goes_with_it() {
     scene.edits.record(Opcode::Release, block, 0, 0);
     scene.update();
     assert_eq!(scene.client.patches, 1);
+}
+
+/// A name can come from a hidden element, but in Chromium not from what is
+/// generated for it, which is not there.
+#[test]
+fn a_hidden_label_gives_a_name_without_generated_content() {
+    let pack = Fixture::new("#name::before { content: 'new' } .gone { display: none }").pack();
+    let mut label = 0;
+    let mut scene = Scene::new(&pack, |edits| {
+        label = edits.element(super::BODY, "p", &[("id", "name"), ("class", "gone")]);
+        edits.text(label, "note");
+        edits.element(super::BODY, "button", &[("aria-labelledby", "name")]);
+    });
+    for (class, expected) in [("gone", "note"), ("", "newnote"), ("gone", "note")] {
+        scene.edits.attribute(label, "class", class);
+        scene.update();
+        let mut names = Vec::new();
+        walk(scene.client.tree().unwrap(), &mut |node| {
+            if node.role() == vellium_types::a11y::accesskit::Role::Button {
+                names.extend(node.label());
+            }
+        });
+        assert_eq!(names, [expected], "'{class}'");
+    }
 }
 
 /// Items with a position of their own stay as they are when one comes before

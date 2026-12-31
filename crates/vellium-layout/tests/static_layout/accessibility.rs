@@ -256,7 +256,7 @@ impl TreeChangeHandler for Told {
 }
 
 /// Visits a tree from the root down.
-fn walk<'a>(state: &'a TreeState, visit: &mut dyn FnMut(&NodeRef<'a>)) {
+pub(super) fn walk<'a>(state: &'a TreeState, visit: &mut dyn FnMut(&NodeRef<'a>)) {
     let mut pending = vec![state.root()];
     while let Some(node) = pending.pop() {
         visit(&node);

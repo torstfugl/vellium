@@ -18,6 +18,7 @@ use hashbrown::HashMap;
 use selectors::matching::SelectorCaches;
 #[cfg(feature = "gecko")]
 use selectors::parser::PseudoElement as PseudoElementTrait;
+use servo_arc::Arc;
 use smallvec::SmallVec;
 
 /// A cache from element reference to known-valid computed style.
@@ -237,7 +238,9 @@ where
 {
     debug_assert!(
         rule_inclusion == RuleInclusion::DefaultOnly
-            || pseudo.is_some_and(|p| p.is_before_or_after())
+            || pseudo.is_some_and(|p| {
+                p.is_before_or_after() || cfg!(feature = "servo") && p.is_eager()
+            })
             || element.borrow_data().is_none_or(|d| !d.has_styles()),
         "Why are we here?"
     );
@@ -500,7 +503,7 @@ where
     }
 
     let mut important_rules_changed = false;
-    let new_styles = match kind {
+    let mut new_styles = match kind {
         MatchAndCascade => {
             debug_assert!(
                 !context.shared.traversal_flags.for_animation_only() || !data.has_styles(),
@@ -614,6 +617,23 @@ where
             new_styles
         },
     };
+
+    // Nothing matched the pseudo-elements while the element was hidden.
+    if cfg!(feature = "servo")
+        && !matches!(kind, MatchAndCascade)
+        && data.styles.pseudos.is_empty()
+        && !Arc::ptr_eq(data.styles.primary(), new_styles.primary_style())
+        && data.styles.is_display_none()
+        && !new_styles.primary_style().get_box().get_display().is_none()
+    {
+        StyleResolverForElement::new(
+            element,
+            context,
+            RuleInclusion::All,
+            PseudoElementResolution::IfApplicable,
+        )
+        .resolve_shown_pseudos(&mut new_styles);
+    }
 
     element.finish_restyle(context, data, new_styles, important_rules_changed)
 }
