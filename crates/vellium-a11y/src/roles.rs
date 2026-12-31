@@ -120,6 +120,9 @@ pub(crate) fn role(doc: &Document, id: NodeId) -> Role {
             "email" => Role::EmailInput,
             "url" => Role::UrlInput,
             "tel" => Role::PhoneNumberInput,
+            "date" => Role::DateInput,
+            "time" => Role::TimeInput,
+            "month" | "week" | "datetime-local" => Role::DateTimeInput,
             _ => Role::TextInput,
         },
         "progress" => Role::ProgressIndicator,
@@ -224,6 +227,21 @@ pub(crate) fn focusable(doc: &Document, id: NodeId) -> bool {
         )
         || matches!(doc.html_element(id), Some("a" | "area")) && attr("href").is_some()
         || attr("contenteditable").is_some_and(|v| v == "true" || v.is_empty())
+        || attr("part").is_some_and(|part| is_date_part(part) && attr("role").is_some())
+}
+
+/// Whether a part of a date or time input can have the focus: a field or the
+/// button of the picker.
+fn is_date_part(part: &str) -> bool {
+    part.starts_with("-webkit-datetime-edit-") || part == "-webkit-calendar-picker-indicator"
+}
+
+/// Whether an input holds a date or a time.
+pub(crate) fn is_picked(role: Role) -> bool {
+    matches!(
+        role,
+        Role::DateInput | Role::TimeInput | Role::DateTimeInput
+    )
 }
 
 pub(crate) fn is_text_input(role: Role) -> bool {

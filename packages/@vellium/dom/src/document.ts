@@ -35,8 +35,9 @@ import { renderedInnerText } from "./inner-text.js";
 import type { DOMFile } from "./file-list.js";
 import { AbortController, AbortSignal } from "./abort.js";
 import { hasTransientActivation } from "./activation.js";
-import { sanitizeDate } from "./input-values.js";
-import { sliderKey, syncSlider } from "./range-input.js";
+import { controlOf, syncControl } from "./input-controls.js";
+import type { HostOS } from "./navigator-identity.js";
+import { isDateType, sanitizeDate } from "./input-values.js";
 import { computedStyle, CSSStyleDeclaration, type InlineStyle, type StyleChanges } from "./style.js";
 import { hasNodeIterators, NodeFilter, NodeIterator, nodeIterator, nodeIteratorsBeforeRemove, TreeWalker, treeWalker } from "./tree-walker.js";
 import { MutationObserver, MutationRecord, observeDetachedSubtree, observing, queueMutation, signalSlotChange } from "./mutation.js";
@@ -445,6 +446,8 @@ function buildAll({ slots, deferred }: NodeTracker): void {
 }
 
 type DocumentState = {
+  /** Shift+Tab moves the focus, which enters an input with fields at its end. */
+  tabBackwards?: boolean;
   /** The fields whose select event the next frame sends. */
   selected?: TextControl[];
   /** Whether execCommand is running. */
@@ -2475,6 +2478,7 @@ function setLocalFocus(document: Document, next: FocusTarget | null, preventScro
   const revision = ++state.focusRevision;
   if (previous !== null) {
     finishComposition(document, time);
+    if (implementsNode(previous, HTMLInputElement)) controlOf(previous)?.leaving?.(previous, time);
     if (revision !== state.focusRevision) return;
     state.active = null;
     stateOn(previous, ElementState.Focus | ElementState.FocusVisible, false);
@@ -2495,6 +2499,7 @@ function setLocalFocus(document: Document, next: FocusTarget | null, preventScro
     stateOn(next, ElementState.Focus | (state.focusVisible ? ElementState.FocusVisible : 0), true);
     for (const host of focusHosts(next)) stateOn(host, ElementState.Focus, true);
     journalFor(next)?.record(Opcode.Focus, nodeId(next), preventScroll ? FocusFlags.PreventScroll : 0, 0);
+    if (implementsNode(next, HTMLInputElement)) controlOf(next)?.focused?.(next, state.tabBackwards === true);
     if (textControl(next)) textControlFocused(next, selectionFor(next));
     else if (isEditingHost(next)) editingHostFocused(next, renderedStyle);
     publishSelection(document);
@@ -2835,7 +2840,9 @@ export function moveTabFocus(document: Document, backwards: boolean, time: numbe
   // Past the last one, the next Tab starts over.
   if (next === null) documents.get(root)!.tabStart = documents.get(document)!.tabStart = null;
   const enter = documents.get(destination)!.frames?.tabFocus ?? tabFocus;
-  enter(destination, next, time);
+  const state = documents.get(destination)!;
+  state.tabBackwards = backwards;
+  try { enter(destination, next, time); } finally { state.tabBackwards = false; }
 }
 
 function tabFocus(document: Document, next: FocusTarget | null, time: number): void {
@@ -3204,8 +3211,6 @@ const copiedInputState: unique symbol = sharedSymbol("document.copiedInputState"
 export const resetControl: unique symbol = sharedSymbol("document.resetControl") as typeof resetControl;
 const openFile: unique symbol = sharedSymbol("document.openFile") as typeof openFile;
 
-const sliderAttributes = new Set(["type", "min", "max", "step", "value", "class", "style"]);
-
 export class HTMLInputElement extends HTMLElement {
   #value: string | null = null;
   #checked: boolean | null = null;
@@ -3253,6 +3258,8 @@ export class HTMLInputElement extends HTMLElement {
       return;
     }
     if (byScript(() => this[userValue](type === "number" ? this.#sanitize(value) : value))) editingHistory.delete(this);
+    // Fields that make up no value yet lose what they have.
+    else if (this.#value === "" && isDateType(type)) syncControl(this, "set");
     formHooks.changed(this, false);
   }
 
@@ -3290,7 +3297,7 @@ export class HTMLInputElement extends HTMLElement {
     if (previous === this[shownText]) return false;
     formHooks.changed(this);
     if (!preview) {
-      if (this.type === "range") syncSlider(this, false);
+      syncControl(this, "set");
       writeControlValue(this);
       moveCaret(this, this[shownText]);
     }
@@ -3347,7 +3354,7 @@ export class HTMLInputElement extends HTMLElement {
   [copiedInputState](value: string | null, checked: boolean | null): void {
     this.#value = value;
     this.#checked = checked;
-    syncSlider(this, false);
+    syncControl(this, "set");
     if (value !== null) writeValue(this, textOf(this));
     if (checked !== null) stateOn(this, ElementState.Checked, this.checked);
   }
@@ -3356,7 +3363,7 @@ export class HTMLInputElement extends HTMLElement {
     this.#value = null;
     this.#checked = null;
     this.#files = null;
-    syncSlider(this, false);
+    syncControl(this, "set");
     writeValue(this, textOf(this));
     stateOn(this, ElementState.Checked, this.checked);
     this.syncRadioGroup();
@@ -3385,7 +3392,6 @@ export class HTMLInputElement extends HTMLElement {
 
   override [attributeChanged](name: string, oldValue: string | null = null): void {
     super[attributeChanged](name);
-    if (sliderAttributes.has(name)) syncSlider(this, name === "class" || name === "style");
     if (name === "type" && this.type !== "file") this.#files = null;
     if (name === "checked" && this.#checked === null) {
       stateOn(this, ElementState.Checked, this.checked);
@@ -3397,6 +3403,7 @@ export class HTMLInputElement extends HTMLElement {
     } else if (name === "name" || name === "form") {
       this.syncRadioGroup();
     }
+    syncControl(this, name);
   }
 
   get selectionStart(): number | null { return selectionTypes.has(this.type) ? selectionFor(this).start : null; }
@@ -3469,6 +3476,9 @@ export class HTMLTextAreaElement extends HTMLElement {
 }
 reflect(HTMLTextAreaElement.prototype, { name: "name", placeholder: "placeholder", wrap: "wrap", autocomplete: "autocomplete" });
 reflect(HTMLTextAreaElement.prototype, { disabled: "disabled", readOnly: "readonly", required: "required", autofocus: "autofocus" }, true);
+
+/** Whether the engine runs on Windows. The parts of the page's first inputs ask before the platform is there. */
+export function onWindows(document: Document): boolean { return documents.get(document)!.bindings?.os === "windows"; }
 
 function selectFor(option: HTMLOptionElement): HTMLSelectElement | null {
   const parent = option.parentElement;
@@ -3968,6 +3978,22 @@ function activation(element: HTMLElement, event: MouseEvent): ((canceled: boolea
   return undefined;
 }
 
+/**
+ * Writes what the user entered in the parts of an input, and returns what sends the events for it. A picker sends
+ * `change` once it closes, and fields at once.
+ */
+export function writeByUser(input: HTMLInputElement, text: string, time?: number, final = true): () => void {
+  if (!input[userValue](text)) {
+    formHooks.changed(input);
+    return () => {};
+  }
+  formHooks.touched(input, true);
+  return () => {
+    dispatchTrustedEvent(input, new Event("input", { bubbles: true, composed: true }), time);
+    if (final && input.isConnected) dispatchTrustedEvent(input, new Event("change", { bubbles: true }), time);
+  };
+}
+
 function keyClick(element: HTMLElement, time: number): void {
   dispatchTrustedEvent(element, new PointerEvent("click", {
     bubbles: true, cancelable: true, composed: true, pointerId: -1, view: element.ownerDocument.defaultView,
@@ -3983,7 +4009,7 @@ function implicitSubmit(element: HTMLInputElement, time: number): void {
   if (submitter !== undefined) {
     if (!disabledControl(submitter)) keyClick(submitter, time);
   } else if (!controls.some(node => implementsNode(node, HTMLInputElement) && node !== element &&
-      node.form === form && editableInputTypes.has(node.type))) {
+      node.form === form && (editableInputTypes.has(node.type) || isDateType(node.type)))) {
     submitForm(form, null, time);
   }
 }
@@ -4375,7 +4401,8 @@ export function setAccessibleValue(target: Element, value: string | number, time
     return;
   }
   const numeric = implementsNode(target, HTMLInputElement) && (target.type === "range" || target.type === "number");
-  if (!textControl(target) && !numeric || typeof value === "number" && (!numeric || !Number.isFinite(value))) return;
+  const picked = implementsNode(target, HTMLInputElement) && isDateType(target.type);
+  if (!textControl(target) && !numeric && !picked || typeof value === "number" && (!numeric || !Number.isFinite(value))) return;
   if (typeof value === "number" && implementsNode(target, HTMLInputElement)) value = alignedInputNumber(target, value, 0);
   if (target.readOnly || disabledControl(target) || !target[userValue](String(value))) return;
   editingHistory.delete(target);
@@ -4667,8 +4694,10 @@ export function keyboardDefault(document: Document, target: Element, key: Keyboa
       !key.altKey && !key.shiftKey) {
     return menuEdit(document, "selectAll", time, target);
   }
-  if (!key.isComposing && key.type === "keydown" && !key.ctrlKey && !key.altKey && !key.metaKey && target === focusedElement(document) &&
-      implementsNode(target, HTMLInputElement) && target.type === "range" && !target.disabled && sliderKey(target, key.key, time)) return true;
+  if (!key.isComposing && target === focusedElement(document) && implementsNode(target, HTMLInputElement) && !disabledControl(target)) {
+    const handled = controlOf(target)?.key?.(target, key, time, text);
+    if (handled !== undefined) return handled;
+  }
   const word = (key.key === "ArrowLeft" || key.key === "ArrowRight") && !key.metaKey &&
     (documents.get(document)!.platform?.mac ? key.altKey && !key.ctrlKey : key.ctrlKey && !key.altKey);
   if (!key.isComposing && key.type === "keydown" && (!key.altKey || word) && target === focusedElement(document) &&
@@ -4703,9 +4732,9 @@ export function keyboardDefault(document: Document, target: Element, key: Keyboa
   }
   if (target !== focusedElement(document) || !target.isConnected || disabledControl(target)) return false;
   if (!modifiers && key.type === "keydown" && key.key === "Enter" && implementsNode(target, HTMLInputElement) &&
-      editableInputTypes.has(target.type)) {
-    if (editable(target) && !textBeforeInput(target, "insertLineBreak", null, false, time)) return true;
-    commitChange(target, time);
+      (editableInputTypes.has(target.type) || isDateType(target.type))) {
+    if (textControl(target) && editable(target) && !textBeforeInput(target, "insertLineBreak", null, false, time)) return true;
+    if (textControl(target)) commitChange(target, time);
     implicitSubmit(target, time);
   } else if (!modifiers && key.type === "keydown" && arrowKeys.has(key.key) && implementsNode(target, HTMLInputElement) && target.type === "radio") {
     const forward = key.key === "ArrowRight" || key.key === "ArrowDown";
@@ -5576,7 +5605,7 @@ function treeChanged(parent: Node, child: Node, inserted: boolean): void {
     const connected = customElementsActive.enabled && child.isConnected;
     if (implementsNode(child, HTMLInputElement)) {
       child.syncRadioGroup();
-      if (child.type === "range") syncSlider(child, true);
+      syncControl(child, "new");
     }
     syncParts(child);
     if (implementsNode(child, HTMLStyleElement)) syncStyleText(child);
@@ -5587,7 +5616,7 @@ function treeChanged(parent: Node, child: Node, inserted: boolean): void {
     for (const node of shadowIncludingDescendants(child)) {
       if (implementsNode(node, HTMLInputElement)) {
         if (node.type === "radio") node.syncRadioGroup();
-        else if (node.type === "range") syncSlider(node, true);
+        else syncControl(node, "new");
       }
       syncParts(node);
       if (implementsNode(node, HTMLStyleElement)) syncStyleText(node);
@@ -7756,6 +7785,7 @@ type ParsedNode = (ParsedName & { kind: "element"; attrs: (ParsedName & { value:
 type ParsedHtmlDocument = { quirksMode: QuirksMode; nodes: ParsedNode[] };
 type XmlParseError = { error: string; line: number; column: number };
 type DocumentBindings = {
+  os?: HostOS;
   /** The nodes in the form that `readFragment` reads. The context is a node or the name of an HTML element. */
   parseFragment(html: string, context: number | string, inForm?: boolean, defer?: boolean): readonly unknown[];
   /** Says of which nodes `parseFragment` can leave the making to the engine. */
@@ -8263,7 +8293,7 @@ export function installDocumentBindings(global: Record<PropertyKey, unknown>, do
   documents.get(document)!.bindings = bindings;
   bindings.deferNodes?.(elementsForLater, ["popover", "popovertarget", "contenteditable"]);
   for (const node of shadowIncludingDescendants(document)) {
-    if (implementsNode(node, HTMLInputElement) && node.type === "range") syncSlider(node, true);
+    if (implementsNode(node, HTMLInputElement)) syncControl(node, "new");
     syncParts(node);
   }
   const generation = bindings.layoutGeneration;

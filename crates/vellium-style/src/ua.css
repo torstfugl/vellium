@@ -185,6 +185,39 @@ input[type=range i] {
   background-color: #efefef;
   box-shadow: -8px 0 #efefef;
 }
+input:is([type=date i], [type=time i], [type=month i], [type=week i], [type=datetime-local i]) {
+  align-content: center;
+  padding: 0;
+  padding-inline-start: 1px;
+  font-family: monospace;
+  cursor: default;
+}
+/* The parts of a date or time input's own shadow tree (date-fields.ts). */
+[part=-vellium-datetime-container] { display: flex; align-items: center; user-select: none; }
+[part=-webkit-datetime-edit] { flex: 1 1 0%; min-width: 0; overflow: hidden; }
+[part=-webkit-datetime-edit-fields-wrapper] { display: inline-block; padding: 1px 0; white-space: pre; }
+[part=-vellium-datetime-sizer] { height: 0; overflow: hidden; visibility: hidden; white-space: pre; }
+[part=-vellium-datetime-field] { display: inline-block; padding: 0 1px; }
+[part|=-webkit-datetime-edit][role=spinbutton] { padding: 1px; font: inherit !important; }
+[part|=-webkit-datetime-edit][role=spinbutton]:focus { outline: none; background-color: #3367d1; color: white; }
+[part=-webkit-calendar-picker-indicator] {
+  box-sizing: content-box;
+  width: 1em;
+  height: 1em;
+  padding: 2px;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='15' viewBox='0 0 24 24'%3E%3Cpath fill-rule='evenodd' d='M5 1h2v2h10V1h2v2h1a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h1zM4 8v13h16V8z'/%3E%3C/svg%3E") no-repeat;
+  background-origin: content-box;
+  background-size: contain;
+  cursor: default;
+}
+[part=-webkit-calendar-picker-indicator]:focus { outline: none; }
+[part=-webkit-calendar-picker-indicator][clock] {
+  width: 1.05em;
+  height: 1.05em;
+  margin-inline-start: 8px;
+  padding: 3px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24'%3E%3Cpath fill-rule='evenodd' d='M12 2a10 10 0 1 0 0 20a10 10 0 0 0 0-20zm0 2a8 8 0 1 1 0 16a8 8 0 0 1 0-16z'/%3E%3Cpath d='M11 7h1.5v5.3l4.5 2.7l-.8 1.2L11 13z'/%3E%3C/svg%3E");
+}
 progress, meter {
   appearance: auto;
   box-sizing: border-box;

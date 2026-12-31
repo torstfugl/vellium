@@ -21,7 +21,7 @@ use vellium_types::{
 use crate::{
     Edited, ProjectionCache, aria_disabled, chosen,
     collections::{self, Place, is_list, is_table, is_transparent},
-    drop_role, excluded, in_context,
+    drop_role, excluded, focused, in_context,
     index::{Index, Reached},
     is_field, is_in_hidden,
     names::Names,
@@ -44,7 +44,7 @@ struct Kept {
 pub(crate) struct Tree {
     nodes: HashMap<NodeId, Kept>,
     places: HashMap<NodeId, Place>,
-    focused: Option<NodeId>,
+    pub focused: Option<NodeId>,
     modal: Option<NodeId>,
     title: String,
     base: Option<String>,
@@ -96,7 +96,7 @@ impl Tree {
         let mut tree = Self {
             nodes: HashMap::with_capacity(nodes.size_hint().0),
             places: places.collect(),
-            focused: doc.focused(),
+            focused: focused(doc),
             modal: index.modal(doc),
             title: index.title(doc),
             base: index.base_href(doc).map(str::to_owned),
@@ -332,7 +332,6 @@ impl ProjectionCache {
         let stays = |id: &NodeId| doc.is_connected(*id) && !covered(*id);
         let changed = self.links.iter().chain(&self.dirty_properties);
         if changed.copied().any(|id| stays(&id))
-            || self.tree.focused != doc.focused()
             || self.tree.focused.is_some_and(|id| !stays(&id))
             || self
                 .tree

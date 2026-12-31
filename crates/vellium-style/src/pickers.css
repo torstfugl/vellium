@@ -1,0 +1,35 @@
+/* SPDX-License-Identifier: MIT */
+/* The popups of date and time inputs (control-popup.ts and date-picker.ts).
+   They are here and not in a sheet of their own, as a new
+   sheet has the whole page styled again. Their rules go by classes that no page
+   has, so other elements never meet them. */
+.-vellium-popup { all: initial; position: fixed; inset: auto; margin: 0; box-sizing: border-box; max-width: 100vw; max-height: 100vh; overflow: auto; overscroll-behavior: contain;
+  border: 1px solid #bfbfbf; border-radius: 2px; background: #fff; color: #101010; font: 12px Arial, "Liberation Sans", sans-serif; user-select: none; cursor: default; }
+.-vellium-row { display: flex; }
+.-vellium-top { display: flex; align-items: center; height: 22px; margin: 11px 10px 12px; }
+.-vellium-top > :first-child { margin-right: auto; font-weight: bold; }
+.-vellium-top > :first-child::after { content: ""; display: inline-block; margin: 0 0 2px 5px; border: solid transparent; border-width: 4px 3px 0; border-top-color: #101010; }
+.-vellium-turn { width: 16px; height: 16px; margin-left: 16px; }
+.-vellium-turn svg { display: block; }
+.-vellium-days { margin: 0 10px; }
+.-vellium-day, .-vellium-weekday, .-vellium-week { box-sizing: border-box; width: 28px; height: 28px; line-height: 28px; text-align: center; border-radius: 2px; }
+.-vellium-weekday { height: 30px; }
+.-vellium-week { width: 48px; border-right: 1px solid #bfbfbf; border-radius: 0; }
+.-vellium-other { color: #7f7f7f; }
+.-vellium-no { color: #bfbfbf; }
+.-vellium-day:hover:not(.-vellium-no, .-vellium-on), .-vellium-month:hover:not(.-vellium-no, .-vellium-on), .-vellium-time:hover:not(.-vellium-on) { background: #dfeeff; }
+.-vellium-on { background: #0075ff; color: #fff; font-weight: bold; }
+.-vellium-at { box-shadow: inset 0 0 0 2px #101010; }
+.-vellium-away .-vellium-at { box-shadow: none; }
+.-vellium-bottom { display: flex; justify-content: space-between; margin: 7px 10px 9px; }
+.-vellium-button { height: 20px; line-height: 20px; padding: 0 4px; margin: 0 6px; border-radius: 2px; color: #0078d4; }
+.-vellium-button.-vellium-no { color: #bfbfbf; }
+.-vellium-focus { outline: 2px solid #101010; }
+.-vellium-years { width: 210px; height: 127px; margin: 11px 10px 10px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #d9d9d9 transparent; position: relative; }
+.-vellium-year { box-sizing: border-box; width: 194px; height: 25px; padding-left: 8px; margin-bottom: 1px; line-height: 24px; background: #efefef; border-bottom: 1px solid #ccc; }
+.-vellium-months { display: flex; flex-wrap: wrap; width: 194px; }
+.-vellium-month { width: 48.5px; height: 34px; line-height: 34px; text-align: center; border-radius: 2px; }
+.-vellium-columns { display: flex; gap: 4px; padding: 3px; font-size: 14px; }
+.-vellium-columns.-vellium-beside { padding: 14px 3px 3px; border-left: 1px solid #cecece; }
+.-vellium-column { width: 52px; height: 252px; overflow-y: auto; scrollbar-width: none; position: relative; }
+.-vellium-time { height: 36px; line-height: 36px; text-align: center; border-radius: 2px; }

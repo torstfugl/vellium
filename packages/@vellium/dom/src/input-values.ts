@@ -17,8 +17,8 @@ type Kind = {
   describe(value: number, step?: number): string;
 };
 
-const DAY = 86_400_000;
-const pad = (value: number, length = 2) => String(value).padStart(length, "0");
+export const DAY = 86_400_000;
+export const pad = (value: number, length = 2) => String(value).padStart(length, "0");
 /** The last day that a Date can hold. */
 const LATEST = 8.64e15;
 
@@ -60,7 +60,7 @@ function firstWeek(year: number): number {
   const fourth = utc(year, 1, 4)!;
   return fourth - ((new Date(fourth).getUTCDay() + 6) % 7) * DAY;
 }
-function weekOf(value: number): [year: number, week: number] {
+export function weekOf(value: number): [year: number, week: number] {
   // A week belongs to the year of its Thursday.
   const year = new Date(value + (3 - (new Date(value).getUTCDay() + 6) % 7) * DAY).getUTCFullYear();
   return [year, Math.floor((value - firstWeek(year)) / (7 * DAY)) + 1];
@@ -89,7 +89,8 @@ function parseLocal(text: string): number | null {
 
 const localized = (options: Intl.DateTimeFormatOptions) => {
   let format: Intl.DateTimeFormat | undefined;
-  return (value: number) => (format ??= new Intl.DateTimeFormat("en-US", { timeZone: "UTC", ...options })).format(value);
+  return (value: number) => (format ??= new Intl.DateTimeFormat("en-US", { timeZone: "UTC", ...options })).formatToParts(value)
+    .map(part => part.type === "year" ? part.value.padStart(4, "0") : part.value).join("");
 };
 const day = localized({ year: "numeric", month: "2-digit", day: "2-digit" });
 const month = localized({ year: "numeric", month: "long" });
@@ -107,7 +108,7 @@ const kinds: Record<string, Kind> = {
   },
   week: {
     parse: parseWeek, format: value => { const [year, week] = weekOf(value); return `${pad(year, 4)}-W${pad(week)}`; },
-    scale: 7 * DAY, step: 1, base: -3 * DAY, describe: value => { const [year, week] = weekOf(value); return `Week ${pad(week)}, ${year}`; },
+    scale: 7 * DAY, step: 1, base: -3 * DAY, describe: value => { const [year, week] = weekOf(value); return `Week ${pad(week)}, ${pad(year, 4)}`; },
   },
   time: { parse: parseTime, format: formatTime, scale: 1000, step: 60, base: 0, describe: clock },
   "datetime-local": {
@@ -126,7 +127,7 @@ export function parseNumber(text: string | null): number | null {
 export function sanitizeDate(type: string, text: string): string | undefined {
   if (!Object.hasOwn(kinds, type)) return undefined;
   const value = kinds[type].parse(text);
-  return value === null ? "" : type === "datetime-local" ? kinds[type].format(value) : text;
+  return value === null ? "" : type === "datetime-local" ? kinds[type].format(value).replace(/(\.\d*?)0+$/, "$1") : text;
 }
 
 export const isDateType = (type: string): boolean => Object.hasOwn(kinds, type);

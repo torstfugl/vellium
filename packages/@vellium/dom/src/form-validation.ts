@@ -14,7 +14,9 @@ import {
   HTMLInputElement, HTMLSelectElement, HTMLTextAreaElement, implementsNode, noteControl, stateOn, textOf,
 } from "./document.js";
 import { dispatchTrustedEvent, Event } from "./events.js";
-import { around, describe, isDateType, isNumeric, stepsOf, toNumber } from "./input-values.js";
+import { partlyFilled } from "./date-fields.js";
+import { syncControl } from "./input-controls.js";
+import { around, describe, isDateType, isNumeric, stepsOf, toNumber, toText } from "./input-values.js";
 import { webInterfaces } from "./interfaces.js";
 import { ElementState } from "./journal.js";
 import { shared } from "./related-realms.js";
@@ -193,7 +195,7 @@ export function failuresOf(control: Element): Failures {
     const required = control.hasAttribute("required");
     if (textTypes.has(type)) {
       fail("valueMissing", required && value === "" && !control.readOnly && !disabledControl(control));
-      fail("badInput", value === "" && textOf(control) !== "");
+      fail("badInput", value === "" && (textOf(control) !== "" || partlyFilled(control)));
     } else if (type === "checkbox") fail("valueMissing", required && !control.checked);
     else if (type === "file") fail("valueMissing", required && value === "");
     else if (type === "radio") {
@@ -236,6 +238,10 @@ function messageOf(control: Element): string {
   if (failures.size === 0) return "";
   const custom = customValidities.get(control);
   if (custom !== undefined) return custom.message;
+  // As in Chromium, what cannot be read counts before what is missing.
+  if (failures.has("badInput")) {
+    return isDateType((control as HTMLInputElement).type) ? "Please enter a valid value. The field is incomplete or has an invalid date." : "Please enter a number.";
+  }
   if (failures.has("valueMissing")) {
     if (implementsNode(control, HTMLSelectElement)) return "Please select an item in the list.";
     switch ((control as HTMLInputElement).type) {
@@ -246,7 +252,6 @@ function messageOf(control: Element): string {
     }
   }
   const { value, type } = control as HTMLInputElement;
-  if (failures.has("badInput")) return "Please enter a number.";
   if (failures.has("typeMismatch")) {
     if (type === "url") return "Please enter a URL.";
     return emails(control as HTMLInputElement).map(emailProblem).find(problem => problem !== null)!;
@@ -261,7 +266,9 @@ function messageOf(control: Element): string {
   const numeric = numericOf(control as HTMLInputElement)!;
   const { min, max, steps } = numeric;
   const date = isDateType(type);
-  const name = (number: number) => describe(type, number, steps);
+  // A `min` with seconds has all of them told.
+  const told = steps !== null && min !== null && min % 60_000 !== 0 ? { ...steps, step: 1000 } : steps;
+  const name = (number: number) => describe(type, number, told);
   if (failures.has("rangeUnderflow") || failures.has("rangeOverflow")) {
     if (min !== null && min === max) return `Value must be ${name(min)}.`;
     if (reversed(type, numeric)) return `Value must be between ${name(min!)} and ${name(max!)}.`;
@@ -273,7 +280,10 @@ function messageOf(control: Element): string {
     return `Value must be ${date ? `${name(max!)} or earlier` : `less than or equal to ${name(max!)}`}.`;
   }
   const [below, above] = around(numeric.value, steps!);
-  if (max !== null && above > max) return `Please enter a valid value. The nearest valid value is ${name(below)}.`;
+  // Dates begin with the year 1 and end with 275760, and times are within a day.
+  const none = (value: number) => date && (type === "time" && value < 0 || toNumber(type, toText(type, value)) === null);
+  if (max !== null && above > max || none(above)) return `Please enter a valid value. The nearest valid value is ${name(below)}.`;
+  if (none(below)) return `Please enter a valid value. The nearest valid value is ${name(above)}.`;
   return `Please enter a valid value. The two nearest valid values are ${name(below)} and ${name(above)}.`;
 }
 
@@ -339,6 +349,7 @@ Object.assign(formHooks, {
     if (implementsNode(control, HTMLElement) && control.localName === "fieldset") {
       for (const each of formControls(control)) {
         changed(each);
+        if (implementsNode(each, HTMLInputElement)) syncControl(each, "disabled");
         if (isFormAssociated(each)) associationHooks.check(each);
       }
       return;

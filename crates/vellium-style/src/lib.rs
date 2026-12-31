@@ -245,7 +245,7 @@ impl<'a> Cascade<'a> {
         media.quirks_mode = quirks;
         let mut stylist = Stylist::new(device(media.clone(), None), quirks);
         let ua = Source {
-            css: include_str!("ua.css").into(),
+            css: concat!(include_str!("ua.css"), include_str!("pickers.css")).into(),
             media: String::new(),
             inline_owner: None,
             owner: None,
@@ -1398,7 +1398,7 @@ pub fn canvas_rgba8(value: &style::color::AbsoluteColor) -> [u8; 4] {
 fn evaluate_supports(condition: &str, url: &Url, quirks_mode: QuirksMode) -> bool {
     let url = url.clone().into();
     let mut context = support::supports_context(&url, quirks_mode);
-    Parser::new(condition)
+    Parser::new(&control_parts(condition))
         .parse_entirely(style::stylesheets::supports_rule::parse_condition_or_declaration)
         .is_ok_and(|condition| support::condition_holds(&condition, &mut context))
 }
@@ -1427,10 +1427,11 @@ fn author_rule_count(css: &str, url: Url) -> usize {
     sheet.0.contents.read_with(&guard).rules(&guard).len()
 }
 
-/// The parts of a range input, a progress bar and a meter are real elements in
-/// its shadow tree, so the pseudo-elements that name them select those parts.
+/// The parts of a range or date input, a progress bar and a meter are
+/// real elements in its shadow tree, so the pseudo-elements that name them
+/// select those parts.
 fn control_parts(css: &str) -> std::borrow::Cow<'_, str> {
-    const PARTS: [&str; 10] = [
+    const PARTS: [&str; 23] = [
         "slider-runnable-track",
         "slider-thumb",
         "progress-inner-element",
@@ -1441,8 +1442,22 @@ fn control_parts(css: &str) -> std::borrow::Cow<'_, str> {
         "meter-optimum-value",
         "meter-suboptimum-value",
         "meter-even-less-good-value",
+        // The longer names come before those that they start with.
+        "datetime-edit-fields-wrapper",
+        "datetime-edit-text",
+        "datetime-edit-year-field",
+        "datetime-edit-month-field",
+        "datetime-edit-week-field",
+        "datetime-edit-day-field",
+        "datetime-edit-hour-field",
+        "datetime-edit-minute-field",
+        "datetime-edit-second-field",
+        "datetime-edit-millisecond-field",
+        "datetime-edit-ampm-field",
+        "datetime-edit",
+        "calendar-picker-indicator",
     ];
-    let groups = ["slider-", "progress-", "meter-"];
+    let groups = ["slider-", "progress-", "meter-", "datetime-", "calendar-"];
     if !groups
         .iter()
         .any(|group| css.contains(&format!("::-webkit-{group}")))

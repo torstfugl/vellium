@@ -437,17 +437,10 @@ impl Emitter<'_, '_> {
                     inner_table_paint(&mut style);
                 }
                 let state = self.document.control_state(owner);
-                if self.document.html_element(owner) == Some("button")
-                    && data.css.as_ref().is_some_and(|css| {
-                        *css.get_appearance() != style::values::computed::Appearance::None
-                    })
+                if let Some(css) = &data.css
+                    && let Some(kind) = crate::controls::framed(self.document, owner, css)
                 {
-                    crate::controls::box_chrome(
-                        &mut style,
-                        border,
-                        crate::controls::Kind::InputButton,
-                        state,
-                    );
+                    crate::controls::box_chrome(&mut style, border, kind, state);
                 }
                 let content = match &data.content {
                     Content::Control(control) => {

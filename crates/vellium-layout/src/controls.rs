@@ -27,6 +27,22 @@ use crate::{
 mod theme;
 pub(crate) use theme::{box_chrome, broken_image, control_art};
 
+/// The frame of a control that has boxes of its own inside: a button, and an
+/// input whose parts are in a shadow tree. `None` if the platform draws none.
+pub(crate) fn framed(document: &Document, owner: NodeId, css: &Css) -> Option<Kind> {
+    if *css.get_appearance() == Appearance::None {
+        return None;
+    }
+    match document.html_element(owner)? {
+        "button" => Some(Kind::InputButton),
+        "input" => match document.input_kind(owner)? {
+            InputKind::Temporal => Some(Kind::Field(InputKind::Temporal)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Kind {
     Checkbox,
@@ -144,7 +160,9 @@ pub(crate) fn build(
     let number = |attr, default| control_size(document, owner, attr, default);
     let kind = match document.html_element(owner)? {
         "input" => match document.input_kind(owner)? {
-            InputKind::Other => return None,
+            InputKind::Temporal | InputKind::Other => {
+                return None;
+            }
             InputKind::Checkbox => Kind::Checkbox,
             InputKind::Radio => Kind::Radio,
             InputKind::Button | InputKind::Submit | InputKind::Reset => Kind::InputButton,

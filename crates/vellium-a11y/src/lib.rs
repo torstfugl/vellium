@@ -27,7 +27,7 @@ mod roles;
 use index::Index;
 use names::Names;
 
-use vellium_mirror::Document;
+use vellium_mirror::{Document, InputKind};
 use vellium_types::{
     DocumentId, NodeId,
     a11y::{
@@ -185,6 +185,15 @@ fn properties(
             node.add_action(Action::SetValue);
         }
     }
+    if tag == Some("input") && roles::is_picked(role) {
+        let value = names::control_value(doc, id);
+        if !value.is_empty() {
+            node.set_value(value);
+        }
+        if !disabled && !readonly {
+            node.add_action(Action::SetValue);
+        }
+    }
     if !disabled
         && !readonly
         && has(ElementState::EDITABLE)
@@ -233,7 +242,29 @@ fn is_in_hidden(doc: &Document, id: NodeId) -> bool {
 
 /// Whether an element shows its value and none of its children.
 fn is_field(doc: &Document, id: NodeId) -> bool {
-    matches!(doc.html_element(id), Some("textarea" | "input"))
+    match doc.html_element(id) {
+        Some("textarea") => true,
+        // The fields and the picker of these are there on their own.
+        Some("input") => doc.input_kind(id) != Some(InputKind::Temporal),
+        _ => false,
+    }
+}
+
+/// The node with the focus, which inside of a date or time input is one of its
+/// fields.
+fn focused(doc: &Document) -> Option<NodeId> {
+    let id = doc.focused()?;
+    if doc.input_kind(id) != Some(InputKind::Temporal) {
+        return Some(id);
+    }
+    let mut pending: Vec<_> = doc.shadow_root(id).into_iter().collect();
+    while let Some(part) = pending.pop() {
+        if doc.control_state(part).bits() & ElementState::FOCUS.bits() != 0 {
+            return Some(part);
+        }
+        pending.extend(doc.children(part).unwrap_or_default());
+    }
+    Some(id)
 }
 
 /// Whether a node has `visibility: visible`, if it has a style.
@@ -474,6 +505,7 @@ pub fn build(
         .collect();
     let mut name_updates = Vec::new();
     let mut focus = None;
+    let focused = focused(doc);
     let mut live_relevant = std::collections::BTreeMap::new();
     while let Some((id, parent, parent_visible, inherited_disabled, live)) = stack.pop() {
         if excluded(doc, id) {
@@ -517,7 +549,7 @@ pub fn build(
             if let Some(v) = live.relevant() {
                 live_relevant.insert(ax, v.to_owned());
             }
-            if doc.focused() == Some(id) {
+            if focused == Some(id) {
                 focus = Some(ax);
             }
             nodes[parent].1.push_child(ax);

@@ -191,7 +191,8 @@ impl ProjectionCache {
         base: &url::Url,
     ) -> Result<Option<Edited>, EngineError> {
         self.refresh_styles(doc);
-        if self.rescan {
+        // The focus also moves between the fields of a date, which only styles tell.
+        if self.rescan || self.tree.focused != crate::focused(doc) {
             return Ok(None);
         }
         // A text gets a node or loses it, as one that is put in or taken out.

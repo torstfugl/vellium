@@ -4,14 +4,16 @@
 
 import { DOMTokenList, HTMLCollection, NodeList } from "./collections.js";
 import {
-  defineElementInterface, knownDescendants, formControls, formFor, HTMLButtonElement, HTMLElement, HTMLFormElement, HTMLInputElement,
+  defineElementInterface, disabledControl, knownDescendants, formControls, formFor, HTMLButtonElement, HTMLElement, HTMLFormElement, HTMLInputElement,
   HTMLLabelElement, HTMLOptionElement, HTMLSelectElement, HTMLTextAreaElement, implementsNode, labelable, reflect, resetControl,
   selectRange, textOf,
 } from "./document.js";
+import { hasTransientActivation } from "./activation.js";
 import { DOMException } from "./events.js";
 import { followAttributes } from "./gauges.js";
 import { constrain, lengthLimit } from "./form-validation.js";
 import { reflectClamped } from "./html-elements.js";
+import { controlOf } from "./input-controls.js";
 import { around, isDateType, isNumeric, plusSteps, stepsOf, toNumber, toText } from "./input-values.js";
 
 /** Adds the members of `source`, a class that no element has, to the prototype of a type. */
@@ -238,6 +240,17 @@ class InputMembers extends HTMLElement {
     let time = value.getTime();
     if (type === "month") time = (value.getUTCFullYear() - 1970) * 12 + value.getUTCMonth();
     input.value = toText(type, time, inputSteps(input));
+  }
+
+  showPicker(): void {
+    const input = this as unknown as HTMLInputElement;
+    if (input.disabled || disabledControl(input) || input.readOnly && isDateType(input.type)) {
+      throw invalidState("Failed to execute 'showPicker' on 'HTMLInputElement': HTMLInputElement::showPicker() cannot be used on immutable controls.");
+    }
+    if (!hasTransientActivation(input.ownerDocument)) {
+      throw new DOMException("Failed to execute 'showPicker' on 'HTMLInputElement': HTMLInputElement::showPicker() requires a user gesture.", "NotAllowedError");
+    }
+    if (input.isConnected) controlOf(input)?.open?.(input);
   }
 
   stepUp(count = 1): void { stepBy(this as unknown as HTMLInputElement, Number(count) | 0); }

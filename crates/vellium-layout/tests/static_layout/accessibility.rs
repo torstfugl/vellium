@@ -724,3 +724,34 @@ fn a_node_next_to_the_view_brings_in_no_other() {
         client.check(&mut engine, &edits);
     }
 }
+
+/// The page only knows that the input has the focus.
+#[test]
+fn the_focus_goes_from_field_to_field_in_a_date() {
+    let pack = pack();
+    let mut engine = engine(&pack);
+    let mut edits = Edits::new();
+    let date = edits.element(super::BODY, "input", &[("type", "date")]);
+    let shadow = edits.attach_shadow(date);
+    let fields = ["month", "day"].map(|name| {
+        let part = format!("-webkit-datetime-edit-{name}-field");
+        let field = edits.element(shadow, "span", &[("part", &part), ("role", "spinbutton")]);
+        edits.text(field, "05");
+        field
+    });
+    edits.record(Opcode::Focus, date, 0, 0);
+    let mut client = Client::new();
+    let state = ElementState::FOCUS.bits();
+    let mut focused = Vec::new();
+    for (on, off) in [(0, 1), (1, 0), (0, 1)] {
+        edits.record(Opcode::SetState, fields[off], 0, state);
+        edits.record(Opcode::SetState, fields[on], state, state);
+        edits.flush(&mut [&mut engine]);
+        engine.update_layout(&input()).unwrap();
+        client.update(&mut engine);
+        client.check(&mut engine, &edits);
+        focused.push(client.focus);
+    }
+    assert_ne!(focused[0], focused[1]);
+    assert_eq!(focused[0], focused[2]);
+}

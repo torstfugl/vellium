@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 import { noteUserActivation } from "./activation.js";
+import { clickInPopup } from "./control-popup.js";
+import { controlOf, inputAround } from "./input-controls.js";
 import {
-  connectedInputTarget, focusedElement, detailsForSummary, accessibilityDisabled, Document, documentJournal, Element, HTMLElement, HTMLInputElement,
+  connectedInputTarget, disabledControl, elementChain, focusedElement, detailsForSummary, accessibilityDisabled, Document, documentJournal, Element, HTMLElement, HTMLInputElement,
   implementsNode, nativeRead, replaceAccessibleText, setAccessibleSelection, setAccessibleValue, stepAccessibleValue,
 } from "./document.js";
 import { dispatchTrustedEvent, runNativeTask, KeyboardEvent, MouseEvent, PointerEvent } from "./events.js";
@@ -40,6 +42,25 @@ export function performAccessibility(document: Document, checkpoint: (() => void
   return checkpoint ? runNativeTask(checkpoint, run) : run();
 }
 
+/** What an action does to a part of an input: a field of a date, the button of its picker, or something in a popup. */
+function applyToPart(input: HTMLInputElement, target: Element, action: string, time: number): boolean | void {
+  const document = input.ownerDocument;
+  if (disabledControl(input)) return;
+  noteUserActivation(document);
+  if (action === "click" && clickInPopup(document, target, time)) return;
+  if (!["focus", "click", "increment", "decrement"].includes(action)) return;
+  HTMLElement.prototype.focus.call(input);
+  const control = controlOf(input);
+  if (focusedElement(document, false) !== input || control === undefined) return;
+  // The focus alone does not open the picker.
+  if (action !== "focus" || target.getAttribute("role") === "spinbutton") control.pressed?.(input, elementChain(target), time);
+  if (action === "increment" || action === "decrement") {
+    const key = action === "increment" ? "ArrowUp" : "ArrowDown";
+    control.key?.(input, new KeyboardEvent("keydown", { key, code: key, keyCode: arrowCodes[key] }), time, null);
+  }
+  return action === "focus" ? true : undefined;
+}
+
 function applyAction(document: Document, id: number, action: string, time: number, data?: unknown, menu?: MenuAction): boolean | void {
   const target = connectedInputTarget(document, id);
   if ((action.startsWith("scroll") || action === "setScrollOffset") && (implementsNode(target, Element) || implementsNode(target, Document))) {
@@ -47,6 +68,8 @@ function applyAction(document: Document, id: number, action: string, time: numbe
     return;
   }
   if (!implementsNode(target, Element) || accessibilityDisabled(target)) return;
+  const around = inputAround(target);
+  if (around !== undefined) return applyToPart(around, target, action, time);
   if (menu?.("accessibility", action, target)) return action === "focus" && focusedElement(document, false) === target;
   if (action === "showContextMenu") {
     dispatchTrustedEvent(target, new PointerEvent("contextmenu", {

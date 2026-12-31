@@ -2,10 +2,12 @@
 // The track and thumb of <input type=range>, in a shadow tree of its own, and
 // the pointer and keys that move them.
 
-import { alignedInputNumber, controlShadow, HTMLInputElement, implementsNode, queueDocumentTask, setAccessibleValue } from "./document.js";
+import { alignedInputNumber, HTMLInputElement, implementsNode, queueDocumentTask, setAccessibleValue } from "./document.js";
 import type { Element, HTMLElement } from "./document.js";
 import { computed } from "./editing/copy.js";
 import { dispatchTrustedEvent, Event } from "./events.js";
+import { inputControl } from "./input-controls.js";
+import type { PartMaker } from "./input-controls.js";
 
 /** Author styles reach the parts as ::-webkit-slider-runnable-track and ::-webkit-slider-thumb. */
 type Slider = { container: HTMLElement; before: HTMLElement; thumb: HTMLElement; after: HTMLElement; checking: boolean };
@@ -17,19 +19,14 @@ const box = (element: Element) =>
   (element as Element & { getBoundingClientRect(): { left: number; width: number } }).getBoundingClientRect();
 const limits = (input: HTMLInputElement): [number, number] => [alignedInputNumber(input, -Infinity, 0), alignedInputNumber(input, Infinity, 0)];
 
-function build(input: HTMLInputElement): Slider {
-  const part = (name: string, parent: { appendChild(child: HTMLElement): unknown }) => {
-    const element = input.ownerDocument.createElement("div") as HTMLElement;
-    element.setAttribute("part", name);
-    parent.appendChild(element);
-    return element;
-  };
-  const container = part("-vellium-slider-container", controlShadow(input));
+function build(input: HTMLInputElement, part: PartMaker): HTMLElement {
+  const container = part("-vellium-slider-container", null);
   // As nearly all are, so that a script that measures it at once gets its height.
   container.setAttribute("native", "");
   const track = part("-webkit-slider-runnable-track", container);
   const [before, thumb, after] = ["-vellium-slider-before", "-webkit-slider-thumb", "-vellium-slider-after"].map(name => part(name, track));
-  return { container, before, thumb, after, checking: false };
+  sliders.set(input, { container, before, thumb, after, checking: false });
+  return container;
 }
 
 /** `appearance: none` takes the platform's look off the parts, which no selector can tell. */
@@ -43,21 +40,14 @@ export function checkAppearance(element: HTMLElement, parts: { container: HTMLEl
 }
 
 /** Bring a range input's parts up to date with its value and style. */
-export function syncSlider(input: HTMLInputElement, styled: boolean): void {
-  let slider = sliders.get(input);
-  if (slider === undefined) {
-    if (input.type !== "range" || !input.isConnected) return;
-    sliders.set(input, slider = build(input));
-    styled = true;
-  }
-  slider.container.hidden = input.type !== "range";
-  if (slider.container.hidden) return;
+function sync(input: HTMLInputElement, cause: string): void {
+  const slider = sliders.get(input)!;
   const [min, max] = limits(input);
   const fraction = max > min ? (Number(input.value) - min) / (max - min) : 0;
   // The space left beside the thumb, margins included, divides in this ratio.
   slider.before.style.setProperty("flex-grow", String(fraction));
   slider.after.style.setProperty("flex-grow", String(1 - fraction));
-  if (styled) checkAppearance(input, slider);
+  if (cause === "new" || cause === "class" || cause === "style") checkAppearance(input, slider);
 }
 
 function setValue(input: HTMLInputElement, value: number, time: number): void {
@@ -95,7 +85,7 @@ export function releaseSlider({ input, value }: SliderDrag, time: number): void 
 }
 
 /** Whether a key moves a focused slider. */
-export function sliderKey(input: HTMLInputElement, key: string, time: number): boolean {
+function sliderKey(input: HTMLInputElement, key: string, time: number): boolean {
   const [min, max] = limits(input);
   const now = Number(input.value);
   const rtl = computed(input, "direction") === "rtl";
@@ -118,3 +108,13 @@ export function sliderKey(input: HTMLInputElement, key: string, time: number): b
   if (input.value !== before) dispatchTrustedEvent(input, new Event("change", { bubbles: true }), time);
   return true;
 }
+
+inputControl(["range"], {
+  watches: new Set(["type", "min", "max", "step", "value", "class", "style"]),
+  build, sync,
+  dropped(input) { sliders.delete(input); },
+  key(input, event, time) {
+    if (event.type !== "keydown" || event.ctrlKey || event.altKey || event.metaKey) return undefined;
+    return sliderKey(input, event.key, time) || undefined;
+  },
+});

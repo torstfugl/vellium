@@ -10,7 +10,7 @@ use style::values::{
 use taffy::prelude::{TaffyAuto, TaffyZero};
 use taffy::{Dimension, Display, Style};
 use vellium_assets::{ElementImage, ImageCatalog, IntrinsicSize, Resources, svg_intrinsic};
-use vellium_mirror::Document;
+use vellium_mirror::{Document, InputKind};
 use vellium_types::{NodeId, Size, fragment::FragmentKind};
 
 use crate::{
@@ -317,7 +317,9 @@ impl<'a, 'b> Builder<'a, 'b> {
         );
         self.tree[id].footing = match self.document.html_element(owner) {
             Some("button") => Footing::Button,
-            Some("input") => Footing::Border,
+            Some("input") if self.document.input_kind(owner) == Some(InputKind::Other) => {
+                Footing::Border
+            }
             Some("progress" | "meter") => Footing::Margin,
             _ => Footing::Text,
         };

@@ -1736,7 +1736,7 @@ impl Model {
                 if node.shadow.is_some()
                     || !matches!(
                         node.kind,
-                        Kind::Element("div" | "p" | "span" | "h2" | "body" | "details")
+                        Kind::Element("div" | "p" | "span" | "h2" | "body" | "details" | "input")
                     )
                 {
                     return false;
@@ -2707,6 +2707,8 @@ struct Author<'a> {
     anchors: bool,
     /// Whether the page has some of everything.
     joined: bool,
+    /// Whether the page has inputs whose parts are in shadow trees.
+    controls: bool,
 }
 
 /// What the pages and the edits have the most of.
@@ -2726,6 +2728,7 @@ enum Most {
     Lines,
     Anchors,
     Joined,
+    Controls,
 }
 
 impl Author<'_> {
@@ -3036,6 +3039,105 @@ impl Author<'_> {
         details
     }
 
+    /// Makes what vellium-dom makes of a date input.
+    fn control(&mut self) -> u32 {
+        let input = self.element_in(0, "input");
+        self.push(Op::Attribute(input, "type", Some("date".into())));
+        let shadow = self.name();
+        self.push(Op::Shadow(shadow, input));
+        let part = |author: &mut Self, parent, tag, part: &str| {
+            let name = author.name();
+            author.push(Op::Element(name, tag));
+            author.push(Op::Attribute(name, "part", Some(part.into())));
+            author.push(Op::Insert(parent, name, 0));
+            name
+        };
+        let container = part(self, shadow, "div", "-vellium-datetime-container");
+        let edit = part(self, container, "div", "-webkit-datetime-edit");
+        let wrapper = part(self, edit, "div", "-webkit-datetime-edit-fields-wrapper");
+        let sizer = part(self, edit, "div", "-vellium-datetime-sizer");
+        for name in ["month", "text", "year"] {
+            let full = match name {
+                "text" => "-webkit-datetime-edit-text".to_owned(),
+                name => format!("-webkit-datetime-edit-{name}-field"),
+            };
+            let field = part(self, wrapper, "span", &full);
+            if name != "text" {
+                self.push(Op::Attribute(field, "role", Some("spinbutton".into())));
+            }
+            self.words_in(field);
+            let widest = part(self, sizer, "span", "-vellium-datetime-field");
+            let text = self.name();
+            self.push(Op::Text(text, "yyyy\n275760".into()));
+            self.push(Op::Insert(widest, text, 0));
+        }
+        part(self, container, "div", "-webkit-calendar-picker-indicator");
+        input
+    }
+
+    /// What the user, a script or the page does to such an input.
+    fn control_edit(&mut self) {
+        let is_input =
+            |author: &Self, name| matches!(author.model.nodes[&name].kind, Kind::Element("input"));
+        let mut inputs = self.model.all();
+        inputs.retain(|&name| is_input(self, name) && self.model.nodes[&name].shadow.is_some());
+        if inputs.is_empty() || self.random.below(8) == 0 {
+            let (control, parent) = (self.control(), self.parent());
+            let before = self.before(parent);
+            self.push(Op::Insert(parent, control, before));
+            return;
+        }
+        let input = self.random.pick(&inputs);
+        let shadow = self.model.nodes[&input].shadow.expect("a shadow tree");
+        let parts = self.model.below(shadow);
+        let of = |author: &Self, wanted: fn(&Kind) -> bool| -> Vec<u32> {
+            let nodes = &author.model.nodes;
+            parts
+                .iter()
+                .copied()
+                .filter(|name| wanted(&nodes[name].kind))
+                .collect()
+        };
+        let texts = of(self, |kind| matches!(kind, Kind::Text(_)));
+        let elements = of(self, |kind| matches!(kind, Kind::Element(_)));
+        match self.random.below(8) {
+            0..=2 if !texts.is_empty() => {
+                let (text, words) = (self.random.pick(&texts), self.words());
+                self.push(Op::SetText(text, words.clone()));
+                // A new date comes with its value.
+                self.push(Op::Value(input, words));
+            }
+            3 if !elements.is_empty() => {
+                let (part, on) = (self.random.pick(&elements), self.random.below(2) == 0);
+                self.push(Op::State(part, on, ElementState::FOCUS));
+            }
+            4 if !elements.is_empty() => {
+                let part = self.random.pick(&elements);
+                let value = self.random.pick(&["hidden", "", "visible"]);
+                self.push(Op::Style(part, "visibility", value));
+            }
+            5 => {
+                let on = self.random.below(2) == 0;
+                self.push(Op::State(input, on, ElementState::DISABLED));
+            }
+            6 => {
+                // Another type takes the parts away and leaves the tree.
+                let kind = self.random.pick(&["text", "date"]);
+                self.push(Op::Attribute(input, "type", Some(kind.into())));
+                // Another value than before, which puts the caret at its end.
+                let value = format!("{} {kind}", self.ops.len());
+                self.push(Op::Value(input, value));
+                if let Some(&first) = self.model.nodes[&shadow].children.first() {
+                    self.push(Op::Remove(first));
+                }
+            }
+            _ => {
+                let (name, value) = self.declaration();
+                self.push(Op::Style(input, name, value));
+            }
+        }
+    }
+
     /// Opens or closes a `<details>`.
     fn toggle(&mut self, details: u32) {
         let node = &self.model.nodes[&details];
@@ -3159,6 +3261,10 @@ impl Author<'_> {
         } {
             let (block, parent) = (self.block(), self.parent());
             self.push(Op::Insert(parent, block, 0));
+        }
+        for _ in 0..if self.controls { 6 } else { 0 } {
+            let (control, parent) = (self.control(), self.parent());
+            self.push(Op::Insert(parent, control, 0));
         }
         if self.random.below(3) == 0 {
             self.shadow();
@@ -3288,7 +3394,9 @@ impl Author<'_> {
             self.mixed_edit();
             return;
         }
-        if self.joined && self.random.below(4) == 0 {
+        if self.controls && self.random.below(2) == 0 {
+            self.control_edit();
+        } else if self.joined && self.random.below(4) == 0 {
             self.joined_edit();
             return;
         }
@@ -3512,6 +3620,7 @@ fn write(pack: &Pack, seed: u64, most: Most) -> Vec<Op> {
         lines: most == Most::Lines,
         anchors: most == Most::Anchors,
         joined: most == Most::Joined,
+        controls: most == Most::Controls,
     };
     author.page(seed.is_multiple_of(3), seed % 8 == 6);
     for _ in 0..STEPS {
@@ -3774,6 +3883,12 @@ fn edits_that_once_left_another_page_give_what_a_new_document_gives() {
         let failure = outcome(&pack, &ops, 0, &mut Paths::default());
         assert!(failure.is_none(), "seed {seed}");
     }
+}
+
+/// Date inputs, whose parts are in shadow trees of their own.
+#[test]
+fn control_edits_give_what_a_new_document_gives() {
+    run_seeds("VELLIUM_CONTROL_SEEDS", "0..6", Most::Controls, false);
 }
 
 /// Floats, clamped lines, containers, tabs, captions, scopes, counters and the

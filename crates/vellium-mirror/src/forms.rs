@@ -22,6 +22,8 @@ pub enum InputKind {
     Button,
     Submit,
     Reset,
+    /// Of a date or time, with fields in a shadow tree of its own.
+    Temporal,
     Other,
 }
 
@@ -146,10 +148,8 @@ impl Element {
             Some("button") => InputKind::Button,
             Some("submit") => InputKind::Submit,
             Some("reset") => InputKind::Reset,
-            Some(
-                "color" | "date" | "datetime-local" | "file" | "hidden" | "image" | "month"
-                | "range" | "time" | "week",
-            ) => InputKind::Other,
+            Some("date" | "datetime-local" | "month" | "time" | "week") => InputKind::Temporal,
+            Some("color" | "file" | "hidden" | "image" | "range") => InputKind::Other,
             _ => InputKind::Text,
         })
     }
