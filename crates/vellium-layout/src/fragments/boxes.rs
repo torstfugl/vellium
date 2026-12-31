@@ -450,6 +450,7 @@ impl Emitter<'_, '_> {
                         crate::controls::control_art(
                             control,
                             state,
+                            style.art.color,
                             rect,
                             content_box,
                             data.style.direction.is_rtl(),

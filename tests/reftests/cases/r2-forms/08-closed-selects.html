@@ -1,0 +1,32 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!-- reftest: {"width":580,"height":330,"dpr":1,"maxChannelDelta":14,"maxDiffRatio":0.02} -->
+<!doctype html>
+<meta charset="utf-8">
+<title>Closed selects: narrow, disabled, dark, colored, right-to-left and in large fonts, on a line with text and fields</title>
+<style>
+  body { margin: 12px; font: 16px "Liberation Sans"; }
+  .row { display: grid; grid-template-columns: repeat(4, 135px); place-items: start; margin-bottom: 10px; }
+  .narrow { width: 60px; }
+  .dark { color-scheme: dark; }
+  .large { font: 40px "Liberation Sans"; }
+  .line { height: 60px; }
+</style>
+<div class="row">
+  <select data-geom="plain"><option>Something<option>b</select>
+  <select disabled data-geom="disabled"><option>Something<option>b</select>
+  <select class="narrow" data-geom="narrow"><option>Something long<option>b</select>
+  <select class="narrow" dir="rtl" data-geom="narrow-rtl"><option>Something long<option>b</select>
+</div>
+<div class="row">
+  <select class="dark" data-geom="dark"><option>Something<option>b</select>
+  <select class="dark" disabled data-geom="dark-disabled"><option>Something<option>b</select>
+  <select style="color: #a00; background: #ffe" data-geom="colored"><option>Something<option>b</select>
+  <select style="padding: 4px 12px; text-transform: uppercase" data-geom="padded"><option>Some<option>b</select>
+</div>
+<div class="row">
+  <select data-geom="grouped"><optgroup label="A group that is wide"><option>One<option>Longer</optgroup></select>
+  <select data-geom="labelled"><option label="">Text<option label="Label">b</select>
+  <select size="3" data-geom="list"><option>One<option disabled>Two<option>Three</select>
+</div>
+<div class="line">x <select class="large" data-geom="large"><option>Apg</select> <input class="large" value="Apg" size="3" data-geom="large-field"> y</div>
+<div class="line">x <select size="2" data-geom="list-on-line"><option>One<option>Two</select> <select data-geom="on-line"><option>One</select> y</div>

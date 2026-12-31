@@ -10,7 +10,7 @@ use skrifa::{
     metrics::Metrics,
     raw::TableProvider,
 };
-use style::{properties::ComputedValues, values::computed::font::SingleFontFamily};
+use style::{properties::ComputedValues, servo_arc::Arc, values::computed::font::SingleFontFamily};
 use vellium_types::{
     NodeId, Point,
     engine::{Direction, MeasureText, TextMetrics},
@@ -27,9 +27,11 @@ pub struct ControlMetrics {
     pub maximum: f32,
     /// Device pixels per CSS pixel.
     pub scale: f32,
-    /// Ascent and line height in CSS pixels.
+    /// Where the baseline is in a line and how high the line is, in CSS pixels.
     pub ascent: f32,
     pub height: f32,
+    /// What of them is the font's gap between lines: above the text, and in all.
+    pub gap: [f32; 2],
 }
 
 impl ControlMetrics {
@@ -378,12 +380,16 @@ fn control_metrics_from_font(
     // Normal form-control line boxes use the primary font's integer ascent and
     // descent. Author-specified line heights keep the shaped line's baseline
     // (including half-leading) and fractional height.
-    let (ascent, height) = authored_line.unwrap_or_else(|| {
-        (
-            line_ascent,
-            line_ascent + line_descent + line.leading.round(),
-        )
-    });
+    // A gap between lines goes to both sides of the text, in whole pixels.
+    let gap = line.leading.round();
+    let above = (gap / 2.0).floor();
+    let normal = (
+        line_ascent + above,
+        line_ascent + line_descent + gap,
+        [above, gap],
+    );
+    let (ascent, height, gap) =
+        authored_line.map_or(normal, |(ascent, height)| (ascent, height, [0.0; 2]));
 
     ControlMetrics {
         average,
@@ -391,10 +397,54 @@ fn control_metrics_from_font(
         scale,
         ascent,
         height,
+        gap,
     }
 }
 
+/// The width of the widest of many labels, with what it goes by.
+pub(crate) struct WidestLabel {
+    style: Arc<ComputedValues>,
+    labels: u64,
+    revision: u64,
+    width: f32,
+}
+
 impl Fonts {
+    /// The width of the widest label of a node. It is measured again only once the
+    /// hash of the `labels`, the style of the text or the fonts are others.
+    pub fn widest_label(
+        &mut self,
+        owner: NodeId,
+        style: &Arc<ComputedValues>,
+        labels: u64,
+        measure: impl FnOnce(&mut Self) -> f32,
+    ) -> f32 {
+        let is_same = |known: &&WidestLabel| {
+            let old = &known.style;
+            known.labels == labels
+                && known.revision == self.revision
+                && old.get_font() == style.get_font()
+                && old.get_inherited_text() == style.get_inherited_text()
+                && old.get_inherited_box() == style.get_inherited_box()
+        };
+        if let Some(known) = self.widest_labels.get(&owner).filter(is_same) {
+            return known.width;
+        }
+        let width = measure(self);
+        // Few nodes have many labels, and those that are gone need no place.
+        if self.widest_labels.len() >= 32 {
+            self.widest_labels.clear();
+        }
+        let known = WidestLabel {
+            style: style.clone(),
+            labels,
+            revision: self.revision,
+            width,
+        };
+        self.widest_labels.insert(owner, known);
+        width
+    }
+
     fn shape_plain(
         &mut self,
         text: &str,
@@ -490,6 +540,7 @@ impl Fonts {
             scale,
             ascent: layout.first_baseline().unwrap_or_default(),
             height: layout.height().round(),
+            gap: [0.0; 2],
         };
         let css_primary_family = css
             .get_font()

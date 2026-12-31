@@ -97,6 +97,7 @@ pub struct Fonts {
     keys: HashMap<InstanceKey, FontInstanceId>,
     instances: Vec<FontInstance>,
     measured_sources: HashMap<u64, fontique::Blob<u8>>,
+    widest_labels: HashMap<NodeId, measure::WidestLabel>,
     canvas_ink: outline::CanvasInkBounds,
     /// The device pixels in a CSS pixel, for which [`Self::outline`] hints.
     pub outline_scale: f32,
@@ -121,6 +122,7 @@ impl Default for Fonts {
             keys: HashMap::new(),
             instances: Vec::new(),
             measured_sources: HashMap::new(),
+            widest_labels: HashMap::new(),
             canvas_ink: outline::CanvasInkBounds::default(),
             outline_scale: 1.0,
             outlines: Default::default(),

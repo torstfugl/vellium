@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 use style::{
     selector_parser::PseudoElement,
     servo_arc::Arc,
@@ -64,6 +66,8 @@ pub(crate) struct Control {
     fits_text: bool,
     intrinsic: Size<f32>,
     metrics: Option<ControlMetrics>,
+    /// How far the rows of a list are apart.
+    row_height: f32,
     rows: Vec<Row>,
 }
 
@@ -180,6 +184,7 @@ pub(crate) fn build(
         fits_text: fits_text && !matches!(kind, Kind::Checkbox | Kind::Radio),
         intrinsic: Size::ZERO,
         metrics: None,
+        row_height: 0.0,
         rows: Vec::new(),
     };
     let mut labels = Vec::new();
@@ -200,7 +205,16 @@ pub(crate) fn build(
 
     let menu_css = (kind == Kind::Menu).then(|| menu_style(document, owner, css.clone()));
     let css = menu_css.as_ref().unwrap_or(css);
-    let metrics = fonts.control_metrics(css, cascade.device_pixel_ratio());
+    let mut metrics = fonts.control_metrics(css, cascade.device_pixel_ratio());
+    if kind == Kind::Menu {
+        // As in Chromium, a menu is as high as its text without the gap between lines.
+        let [above, gap] = std::mem::take(&mut metrics.gap);
+        metrics.ascent -= above;
+        metrics.height -= gap;
+    }
+    // An option in a list box is at least so high, and has a pixel below.
+    let least = in_64ths(css.get_font().font_size.computed_size().px() * 1.2);
+    control.row_height = metrics.height.max(least) + 1.0;
     control.metrics = Some(metrics);
     control.intrinsic.height = metrics.height;
 
@@ -269,19 +283,41 @@ pub(crate) fn build(
         }
         Kind::Menu | Kind::List => {
             let mut options = Vec::new();
-            collect_options(document, owner, false, &mut options);
-            let max_width = options
-                .iter()
-                .filter(|option| kind == Kind::List || !option.group)
-                .map(|option| {
-                    advance(fonts, css, &option.label)
-                        + if kind == Kind::List {
-                            option.indent
+            collect_options(document, owner, false, kind == Kind::List, &mut options);
+            let transforms = !css.get_inherited_text().text_transform.is_empty();
+            // To measure thousands of labels takes long, and most changes leave them as they are.
+            let mut labels = DefaultHasher::new();
+            (kind == Kind::List).hash(&mut labels);
+            for option in &options {
+                (&option.label, option.group, option.indent > 0.0).hash(&mut labels);
+            }
+            let widest = |fonts: &mut Fonts| {
+                options
+                    .iter()
+                    .filter(|option| kind == Kind::List || !option.group)
+                    .map(|option| {
+                        // A menu has the room for its options as they are in its list.
+                        let shown = transforms.then(|| {
+                            let label = option.label.clone();
+                            let text = Inline::control(owner, css.clone(), label, true).into_text();
+                            text.encode_utf16().collect::<Vec<_>>()
+                        });
+                        let indent = if kind == Kind::Menu && option.indent > 0.0 {
+                            advance(fonts, css, &[u16::from(b' '); 4])
                         } else {
                             0.0
-                        }
-                })
-                .fold(0.0, f32::max);
+                        };
+                        indent
+                            + advance(fonts, css, shown.as_deref().unwrap_or(&option.label))
+                            + if kind == Kind::List {
+                                option.indent
+                            } else {
+                                0.0
+                            }
+                    })
+                    .fold(0.0, f32::max)
+            };
+            let max_width = fonts.widest_label(owner, css, labels.finish(), widest);
             if kind == Kind::Menu {
                 let art = if native { MENU_ART } else { Size::ZERO };
                 control.intrinsic.width = max_width.ceil();
@@ -329,7 +365,7 @@ pub(crate) fn build(
                 } else {
                     rows
                 };
-                control.intrinsic.height = (metrics.height + 2.0) * rows as f32;
+                control.intrinsic.height = control.row_height * rows as f32;
                 for option in options {
                     let style = document
                         .computed_style(option.owner)
@@ -503,9 +539,15 @@ fn collect_options(
     document: &Document,
     parent: NodeId,
     in_group: bool,
+    shown: bool,
     labels: &mut Vec<OptionLabel>,
 ) {
     for &owner in document.children(parent).unwrap_or_default() {
+        // A list box leaves out what is hidden. A menu still has the room for it.
+        let css = shown.then(|| document.computed_style(owner)).flatten();
+        if css.is_some_and(|css| css.get_display().is_none()) {
+            continue;
+        }
         let has_group = document.html_element(owner) == Some("optgroup");
         match document.html_element(owner) {
             Some("option" | "optgroup") => {
@@ -514,7 +556,10 @@ fn collect_options(
                 } else {
                     text_content(document, owner)
                 };
-                let label = document.attribute(owner, "label").unwrap_or(&default);
+                let label = document
+                    .attribute(owner, "label")
+                    .filter(|label| has_group || !label.is_empty())
+                    .unwrap_or(&default);
                 let mut units = Vec::new();
                 let mut separator = false;
                 for &unit in label {
@@ -536,11 +581,11 @@ fn collect_options(
                     indent: if in_group { 18.0 } else { 0.0 },
                 });
                 if has_group {
-                    collect_options(document, owner, true, labels);
+                    collect_options(document, owner, true, shown, labels);
                 }
             }
             Some("select") => {}
-            _ => collect_options(document, owner, in_group, labels),
+            _ => collect_options(document, owner, in_group, shown, labels),
         }
     }
 }
@@ -693,7 +738,7 @@ pub(crate) fn compute(tree: &mut BoxTree<'_>, id: Id, input: LayoutInput) -> Lay
         unreachable!()
     };
     let rows = control.rows.clone();
-    let row_step = metrics.height + 2.0;
+    let row_step = control.row_height;
     for (line, (child, row)) in labels.into_iter().zip(rows).enumerate() {
         let reserve = match kind {
             Kind::Menu if native => 20.0,
@@ -877,7 +922,12 @@ impl Control {
         }
     }
 
+    /// Whether its text stops short of an arrow.
+    pub(crate) fn has_arrow(&self) -> bool {
+        self.native && self.kind == Kind::Menu
+    }
+
     pub(crate) fn row_height(&self) -> f32 {
-        self.metrics.map_or(0.0, |metrics| metrics.height + 2.0)
+        self.row_height
     }
 }

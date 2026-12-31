@@ -17,6 +17,10 @@ use super::{Control, Kind};
 const WHITE: PaintColor = PaintColor::srgb(1.0, 1.0, 1.0, 1.0);
 const GRAY: PaintColor = gray(118);
 const BUTTON: PaintColor = gray(239);
+/// Of selects with a dark `color-scheme`, as ua.css has them.
+const DARK_BUTTON: PaintColor = gray(107);
+const DARK_FIELD: PaintColor = gray(59);
+const DARK_EDGE: PaintColor = gray(133);
 const BLUE: PaintColor = PaintColor::srgb(0.0, 117.0 / 255.0, 1.0, 1.0);
 const IDENTITY: [[f32; 4]; 4] = [
     [1.0, 0.0, 0.0, 0.0],
@@ -37,6 +41,11 @@ fn has(state: State, bit: State) -> bool {
 /// Default Linux appearance keeps the UA box-model edges for geometry and
 /// draws the thin rounded frame using the ordinary paint outline.
 pub(crate) fn box_chrome(style: &mut PaintValues, border: Edges<f32>, kind: Kind, state: State) {
+    let dark = match kind {
+        Kind::Menu => style.art.background_color == DARK_BUTTON,
+        Kind::List => style.art.background_color == DARK_FIELD,
+        _ => false,
+    };
     let expected = match kind {
         Kind::InputButton => BorderStyle::Outset,
         Kind::Field(_) => BorderStyle::Inset,
@@ -46,12 +55,16 @@ pub(crate) fn box_chrome(style: &mut PaintValues, border: Edges<f32>, kind: Kind
     let disabled = has(state, State::DISABLED);
     let edge_color = if disabled {
         PaintColor { alpha: 0.3, ..GRAY }
+    } else if dark {
+        DARK_EDGE
     } else {
         GRAY
     };
     let default_fill = match kind {
+        Kind::Menu | Kind::List if dark => style.art.background_color,
+        Kind::List => WHITE,
         Kind::Field(_) | Kind::Multiline if !disabled => WHITE,
-        Kind::Menu | Kind::List => BUTTON,
+        Kind::Menu => BUTTON,
         _ if disabled => PaintColor {
             alpha: 0.3,
             ..BUTTON
@@ -77,6 +90,7 @@ pub(crate) fn box_chrome(style: &mut PaintValues, border: Edges<f32>, kind: Kind
         return;
     }
     let (radius, fill, color) = match kind {
+        Kind::Menu | Kind::List if dark => (2.0, DARK_FIELD, DARK_EDGE),
         Kind::InputButton | Kind::Color => {
             let fill = if disabled {
                 gray(238)
@@ -89,12 +103,6 @@ pub(crate) fn box_chrome(style: &mut PaintValues, border: Edges<f32>, kind: Kind
             };
             (4.0, fill, if disabled { gray(208) } else { GRAY })
         }
-        Kind::Menu => (
-            2.0,
-            if disabled { gray(250) } else { WHITE },
-            if disabled { gray(222) } else { GRAY },
-        ),
-        Kind::List => (2.0, WHITE, if disabled { gray(222) } else { GRAY }),
         _ => (
             2.0,
             if disabled { gray(248) } else { WHITE },
@@ -127,6 +135,7 @@ pub(crate) fn box_chrome(style: &mut PaintValues, border: Edges<f32>, kind: Kind
 pub(crate) fn control_art(
     control: &Control,
     state: State,
+    color: PaintColor,
     border_box: Rect,
     content_box: Rect,
     rtl: bool,
@@ -162,11 +171,7 @@ pub(crate) fn control_art(
             if border_box.size.width >= 18.0 {
                 paths.push(stroked(
                     polyline(&[(x - 3.5, y - 2.0), (x, y + 1.6), (x + 3.5, y - 2.0)]),
-                    if disabled {
-                        gray(128)
-                    } else {
-                        PaintColor::BLACK
-                    },
+                    color,
                     2.0,
                 ));
             }

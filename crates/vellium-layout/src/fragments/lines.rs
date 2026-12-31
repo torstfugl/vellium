@@ -156,6 +156,11 @@ impl Emitter<'_, '_> {
         let parent = around.fragment.expect("a box around the paragraph");
         let containing_width = inline.basis.unwrap_or(0.0);
         let owner = self.tree[node].owner;
+        // The text of a menu ends where its arrow begins.
+        let cut = self.tree[node].parent.is_some_and(|control| {
+            matches!(&self.tree[control].content, Content::Control(control) if control.has_arrow())
+        });
+        inline.placed_by_width |= cut;
         let Some(layout) = inline.layout.as_ref().map(Arc::clone) else {
             if inline.edit.is_some() {
                 self.out.forget_field(owner);
@@ -743,6 +748,16 @@ impl Emitter<'_, '_> {
                 let id = self.put(shifted(fragment, relative.offset), &mut placed, top);
                 parts.push(relative.around, place, id);
             }
+            let mut paint = self.empty_paint.clone();
+            if cut && line_width > containing_width {
+                let height = line_box.size.height;
+                Arc::make_mut(&mut paint).properties.clip_rect = Some(Rect::new(
+                    origin.x - line_box.origin.x,
+                    -height,
+                    containing_width,
+                    height * 3.0,
+                ));
+            }
             let mut fragment = simple_fragment(
                 line_id,
                 owner,
@@ -750,7 +765,7 @@ impl Emitter<'_, '_> {
                 parent,
                 line_box,
                 origin.y + metrics.baseline,
-                self.empty_paint.clone(),
+                paint,
             );
             fragment.children = parts.line.children(!inline.relatives.is_empty()).1;
             fragments.push(self.put(fragment, &mut placed, top));

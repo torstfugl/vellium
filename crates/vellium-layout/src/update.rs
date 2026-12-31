@@ -770,6 +770,15 @@ impl<'c> Dirty<'_, 'c> {
         self.document
             .computed_style(node)
             .is_some_and(|css| !css.get_display().is_none())
+            || self.is_in_select(node)
+    }
+
+    /// Whether the nearest box around a node is a select, which has the room for
+    /// the text of its options also while they are hidden.
+    fn is_in_select(&self, node: NodeId) -> bool {
+        std::iter::successors(Some(node), |&node| self.document.flat_parent(node))
+            .find(|node| self.principals.contains_key(node))
+            .is_some_and(|node| self.document.html_element(node) == Some("select"))
     }
 
     fn numbers_siblings(&self, node: NodeId) -> bool {

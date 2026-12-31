@@ -2839,6 +2839,8 @@ struct Author<'a> {
     controls: bool,
     /// Whether it has subgrids, anchors, masks and a top layer as well.
     seams: bool,
+    /// Whether the page has selects.
+    selects: bool,
 }
 
 /// What the pages and the edits have the most of.
@@ -2860,6 +2862,7 @@ enum Most {
     Joined,
     Controls,
     Seams,
+    Selects,
 }
 
 impl Author<'_> {
@@ -3374,6 +3377,90 @@ impl Author<'_> {
         }
     }
 
+    /// A select with options, some of them in a group.
+    fn select(&mut self) -> u32 {
+        let select = self.element_in(0, "select");
+        if self.random.below(3) == 0 {
+            self.push(Op::Attribute(select, "size", Some("3".into())));
+        }
+        for _ in 0..=self.random.below(4) {
+            self.option(select);
+        }
+        if self.random.below(2) == 0 {
+            let group = self.element_in(select, "optgroup");
+            self.push(Op::Attribute(group, "label", Some("A group".into())));
+            self.option(group);
+        }
+        select
+    }
+
+    fn option(&mut self, parent: u32) {
+        let option = self.element_in(parent, "option");
+        self.words_in(option);
+    }
+
+    /// What the user, a script or the page does to a select or its options.
+    fn select_edit(&mut self) {
+        let all = self.model.all();
+        let of = |author: &Self, tags: &[&str]| -> Vec<u32> {
+            let is = |name: &&u32| matches!(author.model.nodes[name].kind, Kind::Element(tag) if tags.contains(&tag));
+            all.iter().filter(is).copied().collect()
+        };
+        let selects = of(self, &["select"]);
+        let options = of(self, &["option", "optgroup"]);
+        if selects.is_empty() || options.is_empty() || self.random.below(8) == 0 {
+            let (select, parent) = (self.select(), self.parent());
+            let before = self.before(parent);
+            self.push(Op::Insert(parent, select, before));
+            return;
+        }
+        let (select, option) = (self.random.pick(&selects), self.random.pick(&options));
+        let on = self.random.below(2) == 0;
+        match self.random.below(10) {
+            0 => self.push(Op::State(option, on, ElementState::SELECTED)),
+            1 => {
+                let either = self.random.pick(&[select, option]);
+                self.push(Op::State(either, on, ElementState::DISABLED));
+            }
+            2 => {
+                let label = self.random.pick(&["", "Label", "A longer label than all"]);
+                let label = on.then(|| label.to_owned());
+                self.push(Op::Attribute(option, "label", label));
+            }
+            3 => {
+                let size = self.random.pick(&["1", "2", "5"]);
+                self.push(Op::Attribute(select, "size", on.then(|| size.to_owned())));
+            }
+            4..=6 => {
+                let state = self
+                    .random
+                    .pick(&[ElementState::HOVER, ElementState::FOCUS]);
+                self.push(Op::State(select, on, state));
+            }
+            7 => self.option(select),
+            8 => {
+                let (name, value) = self.random.pick(&[
+                    ("width", "30px"),
+                    ("width", "auto"),
+                    ("text-transform", "uppercase"),
+                    ("text-transform", "none"),
+                    ("color-scheme", "dark"),
+                    ("color-scheme", "light"),
+                    ("direction", "rtl"),
+                    ("font-size", "40px"),
+                    ("appearance", "none"),
+                    ("appearance", "auto"),
+                    ("padding", "3px 9px"),
+                ]);
+                self.push(Op::Style(select, name, value));
+            }
+            _ => {
+                let (name, value) = self.declaration();
+                self.push(Op::Style(option, name, value));
+            }
+        }
+    }
+
     /// Opens or closes a `<details>`.
     fn toggle(&mut self, details: u32) {
         let node = &self.model.nodes[&details];
@@ -3497,6 +3584,10 @@ impl Author<'_> {
         } {
             let (block, parent) = (self.block(), self.parent());
             self.push(Op::Insert(parent, block, 0));
+        }
+        for _ in 0..if self.selects { 5 } else { 0 } {
+            let (select, parent) = (self.select(), self.parent());
+            self.push(Op::Insert(parent, select, 0));
         }
         for _ in 0..if self.controls { 6 } else { 0 } {
             let (control, parent) = (self.control(), self.parent());
@@ -3646,6 +3737,8 @@ impl Author<'_> {
         }
         if self.controls && self.random.below(2) == 0 {
             self.control_edit();
+        } else if self.selects && self.random.below(2) == 0 {
+            self.select_edit();
         } else if self.joined && self.random.below(4) == 0 {
             self.joined_edit();
             return;
@@ -3872,6 +3965,7 @@ fn write(pack: &Pack, seed: u64, most: Most) -> Vec<Op> {
         joined: matches!(most, Most::Joined | Most::Seams),
         seams: most == Most::Seams,
         controls: most == Most::Controls,
+        selects: most == Most::Selects,
     };
     author.page(seed.is_multiple_of(3), seed % 8 == 6);
     for _ in 0..STEPS {
@@ -4143,6 +4237,12 @@ fn edits_that_once_left_another_page_give_what_a_new_document_gives() {
 #[test]
 fn control_edits_give_what_a_new_document_gives() {
     run_seeds("VELLIUM_CONTROL_SEEDS", "0..6", Most::Controls, false);
+}
+
+/// Selects with their options.
+#[test]
+fn select_edits_give_what_a_new_document_gives() {
+    run_seeds("VELLIUM_SELECT_SEEDS", "0..6", Most::Selects, false);
 }
 
 /// Floats, clamped lines, containers, tabs, captions, scopes, counters and the

@@ -295,11 +295,15 @@ math|annotation, math|annotation-xml { display: none; }
 input[type=search i], select { box-sizing: border-box; }
 select {
   padding: 0;
-  border: 1px solid #767676;
-  background-color: #efefef;
+  color: light-dark(black, white);
+  border: 1px solid light-dark(#767676, #858585);
+  background-color: light-dark(#efefef, #6b6b6b);
 }
+select:not([multiple], [size]:not([size="0"], [size="1"], [size=""])) { overflow: clip !important; }
+select:is([multiple], [size]:not([size="0"], [size="1"], [size=""])) { background-color: light-dark(white, #3b3b3b); vertical-align: text-bottom; }
 optgroup { font-weight: bold; }
 option { font-weight: normal; }
+optgroup:disabled, option:disabled, optgroup:disabled option { color: light-dark(#808080, #aaa); }
 button:disabled, input:disabled, textarea:disabled {
   color: #545454;
   border-color: rgb(118 118 118 / 30%);
@@ -307,7 +311,7 @@ button:disabled, input:disabled, textarea:disabled {
 }
 input:disabled:is([type=checkbox i], [type=radio i], [type=file i]) { background-color: transparent; }
 [part=-webkit-file-upload-button]:disabled { color: rgb(16 16 16 / 30%); }
-select:disabled { color: #808080; border-color: rgb(118 118 118 / 30%); }
+select:disabled { opacity: .7; color: light-dark(#808080, #aaa); border-color: rgb(118 118 118 / 30%); }
 ::placeholder { color: #757575; }
 :focus-visible { outline: auto 1px #101010; }
 :any-link:focus-visible { outline-offset: 1px; }
