@@ -135,6 +135,7 @@ type Views = {
 type NodeState = {
   editable?: boolean;
   interfaces: Map<string, Function>;
+  /** The engine's number for it, or 0 while it is unsent or its document has no engine. */
   id: number;
   type: number;
   /** Elements have one. */
@@ -296,14 +297,14 @@ function releaseCollected(tracker: NodeTracker, limit: number): void {
 
 function rememberNode(journal: Journal | null, state: NodeState, node: Node): void {
   const tracker = journal?.nodes;
-  if (tracker === undefined) return;
+  if (tracker === undefined || state.id === 0) return;
   tracker.slots[state.id & MAX_SLOT] = node;
   if (state.parent === null) noteRoot(tracker, state, node);
 }
 
 /** Has the tree of a node with no parent looked at when the task ends. */
 function noteRoot(tracker: NodeTracker, state: NodeState, node: Node): void {
-  if (state.noted) return;
+  if (state.noted || state.id === 0) return;
   state.noted = true;
   tracker.roots.push(node);
   if (tracker.settling) return;
@@ -378,6 +379,7 @@ function letGo(tracker: NodeTracker, state: NodeState, root: Node, tree: TreeNod
 
 /** Must run before a node of the tree gets or loses a parent, a child or its id. */
 function wake(tracker: NodeTracker, state: NodeState, node: Node): void {
+  if (state.id === 0) return;
   const entry = tracker.slots[state.id & MAX_SLOT];
   if (entry === node || entry === undefined) return;
   let root = node;
@@ -515,7 +517,8 @@ export function openExternal(document: Document, url: string): void {
 const documents = shared("document.documents", () => createRecords<Document, DocumentState>());
 let realmDocument: Document | undefined;
 
-const nodeState = nodes.get;
+/** The state behind a node. Exported for tests, which compare it with what the engine was sent. */
+export const nodeState = nodes.get;
 
 /** The children of a node by its state, with their objects. */
 function childList(node: Node, state: NodeState): Node[] | undefined {
@@ -662,6 +665,58 @@ function allocate(document: Document): number {
 
 export function journalFor(node: Node): Journal | null { return documents.get(ownerOf(node))!.journal; }
 
+/** The journal for a change to a node, unless the engine does not know the node. */
+function journalOf(node: Node): Journal | null {
+  const { id, type } = nodeState(node);
+  return id !== 0 || type === NodeType.Document ? journalFor(node) : null;
+}
+
+/** Elements that are only sent to the engine with the tree that they are in. No others may hold state that `recordSubtree` leaves out. */
+const plainElements = new Set(`a abbr address article aside b bdi bdo blockquote br caption cite code col colgroup dd del dfn div dl dt em
+  figcaption figure footer h1 h2 h3 h4 h5 h6 header hgroup hr i ins kbd li main mark nav ol p pre q s samp section small span strong
+  sub sup table tbody td tfoot th thead time tr u ul var wbr`.split(/\s+/));
+
+/**
+ * The id of a plain node that script makes. It is unsent at first: the engine
+ * hears of it when it goes into a tree that the engine knows, or when something
+ * asks the engine about it. All nodes of a tree are sent or none is, so a tree
+ * that only script reads, as when it saves a page as HTML, costs the engine nothing.
+ */
+function idForLater(owner: Document): number {
+  return parsing || documents.get(owner)!.bindings === undefined ? allocate(owner) : 0;
+}
+
+/** Whether the nodes that are made come from the parser. Those go into a page at once, so they are sent as they are made. */
+let parsing = false;
+
+function asParsed<T>(make: () => T): T {
+  const outer = parsing;
+  parsing = true;
+  try {
+    return make();
+  } finally {
+    parsing = outer;
+  }
+}
+
+/** Sends a node that is in no other, with all in it. */
+function sendTree(root: Node): void {
+  const owner = ownerOf(root);
+  const { journal } = documents.get(owner)!;
+  recordSubtree(journal!, () => allocate(owner), root, (node, id) => {
+    const state = nodeState(node);
+    state.id = id;
+    rememberNode(journal, state, node);
+  });
+}
+
+/** Sends the tree of a new child or of its parent when the engine knows only the other. */
+function sendWith(parent: Node, child: Node): void {
+  if ((nodeState(parent).id === 0) === (nodeState(child).id === 0)) return;
+  if (nodeState(child).id === 0) sendTree(child);
+  else nodeId(parent);
+}
+
 /**
  * Counts changes to anything a selector can match: children, attributes, text
  * and element state. A cached detached document is valid while it is unchanged.
@@ -673,6 +728,12 @@ export function nodeId(node: Node): number {
   if (state.id === 0) {
     const journal = journalFor(node);
     if (journal === null) return 0;
+    if (state.type !== NodeType.Document) {
+      let root = node;
+      for (let above: Node | null | undefined = node; above; above = nodeState(above).parent) root = above;
+      sendTree(root);
+      return state.id;
+    }
     // A packed document already has its ID. A standalone document enters the
     // journal only when it first becomes a mutation target.
     state.id = allocate(ownerOf(node));
@@ -1256,7 +1317,7 @@ function replaceCharacterData(node: Node, offset: number, count: number, data: s
   const oldValue = state.value!;
   state.value = oldValue.slice(0, offset) + data + oldValue.slice(offset + count);
   matchVersion++;
-  journalFor(node)?.record(Opcode.SetText, nodeId(node), state.value, 0);
+  journalOf(node)?.record(Opcode.SetText, nodeId(node), state.value, 0);
   if (implementsNode(node, Text) && implementsNode(node.parentNode, HTMLStyleElement)) syncStyleText(node.parentNode, true);
   queueMutation(node, { type: "characterData", oldValue });
   rangesReplaceData(node, offset, count, data.length);
@@ -1265,9 +1326,9 @@ function replaceCharacterData(node: Node, offset: number, count: number, data: s
 export class Text extends CharacterData {
   constructor(data = "", owner = defaultDocument(), id?: number) {
     const value = String(data);
-    const slot = id ?? allocate(owner);
+    const slot = id ?? idForLater(owner);
     super(slot, TEXT, owner, value);
-    if (id === undefined) documents.get(owner)!.journal?.record(Opcode.CreateText, slot, value, 0);
+    if (id === undefined && slot !== 0) documents.get(owner)!.journal?.record(Opcode.CreateText, slot, value, 0);
   }
 
   splitText(offset: number): Text {
@@ -1338,9 +1399,9 @@ function byId(parent: Node, id: string): Element | null {
 
 export class DocumentFragment extends ParentNode {
   constructor(owner = defaultDocument(), id?: number, templateId = NO_STRING) {
-    const slot = id ?? allocate(owner);
+    const slot = id ?? (templateId === NO_STRING ? idForLater(owner) : allocate(owner));
     super(slot, NodeType.DocumentFragment, owner);
-    if (id === undefined) journalFor(this)?.record(Opcode.CreateNode, slot, NodeType.DocumentFragment, templateId);
+    if (id === undefined) journalOf(this)?.record(Opcode.CreateNode, slot, NodeType.DocumentFragment, templateId);
   }
 
   getElementById(id: string): Element | null { return byId(this, String(id)); }
@@ -1370,6 +1431,8 @@ export class ShadowRoot extends DocumentFragment {
   constructor(token: symbol, host: Element, init: ShadowRootInit) {
     if (token !== shadowToken) throw new TypeError("Illegal constructor");
     const owner = host.ownerDocument;
+    // The host goes first, without this root.
+    nodeId(host);
     const id = allocate(owner);
     super(owner, id);
     const state = nodeState(this);
@@ -1550,7 +1613,7 @@ class ElementStyle implements InlineStyle {
     const oldValue = this.read();
     storeAttribute(element, new Attribute(STYLE, text));
     if (oldValue === null) viewsOf(element).unsyncedStyle = true;
-    const journal = journalFor(element);
+    const journal = journalOf(element);
     if (journal !== null) {
       // Without a change to a property, only selectors see the new text.
       if (changes.length === 0 && text !== oldValue) journal.record(Opcode.SetAttr, nodeId(element), journal.intern(AtomKind.Attribute, "style"), text);
@@ -6013,8 +6076,8 @@ export class Document extends ParentNode {
   }
 
   [createElementInternal](name: string, namespace: string | null, prefix: string | null, override?: typeof HTMLElement): Element {
-    const id = allocate(this);
-    recordElement(this, id, name, namespace);
+    const id = !parsing && namespace === HTML_NAMESPACE && prefix === null && plainElements.has(name) ? idForLater(this) : allocate(this);
+    if (id !== 0) recordElement(this, id, name, namespace);
     const element = createElementObject(name, namespace, id, this, prefix, override);
     if (name === "template" && implementsNode(element, TemplateElement)) {
       const contents = new DocumentFragment(this, undefined, id);
@@ -6277,7 +6340,7 @@ function htmlEscape(value: string, attribute: boolean): string {
 function htmlChildren(node: Node): string {
   const parent = implementsNode(node, TemplateElement) ? node.content ?? node : node;
   let html = "";
-  for (const child of nodeState(parent).children ?? noChildren) html += serializeHTML(child);
+  for (const child of childrenOf(parent)) html += serializeHTML(child);
   return html;
 }
 
@@ -6591,7 +6654,7 @@ function writeAttribute(element: Element, attribute: Attribute, initial = false)
   const oldValue = initial ? null : attributesFor(element, key)?.get(key)?.value ?? null;
   storeAttribute(element, attribute);
   invalidateWindowName(element, attribute);
-  const journal = journalFor(element);
+  const journal = journalOf(element);
   if (journal !== null) {
     journal.record(Opcode.SetAttr, nodeId(element), attributeAtomFor(journal, attribute), attribute.value);
   }
@@ -6609,7 +6672,7 @@ function eraseAttribute(element: Element, attribute: Attribute): void {
   nodeState(element).attributes!.delete(key);
   matchVersion++;
   invalidateWindowName(element, attribute);
-  const journal = journalFor(element);
+  const journal = journalOf(element);
   if (journal !== null) {
     journal.record(Opcode.RemoveAttr, nodeId(element), attributeAtomFor(journal, attribute), 0);
   }
@@ -6620,7 +6683,7 @@ function eraseAttribute(element: Element, attribute: Attribute): void {
 }
 
 function unlink(parent: Node, child: Node, suppressObserver = false, syncText = true): void {
-  const journal = journalFor(parent);
+  const journal = journalOf(parent);
   const previous = suppressObserver ? null : child.previousSibling;
   const next = suppressObserver ? null : child.nextSibling;
   observeDetachedSubtree(child, parent);
@@ -6675,7 +6738,6 @@ function cloneNodeInto(source: Node, targetDoc: Document, deep: boolean, upgrade
 
 function cloneChildren(source: Node, clone: Node, targetDoc: Document, upgrade: boolean): void {
   const state = nodeState(clone);
-  const journal = journalFor(clone);
   const { type } = state;
   for (const child of childrenOf(source)) {
     const item = cloneNodeInto(child, targetDoc, true, upgrade);
@@ -6685,9 +6747,26 @@ function cloneChildren(source: Node, clone: Node, targetDoc: Document, upgrade: 
       clone.appendChild(item);
       continue;
     }
-    journal?.record(Opcode.Insert, state.id, linkFreshChild(clone, state, item), 0);
+    sendWith(clone, item);
+    const id = linkFreshChild(clone, state, item);
+    journalOf(clone)?.record(Opcode.Insert, state.id, id, 0);
     if (state.editable) updateEditability(item, true);
   }
+}
+
+/** Records a text or one of the `plainElements` for `recordSubtree`, without the looks for what those never have. */
+function recordPlain(journal: Journal, id: number, { type, name, value, attributes, editable, shadow }: NodeState): boolean {
+  if (type === TEXT) {
+    journal.record(Opcode.CreateText, id, value!, 0);
+    return true;
+  }
+  if (name?.namespaceURI !== HTML_NAMESPACE || name.prefix !== null || shadow !== undefined || !plainElements.has(name.localName)) return false;
+  journal.record(Opcode.CreateElement, id, journal.intern(AtomKind.Tag, name.localName), journal.intern(AtomKind.Namespace, HTML_NAMESPACE));
+  for (const attribute of attributes?.values() ?? []) {
+    journal.record(Opcode.SetAttr, id, attributeAtomFor(journal, attribute), attribute.value);
+  }
+  if (editable) journal.record(Opcode.SetState, id, ElementState.Editable, ElementState.Editable);
+  return true;
 }
 
 function recordSubtree(journal: Journal, allocateId: () => number, node: Node,
@@ -6695,7 +6774,9 @@ function recordSubtree(journal: Journal, allocateId: () => number, node: Node,
   const id = allocateId();
   onNode?.(node, id);
   const state = nodeState(node);
-  if (implementsNode(node, Element)) {
+  if (recordPlain(journal, id, state)) {
+    // Its children follow.
+  } else if (implementsNode(node, Element)) {
     const tag = journal.intern(AtomKind.Tag, node.localName);
     const ns = node.namespaceURI === null ? 0 : journal.intern(AtomKind.Namespace, node.namespaceURI);
     journal.record(Opcode.CreateElement, id, tag, ns);
@@ -6861,7 +6942,8 @@ function replaceWithNew(parent: Node, child: Node, old: Node): boolean {
   const index = childIndex(old);
   const previous = siblings[index - 1] ?? null;
   const after = siblings[index + 1] ?? null;
-  const journal = journalFor(parent);
+  sendWith(parent, child);
+  const journal = journalOf(parent);
   const tracker = journal?.nodes;
   if (tracker !== undefined) {
     wake(tracker, parentState, parent);
@@ -6902,7 +6984,8 @@ function insertNew(parent: Node, child: Node, before: Node | null): boolean {
   if (before !== null && nodes.find(before)?.parent !== parent) return false;
   const siblings = childrenOf(parent);
   const index = before === null ? siblings.length : childIndex(before);
-  const journal = journalFor(parent);
+  sendWith(parent, child);
+  const journal = journalOf(parent);
   const tracker = journal?.nodes;
   if (tracker !== undefined) {
     wake(tracker, parentState, parent);
@@ -6950,20 +7033,21 @@ function insertFragment(parent: Node, fragment: Node, before: Node | null): bool
       state.owner !== parentState.owner || before !== null && nodes.find(before)?.parent !== parent ||
       made.selects && inSelect(parent) || feedsSlots(parentState) || customElementsActive.enabled || hasNodeIterators() ||
       shadowIncludingContains(fragment, parent)) return false;
-  if (!state.children?.length) return true;
-  const journal = journalFor(parent);
+  const moved = childList(fragment, state);
+  if (!moved?.length) return true;
+  if (state.id !== 0) nodeId(parent);
+  const journal = journalOf(parent);
   const tracker = journal?.nodes;
   if (tracker !== undefined) {
     wake(tracker, parentState, parent);
     wake(tracker, state, fragment);
   }
-  const moved = state.children;
   const siblings = childList(parent, parentState) ?? (parentState.children = []);
   const index = before === null ? siblings.length : childIndex(before);
   for (const child of moved) {
     observeDetachedSubtree(child, fragment);
     rangesBeforeRemove(child, fragment, 0);
-    journal?.record(Opcode.Remove, state.id, nodeState(child).id, 0);
+    if (state.id !== 0) journal?.record(Opcode.Remove, state.id, nodeState(child).id, 0);
   }
   matchVersion++;
   state.children = [];
@@ -6976,6 +7060,7 @@ function insertFragment(parent: Node, fragment: Node, before: Node | null): bool
   for (const [offset, child] of moved.entries()) {
     const childState = nodeState(child);
     rangesAfterInsert(parent, index + offset);
+    sendWith(parent, child);
     childState.place = siblings.push(child) - 1;
     childState.parent = parent;
     childListChanged(parentState, childState);
@@ -6995,7 +7080,6 @@ export function mutate(parent: Node, incoming: readonly Node[], before: Node | n
     if (before.parentNode !== parent) fail("NotFoundError", "The reference node is not a child");
   }
   const targetDoc = ownerOf(parent);
-  const journal = journalFor(parent);
   const children = new Set<Node>();
   for (const child of incoming) {
     expectNode(child);
@@ -7041,8 +7125,9 @@ export function mutate(parent: Node, incoming: readonly Node[], before: Node | n
   for (const child of children) {
     if (child.parentNode !== null) unlink(child.parentNode, child, false, child.parentNode !== parent);
     if (ownerOf(child) !== targetDoc) adoptSubtree(targetDoc, child);
+    sendWith(parent, child);
     insert(parent, child, reference);
-    journal?.record(Opcode.Insert, nodeId(parent), nodeId(child), reference === null ? 0 : nodeId(reference));
+    journalOf(parent)?.record(Opcode.Insert, nodeId(parent), nodeId(child), reference === null ? 0 : nodeId(reference));
     treeChanged(parent, child, true);
   }
   if (implementsNode(parent, HTMLStyleElement) && (added.some(node => implementsNode(node, Text)) || removed.some(node => implementsNode(node, Text)))) {
@@ -7595,7 +7680,7 @@ export function parseMarkup(context: Element, html: string): Node[] {
 const SHORT_HTML = 512;
 
 /** HTML elements for which neither their class nor an insertion does more than for any other. */
-const plainElements = `a abbr address article aside b bdi bdo big blockquote br caption center cite code col colgroup dd del dfn
+const elementsForLater = `a abbr address article aside b bdi bdo big blockquote br caption center cite code col colgroup dd del dfn
   div dl dt em figcaption figure font footer h1 h2 h3 h4 h5 h6 header hgroup hr i ins kbd li main mark nav ol p pre q rb rp rt rtc
   ruby s samp search section small span strike strong sub sup table tbody td tfoot th thead time tr tt u ul var wbr`.split(/\s+/);
 
@@ -7628,7 +7713,7 @@ function createParsed(document: Document, journal: Journal, bindings: DocumentBi
 /** Makes the nodes of a list: a count and then, for each node, its type and
  * its text, or its name, attributes and children. */
 function readFragment(document: Document, journal: Journal | null, list: readonly unknown[]): Node[] {
-  return new FragmentReader(document, journal, list).nodes(null);
+  return asParsed(() => new FragmentReader(document, journal, list).nodes(null));
 }
 
 class FragmentReader {
@@ -7810,7 +7895,7 @@ export function frameWriter(document: Document) {
       for (const item of items) {
         if (!active()) return;
         const shallow = item.kind === "element" && item.localName !== "template" ? { ...item, children: [] } : item;
-        const node = materialize(document, state.journal, shallow, true);
+        const node = asParsed(() => materialize(document, state.journal, shallow, true));
         parent.appendChild(node);
         if (item.kind !== "element" || implementsNode(node, TemplateElement)) continue;
         yield* insert(node, item.children);
@@ -8026,7 +8111,7 @@ type VisibilityOptions = {
 /** Adds APIs that have a synchronous engine backing in the V8 realm. */
 export function installDocumentBindings(global: Record<PropertyKey, unknown>, document: Document, bindings: DocumentBindings): void {
   documents.get(document)!.bindings = bindings;
-  bindings.deferNodes?.(plainElements, ["popover", "popovertarget", "contenteditable"]);
+  bindings.deferNodes?.(elementsForLater, ["popover", "popovertarget", "contenteditable"]);
   for (const node of shadowIncludingDescendants(document)) {
     if (implementsNode(node, HTMLInputElement) && node.type === "range") syncSlider(node, true);
     syncParts(node);

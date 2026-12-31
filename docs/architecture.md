@@ -294,6 +294,8 @@ Most nodes of long HTML are never read by script. So the parser keeps the plain 
 
 Each record is 16 bytes: an opcode byte, a flags byte, two bytes of padding and three u32 operands. Strings go into a side table and are referenced by index. Tag, attribute and property names are atoms, interned once per session.
 
+A plain element, text or fragment that script makes has no record at first. It is sent with the whole tree it is in once that goes into a tree the engine knows, or once something asks the engine about it. So a tree that only script reads, such as a page saved as HTML, never crosses. Elements with state of their own, such as controls, images and templates, and what the parser makes are sent as they are made.
+
 | Code | Record | Operands | Written by |
 | --- | --- | --- | --- |
 | 0x01 | CREATE_ELEMENT | id, tag atom, namespace atom | `createElement`, `createElementNS` (SVG) |

@@ -151,15 +151,18 @@ test("DOMParser validates MIME types and keeps parsed documents inert and unjour
   assert.equal(journal.hasPendingRecords, false);
   assert.equal(records(journal).length, 0);
 
-  // Importing and adopting nodes into the live document journals them on transfer.
+  // Imported nodes are journaled when they go into the live document, adopted ones on transfer.
   const imported = doc.importNode(htmlDoc.getElementById("parsed"), true);
   assert.equal(imported.ownerDocument, doc);
   assert.equal(imported.textContent, "hello");
+  assert.equal(journal.hasPendingRecords, false);
+  doc.body.appendChild(imported);
   assert.equal(journal.hasPendingRecords, true);
   const importOps = records(journal).map(([op]) => op);
   assert(importOps.includes(Opcode.CreateElement));
   assert(importOps.includes(Opcode.CreateText));
   assert(importOps.includes(Opcode.SetAttr));
+  imported.remove();
   journal.flush();
 
   const parsedDiv = htmlDoc.getElementById("parsed");
