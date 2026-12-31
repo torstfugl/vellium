@@ -1383,7 +1383,7 @@ fn a_track_does_not_grow_for_the_scrollbars_of_an_item() {
         let url = "https://app.test/index.html".parse().unwrap();
         let mut engine = StaticDocument::from_pack(&pack, url, send).unwrap();
         let query = Query::BoundingRect(NodeId::from_raw(grid));
-        let frame = input(ScrollbarTheme::default());
+        let frame = input(ScrollbarTheme::Fluent);
         let QueryValue::Rect(rect) = engine.query(&frame, query).unwrap() else {
             panic!("a rect");
         };
