@@ -81,6 +81,9 @@ with `Vellium:` marks it. The tests are in
 - `grid_item.rs`: the automatic minimum size of a scroll container is its padding and
   border, without the part that `scrollbars_in_border` in `traits.rs` says is there for
   its scrollbars.
+- `block.rs`, `flexbox.rs`, `grid_item.rs`, `style/mod.rs`: `compressed_width` gives the least
+  width of a field or an image with a percentage of an unknown width, as in Chromium. It
+  counts in flex containers and in `min-content` tracks too.
 - `float_shape.rs` is new: what the lines beside a float go around instead of its
   margin box. `float_shape` in `traits.rs` asks the tree for it, `float.rs` keeps it with
   the float, and `find_line_slot` goes by it. As in Chromium, a line beside a shape that

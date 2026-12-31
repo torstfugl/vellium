@@ -47,6 +47,7 @@ pub(crate) use self::grid::{NonNamedGridPlacement, OriginZeroGridPlacement};
 
 use crate::geometry::{Point, Rect, Size};
 use crate::style_helpers::TaffyAuto as _;
+use crate::util::{MaybeMath, MaybeResolve};
 use core::fmt::Debug;
 
 #[cfg(feature = "grid")]
@@ -67,6 +68,30 @@ pub trait CheapCloneStr:
 impl<T> CheapCloneStr for T where
     T: AsRef<str> + for<'a> From<&'a str> + From<String> + PartialEq + Eq + Clone + Default + Debug + 'static
 {
+}
+
+/// Vellium: the least width of the border box of a compressible replaced element that has a
+/// percentage of a width which is not known yet.
+/// Spec: https://drafts.csswg.org/css-sizing-3/#min-content-zero
+pub(crate) fn compressed_width(
+    is_form_control: bool,
+    width: Dimension,
+    [min, max]: [LengthPercentageAuto; 2],
+    box_sizing: BoxSizing,
+    edges: f32,
+    calc: impl Fn(CalcHandle, f32) -> f32,
+) -> Option<f32> {
+    let zero = Some(0.0);
+    let fixed_max: Option<f32> = max.maybe_resolve(None, &calc);
+    let is_open = !width.is_auto() && !width.is_sizing_keyword() && width.maybe_resolve(None, &calc).is_none();
+    let limit = if is_form_control {
+        // As in browsers, a maximum in percent does not count for it.
+        is_open.then(|| width.maybe_resolve(zero, &calc).maybe_min(fixed_max))?
+    } else {
+        (is_open || !max.is_auto() && fixed_max.is_none()).then_some(zero)?
+    };
+    let inside = if box_sizing == BoxSizing::ContentBox { edges } else { 0.0 };
+    Some((limit? + inside).maybe_max(min.maybe_resolve(zero, &calc).maybe_add(inside)).max(edges))
 }
 
 /// The core set of styles that are shared between all CSS layout nodes
@@ -100,6 +125,19 @@ pub trait CoreStyle {
     #[inline(always)]
     fn is_compressible_replaced(&self) -> bool {
         false
+    }
+    /// Vellium: is it a form control with an intrinsic size?
+    #[inline(always)]
+    fn is_form_control(&self) -> bool {
+        false
+    }
+    /// Vellium: the least width of a compressible replaced element with a percentage in it.
+    /// `edges` are the widths of its padding and border.
+    fn compressed_width(&self, edges: f32, calc: impl Fn(CalcHandle, f32) -> f32) -> Option<f32> {
+        let sizes = [self.min_size().width, self.max_size().width];
+        self.is_compressible_replaced()
+            .then(|| compressed_width(self.is_form_control(), self.size().width, sizes, self.box_sizing(), edges, calc))
+            .flatten()
     }
     /// Is it a replaced element (image, video, canvas, ...)? Unlike other compressible replaced
     /// elements (form controls), an `auto`-sized replaced element is not stretched between its
@@ -981,6 +1019,10 @@ impl<S: CheapCloneStr> CoreStyle for Style<S> {
         self.item_is_replaced || self.item_is_compressible_replaced
     }
     #[inline(always)]
+    fn is_form_control(&self) -> bool {
+        self.item_is_compressible_replaced
+    }
+    #[inline(always)]
     fn is_replaced(&self) -> bool {
         self.item_is_replaced
     }
@@ -1083,6 +1125,10 @@ impl<T: CoreStyle> CoreStyle for &'_ T {
     #[inline(always)]
     fn is_compressible_replaced(&self) -> bool {
         (*self).is_compressible_replaced()
+    }
+    #[inline(always)]
+    fn is_form_control(&self) -> bool {
+        (*self).is_form_control()
     }
     #[inline(always)]
     fn is_replaced(&self) -> bool {

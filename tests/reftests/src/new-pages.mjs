@@ -68,7 +68,7 @@ function random(seed) {
 }
 
 /** A page with a container can crash Chromium, and the kinds for text have texts of their own. */
-const ONLY_WHEN_ASKED = ["container", "tabs", "clamp", "wrap", "caption", "breaks", "lines", "subgrid", "anchor", "shape", "blocks"];
+const ONLY_WHEN_ASKED = ["container", "tabs", "clamp", "wrap", "caption", "breaks", "lines", "subgrid", "anchor", "shape", "blocks", "fieldset", "field"];
 
 /** Kinds of styles. Each gives the declarations one box gets of it. */
 const KINDS = {
@@ -297,6 +297,10 @@ const KINDS = {
   },
   /** Has the kinds for text use blocks and tables as well, though no blocks in a span. */
   blocks: () => [],
+  /** Has fieldsets with a legend among the boxes. */
+  fieldset: () => [],
+  /** Has fields and buttons among the boxes. */
+  field: (r) => (r.chance(0.2) ? [`width: ${r.pick(["100%", "50%", "calc(50% + 10px)", "min-content"])}`] : []),
   /** How lines are placed and spaced. */
   lines(r) {
     const out = [];
@@ -344,12 +348,24 @@ export function generate(seed, only) {
     [style(), r.chance(0.3) ? "border-spacing: 0" : "", r.chance(0.2) ? "table-layout: fixed" : ""].filter(Boolean).join("; "),
     [...(kinds.includes("caption") ? Array.from({ length: r.pick([1, 1, 1, 2]) }, () => ["caption", style().replace(/display: [^;]*/g, ""), content(depth + 2)]) : []), ["tbody", "", Array.from({ length: r.int(1, 3) }, () => ["tr", "", Array.from({ length: r.int(1, 3) }, () => ["td", style().replace(/display: [^;]*/g, ""), content(depth + 2), spans()])])]],
   ];
+  const field = () => {
+    const tag = r.pick(["input", "input", "textarea", "button"]);
+    return [tag, style(), tag === "button" ? [text()] : [], tag === "input" ? [["value", r.pick(["", "text"])]] : []];
+  };
+  const fieldset = (depth) => {
+    const legend = ["legend", style(), content(depth + 2), r.chance(0.2) ? [["align", r.pick(["center", "right"])]] : []];
+    const inside = content(depth + 1);
+    inside.splice(r.chance(0.8) ? 0 : inside.length, 0, legend);
+    return ["fieldset", style(), inside];
+  };
   // Text kinds have more text and no blocks among it.
   const inText = most === 25 && !kinds.includes("blocks");
   const node = (depth, inSpan) => {
     if (inSpan) return ["span", style(), content(depth + 1, true)];
     if (inText) return [depth ? "span" : "div", style(), content(depth + 1)];
     if (kinds.includes("table") && depth < 3 && r.chance(0.25)) return table(depth);
+    if (kinds.includes("field") && r.chance(0.25)) return field();
+    if (kinds.includes("fieldset") && r.chance(0.3)) return fieldset(depth);
     const tag = r.pick(["div", "div", "div", "div", "span", "p"]);
     return [tag, style(), content(depth + 1, tag === "span" && kinds.includes("blocks"))];
   };

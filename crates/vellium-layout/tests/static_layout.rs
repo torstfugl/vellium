@@ -1564,7 +1564,7 @@ fn sizes_percentage_controls_and_legends_without_forcing_a_wider_track() {
     assert_eq!(find(&tree, field).border_box.size.width, 84.0);
     assert_eq!(find(&tree, end).border_box.origin.x, 92.0);
     assert_eq!(find(&tree, minimum).border_box.size.width, 100.0);
-    assert_eq!(find(&tree, legend).border_box.size.width, 72.0);
+    assert_eq!(find(&tree, legend).border_box.size.width, 76.0);
 }
 
 #[test]

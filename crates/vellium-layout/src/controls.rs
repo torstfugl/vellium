@@ -3,7 +3,7 @@
 use style::{
     selector_parser::PseudoElement,
     servo_arc::Arc,
-    values::computed::{Appearance, LineHeight},
+    values::computed::{Appearance, BorderSideWidth, LineHeight},
 };
 use taffy::{
     AvailableSpace, Baselines, Layout, LayoutInput, LayoutOutput, LayoutPartialTree, ResolveOrZero,
@@ -94,6 +94,29 @@ pub(crate) fn menu_style(document: &Document, owner: NodeId, mut css: Css) -> Cs
         Arc::make_mut(&mut css)
             .mutate_font()
             .set_line_height(LineHeight::Normal);
+    }
+    css
+}
+
+/// A checkbox or radio that the platform draws has no padding and no border.
+pub(crate) fn toggle_style(document: &Document, owner: NodeId, mut css: Css) -> Css {
+    let toggle = matches!(
+        document.input_kind(owner),
+        Some(InputKind::Checkbox | InputKind::Radio)
+    );
+    if toggle && *css.get_appearance() != Appearance::None {
+        let css = Arc::make_mut(&mut css);
+        let padding = css.mutate_padding();
+        padding.set_padding_top(style::Zero::zero());
+        padding.set_padding_right(style::Zero::zero());
+        padding.set_padding_bottom(style::Zero::zero());
+        padding.set_padding_left(style::Zero::zero());
+        let border = css.mutate_border();
+        let none = || BorderSideWidth(style::Zero::zero());
+        border.set_border_top_width(none());
+        border.set_border_right_width(none());
+        border.set_border_bottom_width(none());
+        border.set_border_left_width(none());
     }
     css
 }
@@ -569,13 +592,21 @@ pub(crate) fn compute(tree: &mut BoxTree<'_>, id: Id, input: LayoutInput) -> Lay
     let vertical_offset = if kind == Kind::Multiline || kind == Kind::List {
         0.0
     } else {
-        ((height - metrics.height) / 2.0).floor()
+        // Only the text of a field also sticks out at the top.
+        let least = if matches!(kind, Kind::Field(_)) {
+            f32::NEG_INFINITY
+        } else {
+            0.0
+        };
+        ((height - metrics.height) / 2.0).max(least)
     };
-    let baseline = top + vertical_offset + metrics.ascent;
+    // The text is drawn at whole pixels, but a line goes by where it would be.
+    let on_line = top + vertical_offset + metrics.ascent;
+    let baseline = top + vertical_offset.floor() + metrics.ascent;
     if kind != Kind::Multiline && kind != Kind::List {
         output.baselines = Baselines {
-            first: Some(baseline),
-            last: Some(baseline),
+            first: Some(on_line),
+            last: Some(on_line),
         };
     }
     if input.run_mode != RunMode::PerformLayout {

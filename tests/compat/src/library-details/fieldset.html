@@ -1,0 +1,22 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<!-- The box of a fieldset, with its legend on the border and what is around both. -->
+<meta charset=utf-8>
+<style>body{margin:0;font:16px/20px Liberation Sans}fieldset{margin:0 0 10px;padding:7px 8px 9px;border:0 solid red;min-width:0}legend{padding:0}</style><body><script>
+const out=[];for(const B of [1,10,40])for(const L of [20])for(const mt of [0,6,30])for(const mb of [0,6,30]){const f=document.createElement("fieldset");f.style.borderWidth=B+"px";f.innerHTML=`<legend style="margin:${mt}px 0 ${mb}px;height:${L}px">L</legend><p style="margin:5px 0">x</p>`;document.body.append(f);const t=f.getBoundingClientRect();const q=e=>{const r=e.getBoundingClientRect();return [r.y-t.y,r.height].map(v=>+v.toFixed(1))};out.push([B,mt,mb,"h",+t.height.toFixed(1),"leg",...q(f.children[0]),"p",...q(f.children[1])].join(" "))}
+const g=(html,w)=>{const d=document.createElement("div");d.style.cssText="width:300px";d.innerHTML=html;document.body.append(d);const t=d.firstElementChild.getBoundingClientRect();out.push(html.slice(0,90)+" => "+[t.width,t.height]+" | "+[...d.querySelectorAll("legend,p,b,i")].map(e=>{const r=e.getBoundingClientRect();return e.localName+[r.x-t.x,r.y-t.y,r.width,r.height].map(v=>+v.toFixed(1))}).join(" "))};
+g(`<fieldset style="border-width:2px"><legend align=center style="width:50px;height:20px"></legend></fieldset>`);
+g(`<fieldset style="border-width:2px"><legend align=right style="width:50px;height:20px"></legend></fieldset>`);
+g(`<fieldset style="border-width:2px" dir=rtl><legend style="width:50px;height:20px"></legend></fieldset>`);
+g(`<fieldset style="border-width:2px;text-align:center"><legend style="width:50px;height:20px"></legend></fieldset>`);
+g(`<fieldset style="border-width:2px;float:left"><legend style="width:50px;height:20px"></legend><p style="margin:0;width:20px">a</p></fieldset>`);
+g(`<fieldset style="border-width:2px;height:60px"><legend style="width:50px;height:20px"></legend><p style="margin:0;height:100%">a</p></fieldset>`);
+g(`<fieldset style="border-width:2px;height:10px"><legend style="width:50px;height:20px"></legend><p style="margin:0;height:100%">a</p></fieldset>`);
+g(`<fieldset style="border-width:2px;min-height:60px"><legend style="width:50px;height:20px"></legend></fieldset>`);
+g(`<fieldset style="border-width:2px;position:relative"><legend style="width:50px;height:20px"></legend><i style="position:absolute;left:0;top:0;width:5px;height:5px"></i><i style="position:absolute;width:5px;height:5px"></i></fieldset>`);
+g(`<fieldset style="border-width:2px;display:flex"><legend style="width:50px;height:20px"></legend><b style="width:20px;height:30px"></b><b style="flex:1;"></b></fieldset>`);
+g(`<fieldset style="border-width:2px;display:grid;grid-template-columns:1fr 1fr"><b style="height:30px"></b><legend style="width:50%;height:20px"></legend><b></b></fieldset>`);
+g(`<fieldset style="border-width:2px"><b style="display:inline-block;height:30px;width:9px"></b><legend style="float:left;width:50px;height:20px"></legend><legend style="width:50px;height:20px"></legend><legend style="width:50px;height:20px"></legend><b style="display:inline-block;height:30px;width:9px"></b></fieldset>`);
+g(`<fieldset style="border-width:2px;overflow:auto;height:60px"><legend style="width:50px;height:20px"></legend><p style="height:100px">a</p></fieldset>`);
+g(`<fieldset><legend style="width:25px">Abc</legend>text</fieldset>`);
+window.result=out;</script><fieldset style="all:revert;height:40px"><legend style="all:revert;height:20px;width:30px"></legend></fieldset>

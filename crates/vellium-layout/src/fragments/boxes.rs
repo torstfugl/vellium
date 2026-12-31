@@ -485,7 +485,12 @@ impl Emitter<'_, '_> {
                     Content::Table(table) => table
                         .borders(self.tree)
                         .map_or(FragmentContent::None, FragmentContent::Collapsed),
-                    _ => FragmentContent::None,
+                    _ => data
+                        .legend
+                        .as_ref()
+                        .map_or(FragmentContent::None, |legend| {
+                            FragmentContent::Legend(legend.gap)
+                        }),
                 };
                 let style = match &data.css {
                     Some(css) => self.paints.boxed(css, style),

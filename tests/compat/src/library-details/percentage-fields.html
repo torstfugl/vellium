@@ -1,0 +1,7 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<!-- Fields, buttons and images with a size in percent in boxes as wide as what is in them. -->
+<meta charset=utf-8>
+<style>body{margin:0}*{box-sizing:border-box}input,select,button,img{padding:0;border:0;margin:0;font-size:10px}.g{display:grid;grid-template-columns:min-content}.m{width:min-content}.b>*{display:block}.f{display:flex;width:min-content}.fl{float:left;clear:both}</style><script>
+const img=`<img src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='40' height='30'/>" `;
+addEventListener("load",()=>{const all=[];for(const c of ["g","m","m b","f","fl"])for(const t of ["<input ","<select ","<button ",img,"<textarea "])for(const s of ["width:100%","max-width:100%","width:100%;min-width:20px","width:100%;max-width:30px"]){const d=document.createElement("div");d.className=c;d.innerHTML=t+`style="${s}">`+(t[1]=="b"?"wide word</button>":t[1]=="s"?"<option>abc</option></select>":t[1]=="t"?"</textarea>":"");document.body.append(d);all.push([d,c,t,s])}setTimeout(()=>{window.result=all.map(([d,c,t,s])=>{const i=d.firstElementChild;const r=i.getBoundingClientRect(),q=d.getBoundingClientRect();return [c,t.slice(1,6),s,Math.round(r.width),Math.round(q.width)].join(" | ")})},0)})</script>

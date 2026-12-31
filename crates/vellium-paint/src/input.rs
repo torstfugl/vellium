@@ -85,6 +85,8 @@ pub enum FragmentContent {
     Svg(Arc<[SvgItem]>),
     /// The collapsed borders of a table, each as one side of a rectangle.
     Collapsed(Box<[(Rect, [BorderSide; 4])]>),
+    /// A fieldset with a legend on its border.
+    Legend(vellium_types::fragment::LegendGap),
     /// The cells of a table row or row group.
     Cells(Box<[crate::RoundedRect]>),
 }

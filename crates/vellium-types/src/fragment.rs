@@ -640,6 +640,25 @@ pub enum FragmentContent {
     Cells(Box<[CellArea]>),
     /// The collapsed borders of a table, over the backgrounds in it.
     Collapsed(Box<[CollapsedBorder]>),
+    /// A fieldset, whose legend covers a part of the border at its top.
+    Legend(LegendGap),
+}
+
+/// What a legend covers of the border of its fieldset, from the border box.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LegendGap {
+    /// How far below the top of the box the border and the backgrounds begin.
+    pub inset: f32,
+    /// How wide the border at the top is drawn. For what is in the box it
+    /// reaches down to the end of the legend.
+    pub border: f32,
+    pub left: f32,
+    pub width: f32,
+    /// How far down it goes.
+    pub height: f32,
+    /// How far what is in the box without the legend reaches, from where that
+    /// begins. Only this counts for the scroll size, but the legend scrolls too.
+    pub content: Size,
 }
 
 /// A piece of the collapsed borders from the border box of the table.

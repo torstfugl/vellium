@@ -963,6 +963,16 @@ struct ItemBuilder<'a, 'tree> {
     will_move: bool,
 }
 
+/// The box that the border, the backgrounds and the shadows go by.
+fn decorated(fragment: &Fragment) -> Rect {
+    let mut area = fragment.border_box;
+    if let FragmentContent::Legend(gap) = fragment.content {
+        area.origin.y += gap.inset;
+        area.size.height -= gap.inset;
+    }
+    area
+}
+
 impl<'a, 'tree> ItemBuilder<'a, 'tree> {
     fn new(
         paint: &'tree PaintFragment,
@@ -988,7 +998,7 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
             scroll: paint.content.scroll,
             slot,
             mask_slot: 1 << 30,
-            decoration: RoundedRect::new(fragment.border_box, fragment.style.radii),
+            decoration: RoundedRect::new(decorated(fragment), fragment.style.radii),
             will_move: paint.will_move,
         }
     }
@@ -1046,10 +1056,10 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
     fn area(&self, area: BoxArea) -> RoundedRect {
         match area {
             BoxArea::Border | BoxArea::Text => self.decoration,
-            BoxArea::Padding => self.decoration.inset(self.fragment.border),
+            BoxArea::Padding => self.decoration.inset(self.border_widths()),
             BoxArea::Content => self
                 .decoration
-                .inset(add_edges(self.fragment.border, self.fragment.padding)),
+                .inset(add_edges(self.border_widths(), self.fragment.padding)),
         }
     }
 
@@ -1085,8 +1095,39 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
         if let Some((image, area, pixel)) = &style.border_image {
             self.border_image(image, *area, *pixel);
         } else if style.border.iter().any(|side| side.visible()) {
-            self.border(shape, style.border);
+            let FragmentContent::Legend(gap) = self.fragment.content else {
+                self.border(shape, style.border);
+                return;
+            };
+            // All of it but where the legend is.
+            let [left, top] = [shape.rect.origin.x, shape.rect.origin.y - gap.inset];
+            let [start, end] = [left + gap.left, left + gap.left + gap.width];
+            let right = left + shape.rect.size.width;
+            let bottom = shape.rect.origin.y + shape.rect.size.height;
+            let below = top + gap.height;
+            let around = self.refs;
+            for [x, y, right, bottom] in [
+                [left, top, start, bottom],
+                [start.max(left), below, end.min(right), bottom],
+                [end, top, right, bottom],
+            ] {
+                if x < right && y < bottom {
+                    let part = Rect::new(x, y, right - x, bottom - y);
+                    self.refs = self.properties.add_clip(around, ClipShape::Rect(part));
+                    self.border(shape, style.border);
+                }
+            }
+            self.refs = around;
         }
+    }
+
+    /// The widths of the border as it is drawn.
+    fn border_widths(&self) -> [f32; 4] {
+        let mut widths = self.fragment.border;
+        if let FragmentContent::Legend(gap) = self.fragment.content {
+            widths[0] = gap.border;
+        }
+        widths
     }
 
     fn border_image(
@@ -1399,7 +1440,8 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
             FragmentContent::None
             | FragmentContent::Late
             | FragmentContent::Cells(_)
-            | FragmentContent::Collapsed(_) => {}
+            | FragmentContent::Collapsed(_)
+            | FragmentContent::Legend(_) => {}
             FragmentContent::EditingRect(color) => {
                 let rect = fragment.border_box;
                 self.push(

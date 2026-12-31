@@ -234,6 +234,11 @@ fn check_cases(cases: &str) {
         if has_other_fonts && !markup.contains("width: 1px") {
             continue;
         }
+        // Text fields are as wide as the font that the system has for them says.
+        let has_fields = markup.contains("<input style") || markup.contains("<textarea");
+        if !cfg!(target_os = "linux") && has_fields {
+            continue;
+        }
         let (_, texts) = parse(&mut fixture, markup);
         let elements = (BODY + 1..=fixture.next).filter(|node| !texts.contains(node));
         let nodes: Vec<_> = elements.chain(texts.iter().copied()).collect();
@@ -430,6 +435,11 @@ fn inline_boxes_reach_over_justified_text() {
 #[test]
 fn widths_by_content_limit_boxes_as_in_chromium() {
     check_cases(include_str!("limits.jsonl"));
+}
+
+#[test]
+fn legends_stand_on_the_border_of_a_fieldset() {
+    check_cases(include_str!("fieldsets.jsonl"));
 }
 
 #[test]

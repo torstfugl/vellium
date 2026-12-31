@@ -810,6 +810,50 @@ fn a_table_draws_its_collapsed_borders_over_the_backgrounds_in_it() {
 }
 
 #[test]
+fn the_border_of_a_fieldset_leaves_out_its_legend() {
+    let side = BorderSide {
+        width: 2.0,
+        style: BorderStyle::Solid,
+        color: crate::PaintColor::srgb([1.0; 4]),
+        current_color: false,
+    };
+    let style = PaintValues {
+        border: [side; 4],
+        ..ink()
+    };
+    let mut fieldset = fragment(2, Some(1), &[], style);
+    // What is in the box begins below the legend.
+    fieldset.border = [20.0, 2.0, 2.0, 2.0];
+    fieldset.content = FragmentContent::Legend(vellium_types::fragment::LegendGap {
+        inset: 9.0,
+        border: 2.0,
+        left: 14.0,
+        width: 30.0,
+        height: 20.0,
+        content: Size::default(),
+    });
+    let tree = tree([fragment(1, None, &[2], PaintValues::default()), fieldset]);
+    let frame = build_resolved_frame(&tree, &Mirror::default(), ResourceSeq(0)).unwrap();
+    let mut items = frame.display_list.iter();
+    // The background begins with the border, in the middle of the legend.
+    let shape = Rect::new(0.0, 9.0, 100.0, 91.0);
+    assert_eq!(items.next().unwrap().bounds, shape);
+    let clips = &frame.property_trees.clips;
+    let borders: Vec<_> = items
+        .map(|item| {
+            assert_eq!((ring_widths(item), item.bounds), ([2.0; 4], shape));
+            clips[item.properties.clip.0 as usize].shape.clone()
+        })
+        .collect();
+    let around = [
+        Rect::new(0.0, 0.0, 14.0, 100.0),
+        Rect::new(14.0, 20.0, 30.0, 80.0),
+        Rect::new(44.0, 0.0, 56.0, 100.0),
+    ];
+    assert_eq!(borders, around.map(|part| Some(ClipShape::Rect(part))));
+}
+
+#[test]
 fn perspective_hit_testing_projects_onto_the_transformed_quad() {
     let tree = tree([
         fragment(1, None, &[2], PaintValues::default()),

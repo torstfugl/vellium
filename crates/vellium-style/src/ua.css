@@ -8,6 +8,14 @@ div, dl, dt, fieldset, figcaption, figure, footer, form, h1, h2, h3, h4, h5,
 h6, header, hgroup, hr, legend, main, menu, nav, ol, p, pre, section, summary,
 ul { display: block; }
 
+fieldset {
+  min-inline-size: min-content;
+  margin-inline: 2px;
+  padding-block: 0.35em 0.625em;
+  padding-inline: 0.75em;
+  border: 2px groove #efefef;
+}
+legend { padding-inline: 2px; }
 head, base, datalist, link, meta, script, style, template, title { display: none; }
 noscript { display: none !important; }
 slot { display: contents; }

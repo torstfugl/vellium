@@ -1092,14 +1092,8 @@ fn generate_item_list(
             let is_block = child_style.is_block();
             let is_table = child_style.is_table();
             let is_compressible_replaced = child_style.is_compressible_replaced();
-            let min_content_width_cap = if is_compressible_replaced {
-                let calc = |val, basis| tree.calc(val, basis);
-                let width = child_style.size().width.maybe_resolve(Some(0.0), calc);
-                let max_width = child_style.max_size().width.maybe_resolve(Some(0.0), calc);
-                width.map_or(max_width, |width| Some(width.maybe_min(max_width))).maybe_add(box_sizing_adjustment.width)
-            } else {
-                None
-            };
+            let min_content_width_cap =
+                child_style.compressed_width(pb_sum.width, |val, basis| tree.calc(val, basis));
             let is_scroll_container = overflow.x.is_scroll_container() || overflow.y.is_scroll_container();
             let contain = child_style.contain();
 

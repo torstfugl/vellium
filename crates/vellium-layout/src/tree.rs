@@ -142,8 +142,7 @@ pub(crate) struct BoxNode {
     pub restyled: bool,
     /// Whether the marker of a list item around it went to a line in here.
     pub hangs_marker: bool,
-    /// A button, which stands on the line with its content box if it has no text.
-    pub button: bool,
+    pub footing: Footing,
     /// The update that built this box or last kept it in a rebuilt parent.
     pub epoch: u32,
     /// The update that built it.
@@ -151,6 +150,20 @@ pub(crate) struct BoxNode {
     /// Built, but not yet linked to its parent, or no longer.
     pub fresh: bool,
     pub emission: Emission,
+}
+
+/// What of a box stands on the baseline of a line.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum Footing {
+    /// The last line in it, or else the bottom of its margin.
+    #[default]
+    Text,
+    /// The same with a button, but without text the bottom of its content.
+    Button,
+    /// The bottom of the box itself, as for a slider.
+    Border,
+    /// The bottom of its margin, whatever is in it, as for a bar.
+    Margin,
 }
 
 /// The parts of a [`BoxNode`] that few boxes have. To write one of them, even if
@@ -194,6 +207,8 @@ pub(crate) struct RareParts {
     pub subgrid: Option<Rc<Subgrid>>,
     /// What an out-of-flow box goes by that others give a place.
     pub anchored: Option<Box<Anchored>>,
+    /// What a fieldset knows of the legend on its border, its first child.
+    pub legend: Option<Box<crate::fieldset::Legend>>,
 }
 
 impl RareParts {
@@ -221,6 +236,7 @@ impl RareParts {
         limits: None,
         subgrid: None,
         anchored: None,
+        legend: None,
     };
     const NONE: &Self = &Self::EMPTY;
 }
@@ -564,12 +580,14 @@ impl<'a> BoxTree<'a> {
         }
     }
 
-    /// The boxes Taffy lays out in `id`: its segments, or else its children.
+    /// The boxes Taffy lays out in `id`: its segments, or else its children
+    /// but the legend of a fieldset.
     pub fn layout_children(&self, id: Id) -> &[Id] {
         let node = &self[id];
-        node.stack
-            .as_ref()
-            .map_or(&node.children, |stack| &stack.top)
+        node.stack.as_ref().map_or(
+            &node.children[usize::from(node.legend.is_some())..],
+            |stack| &stack.top,
+        )
     }
 
     /// The table around a cell, a row or a row group.
@@ -771,7 +789,7 @@ impl<'a> BoxTree<'a> {
             in_inline: false,
             restyled: false,
             hangs_marker: false,
-            button: false,
+            footing: Footing::default(),
             epoch,
             built: epoch,
             fresh: true,

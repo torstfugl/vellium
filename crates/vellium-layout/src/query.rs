@@ -14,8 +14,8 @@ use vellium_types::{
     NodeId, Point, Rect, Size,
     engine::BoxMetrics,
     fragment::{
-        DisplayKind, Edges, Fragment, FragmentId, FragmentKind, FragmentTree, GeometryBox,
-        Position2D, PositionKind, PropertyValues, ScrollFrame, StickyConstraints,
+        DisplayKind, Edges, Fragment, FragmentContent, FragmentId, FragmentKind, FragmentTree,
+        GeometryBox, Position2D, PositionKind, PropertyValues, ScrollFrame, StickyConstraints,
     },
 };
 
@@ -807,6 +807,18 @@ impl<'a> Geometry<'a> {
             (_, true) => round(all),
             _ => round(inside),
         };
+        // The legend counts as border for what is in a fieldset only.
+        let border_top = match &first.content {
+            FragmentContent::Legend(gap) => gap.border,
+            _ => first.border.top,
+        };
+        let is_field = self.document.is_text_control(owner)
+            && self.document.html_element(owner) == Some("input");
+        let field_padding = if is_field {
+            first.padding
+        } else {
+            Edges::default()
+        };
         let client = if html_root || quirks_body {
             let viewport = self.viewport();
             let mut rect = viewport.border_box;
@@ -832,6 +844,9 @@ impl<'a> Geometry<'a> {
             rect
         } else {
             let mut rect = usable_padding_box(first);
+            // The text of a field scrolls between the paddings at its sides.
+            rect.origin.x += field_padding.left;
+            rect.size.width -= field_padding.left + field_padding.right;
             if collapses {
                 // What a table scrolls starts inside of its shared borders and
                 // reaches over those at the end.
@@ -870,18 +885,26 @@ impl<'a> Geometry<'a> {
         let right = past(scroll.max_x(), client.max_x(), scrolls || !rtl);
         let top = past(client.origin.y, scroll.origin.y, scrolls);
         let bottom = past(scroll.max_y(), client.max_y(), true);
+        let (right, bottom) = match &first.content {
+            FragmentContent::Legend(gap) => (
+                right.min(past(gap.content.width, client.size.width, true)),
+                past(gap.content.height, client.size.height, true),
+            ),
+            _ => (right, bottom),
+        };
         BoxMetrics {
             offset_parent,
             offset_top: round(top_left.y - origin.y),
             offset_left: round(top_left.x - origin.x),
             offset_width: round(bounds.size.width),
             offset_height: round(bounds.size.height),
-            client_top: if inline { 0 } else { round(first.border.top) },
+            client_top: if inline { 0 } else { round(border_top) },
             client_left: if inline {
                 0
             } else {
                 round(
                     first.border.left
+                        + field_padding.left
                         + first
                             .scroll
                             .as_deref()
@@ -889,7 +912,10 @@ impl<'a> Geometry<'a> {
                 )
             },
             client_width: client_size(client.size.width, first.border_box.size.width),
-            client_height: client_size(client.size.height, first.border_box.size.height),
+            client_height: client_size(
+                client.size.height + first.border.top - border_top,
+                first.border_box.size.height,
+            ),
             scroll_width: if inline {
                 0
             } else {
@@ -898,7 +924,9 @@ impl<'a> Geometry<'a> {
             scroll_height: if inline {
                 0
             } else {
-                round(top + client.size.height + bottom)
+                // The line of a field that is too low for it does not scroll.
+                let beyond = if is_field { 0.0 } else { top + bottom };
+                round(client.size.height + beyond)
             },
         }
     }
@@ -1198,7 +1226,8 @@ pub(crate) fn computed_style(
         return String::new();
     };
     let css = if pseudo.is_none() {
-        crate::controls::menu_style(document, owner, css)
+        let css = crate::controls::menu_style(document, owner, css);
+        crate::controls::toggle_style(document, owner, css)
     } else {
         css
     };

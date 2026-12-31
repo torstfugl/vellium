@@ -692,6 +692,15 @@ fn radii(corners: [css::Position2D; 4], size: Size) -> [Size; 4] {
 }
 
 /// `border` is the fragment's border box in the document's space.
+/// The widths of a border as it is drawn.
+fn drawn_border(fragment: &css::Fragment) -> [f32; 4] {
+    let mut widths = edges(fragment.border);
+    if let css::FragmentContent::Legend(gap) = &fragment.content {
+        widths[0] = gap.border;
+    }
+    widths
+}
+
 fn style(fragment: &css::Fragment, border: Rect, active: bool, dpr: f64) -> input::PaintValues {
     use css::DisplayKind as D;
     let style = &fragment.style;
@@ -749,13 +758,13 @@ fn style(fragment: &css::Fragment, border: Rect, active: bool, dpr: f64) -> inpu
             .collect(),
         border_image: box_paint.border_image.clone().map(|image| {
             let border = strip(box_paint.strip, border);
-            let area = crate::border_image::area(&image, border, edges(fragment.border));
+            let area = crate::border_image::area(&image, border, drawn_border(fragment));
             (image, area, (1.0 / dpr) as f32)
         }),
         radii: radii(box_paint.radii, border.size),
         border: std::array::from_fn(|i| BorderSide {
             current_color: edges(box_paint.border_current_color)[i],
-            ..border_side(edges(box_paint.border)[i], edges(fragment.border)[i])
+            ..border_side(edges(box_paint.border)[i], drawn_border(fragment)[i])
         }),
         outline: (box_paint.outline.width > 0.0).then(|| input::Outline {
             side: border_side(box_paint.outline.side, box_paint.outline.width),
@@ -937,6 +946,7 @@ fn content(
         )),
         css::FragmentContent::None => input::FragmentContent::None,
         css::FragmentContent::Late => input::FragmentContent::Late,
+        css::FragmentContent::Legend(gap) => input::FragmentContent::Legend(*gap),
         css::FragmentContent::Collapsed(borders) => {
             let start = border.origin;
             let borders = borders.iter().map(|border| {

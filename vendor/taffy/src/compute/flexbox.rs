@@ -35,6 +35,8 @@ struct FlexItem {
 
     /// Vellium: whether the item is a table
     is_table: bool,
+    /// Vellium: the least width of an image or a field with a percentage of an unknown width
+    compressed_width: Option<f32>,
 
     /// The order of the node relative to it's siblings
     order: u32,
@@ -879,6 +881,8 @@ fn generate_anonymous_flex_items(
             FlexItem {
                 node: child,
                 is_table: child_style.is_table(),
+                compressed_width: child_style
+                    .compressed_width((padding + border).horizontal_axis_sum(), |val, basis| tree.calc(val, basis)),
                 order: index as u32,
                 size: child_style
                     .size()
@@ -1660,7 +1664,12 @@ fn determine_container_main_size(
                         let max_main_size =
                             style_max.maybe_min(flex_basis_max).or(flex_basis_max).unwrap_or(f32::INFINITY);
 
+                        let compressed = item.compressed_width.filter(|_| {
+                            constants.is_row && available_space.width == AvailableSpace::MinContent
+                        });
                         let content_contribution = match (min_main_size, style_preferred, max_main_size) {
+                            _ if compressed.is_some() => compressed.unwrap_or(0.0) + margin_sum,
+
                             // If the clamping values are such that max <= min, then we can avoid the expensive step of computing the content size
                             // as we know that the clamping values will override it anyway
                             (min, Some(pref), max) if max <= min || max <= pref => pref.min(max).max(min) + margin_sum,

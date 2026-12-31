@@ -169,6 +169,7 @@ impl LayoutPartialTree for BoxTree<'_> {
     }
     fn set_unrounded_layout(&mut self, id: Id, layout: &Layout) {
         let old = std::mem::replace(&mut self[id].layout, *layout);
+        self.include_legend(id);
         if !self.anchors.is_used() {
             return;
         }
@@ -314,6 +315,23 @@ impl BoxTree<'_> {
     pub(crate) fn compute_uncached(
         &mut self,
         id: Id,
+        input: LayoutInput,
+        block: Option<&mut BlockContext<'_>>,
+    ) -> LayoutOutput {
+        if self[id].legend.is_some()
+            && self[id].style.display != Display::None
+            && input.run_mode != taffy::RunMode::PerformHiddenLayout
+        {
+            // It has a context of its own, so floats around it stay outside.
+            return self
+                .compute_fieldset(id, input, |tree, input| tree.compute_box(id, input, None));
+        }
+        self.compute_box(id, input, block)
+    }
+
+    fn compute_box(
+        &mut self,
+        id: Id,
         mut input: LayoutInput,
         block: Option<&mut BlockContext<'_>>,
     ) -> LayoutOutput {
@@ -443,6 +461,7 @@ impl BoxTree<'_> {
             if matches!(tree[id].content, Content::Container) {
                 tree.measure_scrolled(id, input.parent_size.width, &mut output);
             }
+            tree.add_legend(id, &mut output);
             tree.reach_moved_children(id, input.parent_size.width, &mut output);
             taffy::compute_oof_layout(tree, id, &mut output);
             if matches!(display, Display::Block | Display::FlowRoot)
@@ -464,12 +483,11 @@ impl BoxTree<'_> {
                     {
                         return None;
                     }
-                    if child.style.overflow.y != taffy::Overflow::Visible {
+                    if child.style.overflow.y.is_scroll_container() {
                         // A block that scrolls has it at its bottom margin edge.
                         let layout = &child.layout;
                         let end = layout.location.y + layout.size.height + layout.margin.bottom;
-                        return (child.style.overflow.y.is_scroll_container()
-                            && child.style.display != Display::Flex
+                        return (child.style.display != Display::Flex
                             && child.style.display != Display::Grid)
                             .then_some(end);
                     }

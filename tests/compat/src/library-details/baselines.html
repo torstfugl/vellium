@@ -1,0 +1,6 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<!-- The baseline of inline boxes that scroll or clip. -->
+<meta charset=utf-8>
+<style>body{margin:0;font:14px/20px Liberation Sans}*{box-sizing:border-box}input{font:inherit;margin:0}.a{height:32px;border:1px solid}.a input{height:30px;padding:4px 0;line-height:22px}</style><script>
+const o=[];for(const d of ["inline-flex","inline-grid","inline-block","inline-table"])for(const v of ["visible","hidden","auto","clip"])for(const c of ["<input value=1>","text","<div>x</div><div>y</div>"])o.push([d,v,c]);addEventListener("load",()=>{window.result=o.map(([d,v,c])=>{const p=document.createElement("div");p.innerHTML=`<span class=a style="display:${d};overflow:${v}">${c}</span>`;document.body.append(p);const r=p.getBoundingClientRect();return [d,v,c.slice(0,6),r.height,p.firstChild.getBoundingClientRect().y-r.y].join(" ")})})</script>

@@ -13,8 +13,9 @@ use style::{
 };
 use taffy::prelude::TaffyAuto;
 use taffy::{
-    AvailableSpace, Baselines, BlockContext, BlockPlace, Layout, LayoutBlockContainer, LayoutInput,
-    LayoutOutput, LayoutPartialTree, OofCandidates, Rect, ResolveOrZero, RunMode, Size,
+    AvailableSpace, Baselines, BlockContext, BlockPlace, CoreStyle, Display, Layout,
+    LayoutBlockContainer, LayoutInput, LayoutOutput, LayoutPartialTree, OofCandidates, Rect,
+    ResolveOrZero, RunMode, Size,
 };
 use vellium_text::{EditText, Fonts, TextBrush, TextPositions, WrapStyle};
 use vellium_types::{NodeId, fragment::TextRange};
@@ -26,7 +27,7 @@ use crate::{
     relative::{Mover, Relative},
     shaping::{self, Paragraph, RunStyles, ShapingCache, ShapingStyle, Span},
     sources::{Source, Sources},
-    tree::{BoxTree, Content},
+    tree::{BoxTree, Content, Footing},
 };
 
 pub(crate) enum Token {
@@ -2061,7 +2062,7 @@ impl BoxTree<'_> {
                 ..LayoutInput::HIDDEN
             };
             if style.size.width == taffy::Dimension::AUTO
-                && !style.item_is_replaced
+                && !style.is_compressible_replaced()
                 && let AvailableSpace::Definite(width) = available.width
             {
                 constraints.available_space.width = AvailableSpace::MinContent;
@@ -2078,14 +2079,19 @@ impl BoxTree<'_> {
                 // That layout replaces this one, and this size stays known.
                 self.compute_child_layout(child, constraints);
             }
-            let visible_overflow = matches!(self[child].content, Content::Control(_))
-                || self[child].button
-                || (style.overflow.x == taffy::Overflow::Visible
-                    && style.overflow.y == taffy::Overflow::Visible);
+            // Only an inline block that scrolls stands on the line with its
+            // bottom edge.
+            let has_baseline = !matches!(
+                self[child].content,
+                Content::Container | Content::Replaced(_)
+            ) || self[child].footing == Footing::Button
+                || matches!(style.display, Display::Flex | Display::Grid)
+                || !(style.overflow.x.is_scroll_container()
+                    || style.overflow.y.is_scroll_container());
             // A size-only Taffy pass can omit an inline block's natural
             // baseline. Grid track sizing needs the same baseline used by
             // final layout, or it measures a taller line at the margin edge.
-            constraints.run_mode = if visible_overflow
+            constraints.run_mode = if has_baseline
                 && matches!(
                     self[child].content,
                     Content::Container | Content::Table(_) | Content::Captioned
@@ -2095,7 +2101,15 @@ impl BoxTree<'_> {
                 input.run_mode
             };
             constraints.available_space = available;
-            let computed = self.compute_child_layout(child, constraints);
+            let mut computed = self.compute_child_layout(child, constraints);
+            if available.width == AvailableSpace::MinContent && style.is_compressible_replaced() {
+                let resolve = |calc, basis| self.calcs.resolve(calc, basis);
+                let edges = style.padding.resolve_or_zero(None, resolve)
+                    + style.border.resolve_or_zero(None, resolve);
+                if let Some(width) = style.compressed_width(edges.horizontal_axis_sum(), resolve) {
+                    computed.size.width = width;
+                }
+            }
             // The other boxes were also asked for their least and greatest width.
             if constraints.run_mode != input.run_mode && crate::css::takes_part_of_width(&style) {
                 self[child].cache.keep_measured();
@@ -2153,15 +2167,20 @@ impl BoxTree<'_> {
             }
             let mut baseline = self[child]
                 .inline_block_baseline(computed.baselines)
-                .filter(|_| visible_overflow)
+                .filter(|_| has_baseline)
                 .map(|baseline| baseline + margin.top);
             let height = (computed.size.height + margin.top + margin.bottom).max(0.0);
             let resolve = |calc, basis| self.calcs.resolve(calc, basis);
-            if baseline.is_none() && self[child].button {
-                // One with an icon that is a block, for example.
-                let below = style.padding.bottom.resolve_or_zero(basis, resolve)
-                    + style.border.bottom.resolve_or_zero(basis, resolve);
-                baseline = Some(margin.top + computed.size.height - below);
+            match self[child].footing {
+                Footing::Text => {}
+                Footing::Button => {
+                    // One with an icon that is a block, for example.
+                    let below = style.padding.bottom.resolve_or_zero(basis, resolve)
+                        + style.border.bottom.resolve_or_zero(basis, resolve);
+                    baseline = baseline.or(Some(margin.top + computed.size.height - below));
+                }
+                Footing::Border => baseline = Some(margin.top + computed.size.height),
+                Footing::Margin => baseline = None,
             }
             let css = self[child].css.clone().expect("atomic inline style");
             let around = object.around.as_ref();

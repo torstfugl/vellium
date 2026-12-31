@@ -18,7 +18,7 @@ use crate::{
     anchored::{Anchored, is_anchored, is_noted},
     inline::{AlignedIn, Grouped, Inline, Mark, Token, goes_by_height},
     relative::Mover,
-    tree::{BoxTree, Content, Replacement},
+    tree::{BoxTree, Content, Footing, Replacement},
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -235,13 +235,14 @@ impl<'a, 'b> Builder<'a, 'b> {
     }
 
     fn new_box_inside(&mut self, owner: NodeId, css: Css) -> Id {
+        let css = crate::controls::toggle_style(self.document, owner, css);
         let mut style = Rc::get_mut(&mut self.tree.calcs)
             .expect("styles are projected before layout")
             .style(&css);
         if let Some(plan) =
             crate::controls::build(self.document, self.cascade, self.tree.fonts, owner, &css)
         {
-            style.item_is_replaced = true;
+            style.item_is_compressible_replaced = true;
             if style.min_size.width.is_auto()
                 && matches!(
                     style.size.width.expand(),
@@ -304,27 +305,13 @@ impl<'a, 'b> Builder<'a, 'b> {
                 Content::Replaced(Box::new((size, replacement))),
             );
         }
-        if style.size.width == Dimension::AUTO
-            && self.document.html_element(owner) == Some("legend")
-            && self.document.parent(owner).is_some_and(|parent| {
-                self.document.html_element(parent) == Some("fieldset")
-                    && self
-                        .document
-                        .children(parent)
-                        .unwrap_or_default()
-                        .iter()
-                        .copied()
-                        .find(|&child| {
-                            self.document.html_element(child) == Some("legend")
-                                && self.document.computed_style(child).is_some_and(|style| {
-                                    !style.get_display().is_none()
-                                        && !style.get_box().position.is_absolutely_positioned()
-                                })
-                        })
-                        == Some(owner)
-            })
-        {
+        let is_fieldset = self.document.html_element(owner) == Some("fieldset");
+        let is_legend = crate::fieldset::is_rendered_legend(self.document, owner);
+        if is_legend && style.size.width == Dimension::AUTO {
             style.size.width = Dimension::fit_content();
+        }
+        if (is_fieldset || is_legend) && style.display == Display::Block {
+            style.display = Display::FlowRoot;
         }
         let inner = style.display;
         let id = self.tree.add(
@@ -335,7 +322,12 @@ impl<'a, 'b> Builder<'a, 'b> {
             Content::Container,
         );
         self.tree[id].hangs_marker = !self.markers.is_empty();
-        self.tree[id].button = self.document.html_element(owner) == Some("button");
+        self.tree[id].footing = match self.document.html_element(owner) {
+            Some("button") => Footing::Button,
+            Some("input") => Footing::Border,
+            Some("progress" | "meter") => Footing::Margin,
+            _ => Footing::Text,
+        };
         if css.get_display().inside() == DisplayInside::Table {
             let children = self.table_children(owner);
             self.make_table(id, owner, children);
@@ -371,6 +363,9 @@ impl<'a, 'b> Builder<'a, 'b> {
                         .map_or(0, |style| *style.get_order())
                 });
                 self.tree[id].children = children;
+            }
+            if is_fieldset {
+                self.tree.set_legend(id, self.document);
             }
             self.append_backdrop(id, owner);
         }
@@ -695,13 +690,8 @@ impl<'a, 'b> Builder<'a, 'b> {
             || tokens.iter().any(Token::is_content)
     }
 
-    /// Form controls are atomic, but normal grid alignment stretches them
-    /// like other boxes. Real replaced content keeps its size.
+    /// Fits a finished child into the box around it.
     pub fn fit_into(&mut self, child: Id, parent: Id) {
-        if matches!(self.tree[child].content, Content::Control(_)) {
-            let stretches = self.tree[parent].style.display == taffy::Display::Grid;
-            Rc::make_mut(&mut self.tree[child].style).item_is_replaced = !stretches;
-        }
         self.float_in(child, parent, self.lets_float(parent));
     }
 

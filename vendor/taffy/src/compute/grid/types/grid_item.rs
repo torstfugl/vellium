@@ -7,7 +7,7 @@ use crate::compute::common::table::{hold_table_height, hold_table_width};
 use crate::compute::grid::OriginZeroLine;
 use crate::geometry::AbstractAxis;
 use crate::geometry::{InBothAbsAxis, Line, Point, Rect, Size};
-use crate::style::CalcHandle;
+use crate::style::{CalcHandle, compressed_width};
 use crate::style::{AlignItems, AlignSelf, AvailableSpace, Dimension, LengthPercentageAuto, Overflow};
 use crate::style_helpers::{TaffyMinContent, TaffyZero};
 use crate::tree::{
@@ -57,6 +57,8 @@ pub(in super::super) struct GridItem {
     /// Is it a compressible replaced element?
     /// https://drafts.csswg.org/css-sizing-3/#min-content-zero
     pub is_compressible_replaced: bool,
+    /// Vellium: whether that is a form control
+    pub is_form_control: bool,
     /// Whether the item is a replaced element. Such items are not stretched by `normal` alignment.
     pub is_replaced: bool,
     /// Vellium: whether the item is a table
@@ -151,6 +153,7 @@ impl GridItem {
             row: UNPLACED,
             column: UNPLACED,
             is_compressible_replaced: style.is_compressible_replaced(),
+            is_form_control: style.is_form_control(),
             is_replaced: style.is_replaced(),
             is_table: style.is_table(),
             overflow: style.overflow(),
@@ -689,7 +692,7 @@ impl GridItem {
         // Spec:
         // https://www.w3.org/TR/css-grid-1/#grid-item-sizing
         // https://www.w3.org/TR/css-grid-1/#algo-overview
-        tree.measure_child_size(
+        let size = tree.measure_child_size(
             self.node,
             known_dimensions,
             grid_area_size,
@@ -704,7 +707,21 @@ impl GridItem {
             SizingMode::InherentSize,
             axis.as_abs_naive(),
             Line::FALSE,
-        )
+        );
+        // Vellium: percentages of a width that is not known yet do not keep a compressible replaced
+        // element, such as an input, from getting narrow.
+        if axis == AbstractAxis::Inline
+            && self.is_compressible_replaced
+            && available_space.width.or(grid_area_size.width).is_none()
+        {
+            let calc = |val, basis| tree.calc(val, basis);
+            let edges = self.padding.resolve_or_zero(None, calc) + self.border.resolve_or_zero(None, calc);
+            let limits = [self.min_size.width, self.max_size.width];
+            let edges = edges.horizontal_axis_sum();
+            return compressed_width(self.is_form_control, self.size.width, limits, self.box_sizing, edges, calc)
+                .unwrap_or(size);
+        }
+        size
     }
 
     /// Retrieve the item's min content contribution from the cache or compute it using the provided parameters
