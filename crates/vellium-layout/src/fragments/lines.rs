@@ -952,22 +952,34 @@ impl Emitter<'_, '_> {
     /// of it. `strips` has the owner of each piece, whether that goes from
     /// the right to the left, and the width of the piece.
     fn join_pieces(&mut self, strips: &[(NodeId, bool, f32)], placed: &[Placed]) {
-        for &(owner, rtl, _) in strips {
-            let widths: Vec<_> = (strips.iter())
-                .filter(|strip| strip.0 == owner)
-                .map(|strip| strip.2)
-                .collect();
-            if widths.len() < 2 {
-                continue;
+        #[derive(Default)]
+        struct Pieces {
+            rtl: bool,
+            widths: Vec<f32>,
+            ids: Vec<FragmentId>,
+        }
+        let mut owners = FxHashMap::<NodeId, Pieces>::default();
+        for &(owner, rtl, width) in strips {
+            let pieces = owners.entry(owner).or_default();
+            pieces.rtl = rtl;
+            pieces.widths.push(width);
+        }
+        owners.retain(|_, pieces| pieces.widths.len() > 1);
+        if owners.is_empty() {
+            return;
+        }
+        for placed in placed {
+            let fragment = &self.fragments.nodes[&placed.id];
+            if fragment.kind == FragmentKind::Box
+                && let Some(pieces) = owners.get_mut(&fragment.owner)
+            {
+                pieces.ids.push(placed.id);
             }
+        }
+        for Pieces { rtl, widths, ids } in owners.into_values() {
             let total: f32 = widths.iter().sum();
-            let pieces = placed.iter().map(|placed| placed.id).filter(|id| {
-                let fragment = &self.fragments.nodes[id];
-                fragment.owner == owner && fragment.kind == FragmentKind::Box
-            });
-            let pieces: Vec<_> = pieces.collect();
             let mut before = 0.0;
-            for (id, width) in pieces.into_iter().zip(widths) {
+            for (id, width) in ids.into_iter().zip(widths) {
                 let start = if rtl { total - before - width } else { before };
                 before += width;
                 let strip = Some([start, total]);
