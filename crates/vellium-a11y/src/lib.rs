@@ -106,6 +106,7 @@ fn properties(
                 | Role::MenuItemRadio
                 | Role::DisclosureTriangle
                 | Role::Tab
+                | Role::ColorWell
         )
     {
         node.add_action(Action::Click);
@@ -245,7 +246,10 @@ fn is_field(doc: &Document, id: NodeId) -> bool {
     match doc.html_element(id) {
         Some("textarea") => true,
         // The fields and the picker of these are there on their own.
-        Some("input") => doc.input_kind(id) != Some(InputKind::Temporal),
+        Some("input") => !matches!(
+            doc.input_kind(id),
+            Some(InputKind::Temporal | InputKind::Color)
+        ),
         _ => false,
     }
 }

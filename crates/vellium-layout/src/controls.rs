@@ -37,6 +37,7 @@ pub(crate) fn framed(document: &Document, owner: NodeId, css: &Css) -> Option<Ki
         "button" => Some(Kind::InputButton),
         "input" => match document.input_kind(owner)? {
             InputKind::Temporal => Some(Kind::Field(InputKind::Temporal)),
+            InputKind::Color => Some(Kind::Color),
             _ => None,
         },
         _ => None,
@@ -48,6 +49,7 @@ pub(crate) enum Kind {
     Checkbox,
     Radio,
     InputButton,
+    Color,
     Field(InputKind),
     Multiline,
     Menu,
@@ -160,7 +162,7 @@ pub(crate) fn build(
     let number = |attr, default| control_size(document, owner, attr, default);
     let kind = match document.html_element(owner)? {
         "input" => match document.input_kind(owner)? {
-            InputKind::Temporal | InputKind::Other => {
+            InputKind::Temporal | InputKind::Color | InputKind::Other => {
                 return None;
             }
             InputKind::Checkbox => Kind::Checkbox,
@@ -342,7 +344,7 @@ pub(crate) fn build(
                 }
             }
         }
-        Kind::Checkbox | Kind::Radio => unreachable!(),
+        Kind::Checkbox | Kind::Radio | Kind::Color => unreachable!(),
     }
     Some(Plan {
         control,

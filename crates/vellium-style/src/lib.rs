@@ -1427,11 +1427,11 @@ fn author_rule_count(css: &str, url: Url) -> usize {
     sheet.0.contents.read_with(&guard).rules(&guard).len()
 }
 
-/// The parts of a range or date input, a progress bar and a meter are
+/// The parts of a range, date or color input, a progress bar and a meter are
 /// real elements in its shadow tree, so the pseudo-elements that name them
 /// select those parts.
 fn control_parts(css: &str) -> std::borrow::Cow<'_, str> {
-    const PARTS: [&str; 23] = [
+    const PARTS: [&str; 25] = [
         "slider-runnable-track",
         "slider-thumb",
         "progress-inner-element",
@@ -1456,8 +1456,17 @@ fn control_parts(css: &str) -> std::borrow::Cow<'_, str> {
         "datetime-edit-ampm-field",
         "datetime-edit",
         "calendar-picker-indicator",
+        "color-swatch-wrapper",
+        "color-swatch",
     ];
-    let groups = ["slider-", "progress-", "meter-", "datetime-", "calendar-"];
+    let groups = [
+        "slider-",
+        "progress-",
+        "meter-",
+        "datetime-",
+        "calendar-",
+        "color-swatch",
+    ];
     if !groups
         .iter()
         .any(|group| css.contains(&format!("::-webkit-{group}")))

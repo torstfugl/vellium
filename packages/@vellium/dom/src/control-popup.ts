@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// The popup of a date or time input: a box in the top layer that is part
+// The popup of a date, time or color input: a box in the top layer that is part
 // of the input's own shadow tree. As in Chromium the page hears nothing of what
 // happens in it, only the `input` and `change` events of the input.
 
@@ -25,7 +25,7 @@ type Open = {
   input: HTMLInputElement;
   box: HTMLElement;
   content: PopupContent;
-  /** The value that listeners of `change` know of. */
+  /** The value that listeners of `change` know of, and the one that Escape brings back. */
   before: string;
   hover: Element[];
   held: Element[] | null;
@@ -101,6 +101,12 @@ export function closePopup(input: HTMLInputElement | undefined, time?: number, d
   popup.over.abort();
   popup.box.remove();
   if (popup.input.value !== popup.before && popup.input.isConnected) dispatchTrustedEvent(popup.input, new Event("change", { bubbles: true }), time);
+}
+
+/** Escape first takes back what changed, and then closes. Returns the value to bring back. */
+export function valueBefore(input: HTMLInputElement): string | null {
+  const popup = popups.get(input.ownerDocument);
+  return popup?.input === input && popup.before !== input.value ? popup.before : null;
 }
 
 /** Hands a pointer event to the popup, if it is over it or was pressed there. */

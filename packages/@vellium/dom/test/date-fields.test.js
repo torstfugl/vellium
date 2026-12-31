@@ -153,6 +153,12 @@ test("the parts are out of reach of script", () => {
   assert.equal(controlShadowOf(input).childNodes.length, 0);
 });
 
+test("a color input shows its color", () => {
+  const { input } = setup({ type: "color" });
+  input.value = "#FF8000";
+  assert.equal(part(input, "-webkit-color-swatch").style.backgroundColor, "#ff8000");
+});
+
 test("the fields follow the language", () => {
   const order = (tag, type) => plain(languageOf(tag).pattern(type, false, false).map(piece => piece.text ?? `<${piece}>`).join(""));
   assert.equal(order("en-US", "datetime-local"), "<month>/<day>/<year>, <hour>:<minute> <ampm>");

@@ -166,7 +166,7 @@ with the GlobalShortcuts portal.
 | `ElementInternals` | The ARIA properties that take elements, such as `ariaLabelledByElements`, are not there. |
 | `HTMLDetailsElement` | Closed content is `display: none`, so it has no box at all, and `::details-content` is unknown. |
 | `HTMLFormElement` | `submit()`, `enctype` and `acceptCharset` are not there. `requestSubmit()` is. |
-| `HTMLInputElement` | `list` is not there, since a `<datalist>` shows no suggestions. |
+| `HTMLInputElement` | `list` is not there, since a `<datalist>` only shows suggestions in a color input. |
 | `HTMLProgressElement` | A bar without a value stands still. |
 | `PerformanceObserver` | The entry types are `mark`, `measure` and `longtask`, as `supportedEntryTypes` tells. |
 | `Screen` | The available size is the size of the whole screen. `isExtended` is not there. |

@@ -40,7 +40,7 @@ pub(crate) fn box_chrome(style: &mut PaintValues, border: Edges<f32>, kind: Kind
     let expected = match kind {
         Kind::InputButton => BorderStyle::Outset,
         Kind::Field(_) => BorderStyle::Inset,
-        Kind::Menu | Kind::List | Kind::Multiline => BorderStyle::Solid,
+        Kind::Menu | Kind::List | Kind::Multiline | Kind::Color => BorderStyle::Solid,
         Kind::Checkbox | Kind::Radio => return,
     };
     let disabled = has(state, State::DISABLED);
@@ -77,7 +77,7 @@ pub(crate) fn box_chrome(style: &mut PaintValues, border: Edges<f32>, kind: Kind
         return;
     }
     let (radius, fill, color) = match kind {
-        Kind::InputButton => {
+        Kind::InputButton | Kind::Color => {
             let fill = if disabled {
                 gray(238)
             } else if has(state, State::ACTIVE) {

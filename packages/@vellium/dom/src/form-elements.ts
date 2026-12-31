@@ -9,6 +9,7 @@ import {
   selectRange, textOf,
 } from "./document.js";
 import { hasTransientActivation } from "./activation.js";
+import "./color-input.js";
 import { DOMException } from "./events.js";
 import { followAttributes } from "./gauges.js";
 import { constrain, lengthLimit } from "./form-validation.js";

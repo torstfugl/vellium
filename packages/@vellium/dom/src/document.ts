@@ -3937,6 +3937,9 @@ function activation(element: HTMLElement, event: MouseEvent): ((canceled: boolea
     const open = platform.open;
     return canceled => { if (!canceled) void element[openFile](open).catch(platform.report); };
   }
+  if (implementsNode(element, HTMLInputElement) && element.type === "color") {
+    return canceled => { if (!canceled && hasTransientActivation(element.ownerDocument)) controlOf(element)?.open?.(element, event.timeStamp); };
+  }
   if (implementsNode(element, HTMLAnchorElement) && element.hasAttribute("href")) {
     return canceled => {
       // A link in editable content is edited, not followed.
@@ -4401,7 +4404,7 @@ export function setAccessibleValue(target: Element, value: string | number, time
     return;
   }
   const numeric = implementsNode(target, HTMLInputElement) && (target.type === "range" || target.type === "number");
-  const picked = implementsNode(target, HTMLInputElement) && isDateType(target.type);
+  const picked = implementsNode(target, HTMLInputElement) && (isDateType(target.type) || target.type === "color");
   if (!textControl(target) && !numeric && !picked || typeof value === "number" && (!numeric || !Number.isFinite(value))) return;
   if (typeof value === "number" && implementsNode(target, HTMLInputElement)) value = alignedInputNumber(target, value, 0);
   if (target.readOnly || disabledControl(target) || !target[userValue](String(value))) return;
@@ -4632,7 +4635,7 @@ function moveToLineEdge(control: TextControl, forward: boolean, extend: boolean)
 
 export function spaceActivates(target: Element | null): target is HTMLElement {
   return implementsNode(target, HTMLButtonElement) || implementsNode(target, HTMLInputElement) &&
-    ["button", "submit", "reset", "radio", "checkbox"].includes(target.type);
+    ["button", "submit", "reset", "radio", "checkbox", "color"].includes(target.type);
 }
 
 export function editFocusedDocument(root: Document, command: string, time: number): void {

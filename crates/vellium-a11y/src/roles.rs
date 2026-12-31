@@ -123,6 +123,7 @@ pub(crate) fn role(doc: &Document, id: NodeId) -> Role {
             "date" => Role::DateInput,
             "time" => Role::TimeInput,
             "month" | "week" | "datetime-local" => Role::DateTimeInput,
+            "color" => Role::ColorWell,
             _ => Role::TextInput,
         },
         "progress" => Role::ProgressIndicator,
@@ -236,11 +237,11 @@ fn is_date_part(part: &str) -> bool {
     part.starts_with("-webkit-datetime-edit-") || part == "-webkit-calendar-picker-indicator"
 }
 
-/// Whether an input holds a date or a time.
+/// Whether an input holds a date, a time or a color.
 pub(crate) fn is_picked(role: Role) -> bool {
     matches!(
         role,
-        Role::DateInput | Role::TimeInput | Role::DateTimeInput
+        Role::DateInput | Role::TimeInput | Role::DateTimeInput | Role::ColorWell
     )
 }
 

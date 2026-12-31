@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Date and time inputs against Chromium: the size of the closed
+// Date, time and color inputs against Chromium: the size of the closed
 // control, what random keys do to its fields and its picker, and what its
 // popup does with the pointer.
 //
@@ -16,13 +16,14 @@ import { CountingDriver } from "./work-counts.mjs";
 
 const types = ["date", "time", "month", "week", "datetime-local"];
 const values = {
-  date: "2024-05-06", time: "13:45", month: "2024-09", week: "2024-W05", "datetime-local": "2024-05-06T13:45",
+  date: "2024-05-06", time: "13:45", month: "2024-09", week: "2024-W05", "datetime-local": "2024-05-06T13:45", color: "#ff8000",
 };
 const styles = [
   "",
   "input{width:220px;height:36px;padding:6px 12px;border:1px solid #888;border-radius:6px;font:14px 'Liberation Sans'}",
   "input{box-sizing:border-box;padding:.5rem;width:100%;border:0}body{width:300px}",
-  `::-webkit-datetime-edit{padding:4px}::-webkit-datetime-edit-month-field{padding:0 6px}::-webkit-calendar-picker-indicator{margin:3px}`,
+  `::-webkit-datetime-edit{padding:4px}::-webkit-datetime-edit-month-field{padding:0 6px}::-webkit-calendar-picker-indicator{margin:3px}
+   ::-webkit-color-swatch-wrapper{padding:0}`,
 ];
 
 test("closed controls have the size and the place on their line that Chromium gives them", gated, async () => {
@@ -52,7 +53,7 @@ test("closed controls have the size and the place on their line that Chromium gi
 test("CSS.supports tells of the parts that author styles reach", gated, async () => {
   const parts = ["-webkit-slider-thumb", "-webkit-calendar-picker-indicator", "-webkit-datetime-edit",
     "-webkit-datetime-edit-fields-wrapper", "-webkit-datetime-edit-text", ...["year", "month", "week", "day", "hour", "minute", "second", "millisecond", "ampm"]
-      .map(name => `-webkit-datetime-edit-${name}-field`), "-webkit-datetime-edit-made-up"];
+      .map(name => `-webkit-datetime-edit-${name}-field`), "-webkit-color-swatch", "-webkit-color-swatch-wrapper", "-webkit-datetime-edit-made-up"];
   const [chromium, vellium] = await inBoth("<!doctype html><body>", driver =>
     driver.eval(`${JSON.stringify(parts)}.filter(part => CSS.supports("selector(::" + part + ")")).join()`));
   assert.equal(vellium, chromium);
@@ -209,9 +210,9 @@ test("inputs of react get and keep their values as in Chromium", gated, async ()
 
 test("a screen reader finds the names, values and fields that Chromium gives", gated, async () => {
   const html = `<!doctype html><body><label for=a>Day</label><input type=date id=a value=2024-05-06><input type=time id=b aria-label=When>
-    <input type=month id=c value=2024-05 disabled>`;
+    <input type=month id=c value=2024-05 disabled><input type=color id=d value=#ff8000 title=Paint>`;
   // Chromium gives a field the label of its input as well, twice, which says nothing.
-  const roles = { Date: "DateInput", InputTime: "TimeInput", DateTime: "DateTimeInput", spinbutton: "SpinButton", button: "Button" };
+  const roles = { Date: "DateInput", InputTime: "TimeInput", DateTime: "DateTimeInput", ColorWell: "ColorWell", spinbutton: "SpinButton", button: "Button" };
   const [chromium, vellium] = await inBoth(html, async driver => {
     await driver.eval("document.getElementById('a').focus()");
     if (driver instanceof ChromiumDriver) {
@@ -255,7 +256,7 @@ test("a popup takes the pointer from the page until a press beside it", gated, a
       await driver.eval(`place.innerHTML = ${JSON.stringify(html)}; x = place.firstChild; 1`);
       await driver.waitForIdle(3);
       const [left, top, width, height] = (await driver.eval(popup)).split(",").map(Number);
-      await driver.click({ x: left + width - 10, y: top + height / 2 });
+      await driver.click({ x: html.includes("color") ? left + 20 : left + width - 10, y: top + height / 2 });
       await driver.eval("log.length = 0");
       return (x, y) => ({ x: left + x, y: top + height + y });
     };
@@ -276,9 +277,15 @@ test("a popup takes the pointer from the page until a press beside it", gated, a
     await driver.press("Enter");
     assert.equal(await result(), "14:30|change 14:30");
 
-    at = await open("<input type=date value=2024-05-15>");
+    at = await open("<input type=color value=#ff8000>");
+    await driver.click(at(117, 70));
+    assert.equal(await result(), "#806040|input #806040");
+    await driver.click(at(1, 137));
+    assert.equal(await result(), "#040404|input #040404");
+    await driver.press("Escape");
+    assert.equal(await result(), "#ff8000|input #ff8000");
     await driver.click(at(400, 100));
-    assert.match(await result(), /^2024-05-15\|.*mousedown.*blur.*mouseup/);
+    assert.match(await result(), /^#ff8000\|.*mousedown.*blur.*mouseup/);
   });
 });
 

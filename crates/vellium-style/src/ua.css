@@ -218,6 +218,18 @@ input:is([type=date i], [type=time i], [type=month i], [type=week i], [type=date
   padding: 3px;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24'%3E%3Cpath fill-rule='evenodd' d='M12 2a10 10 0 1 0 0 20a10 10 0 0 0 0-20zm0 2a8 8 0 1 1 0 16a8 8 0 0 1 0-16z'/%3E%3Cpath d='M11 7h1.5v5.3l4.5 2.7l-.8 1.2L11 13z'/%3E%3C/svg%3E");
 }
+input[type=color i] {
+  box-sizing: border-box;
+  width: 50px;
+  height: 27px;
+  padding: 1px 2px;
+  border: 1px solid #767676;
+  background-color: #efefef;
+  cursor: default;
+}
+/* The parts of a color input's own shadow tree (color-input.ts). */
+[part=-webkit-color-swatch-wrapper] { display: flex; box-sizing: border-box; width: 100%; height: 100%; padding: 4px 2px; }
+[part=-webkit-color-swatch] { flex: 1 1 0%; min-width: 0; border: 1px solid #777; }
 progress, meter {
   appearance: auto;
   box-sizing: border-box;

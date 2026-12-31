@@ -3039,10 +3039,11 @@ impl Author<'_> {
         details
     }
 
-    /// Makes what vellium-dom makes of a date input.
+    /// Makes what vellium-dom makes of a date or color input.
     fn control(&mut self) -> u32 {
+        let kind = self.random.pick(&["date", "color"]);
         let input = self.element_in(0, "input");
-        self.push(Op::Attribute(input, "type", Some("date".into())));
+        self.push(Op::Attribute(input, "type", Some(kind.into())));
         let shadow = self.name();
         self.push(Op::Shadow(shadow, input));
         let part = |author: &mut Self, parent, tag, part: &str| {
@@ -3052,26 +3053,35 @@ impl Author<'_> {
             author.push(Op::Insert(parent, name, 0));
             name
         };
-        let container = part(self, shadow, "div", "-vellium-datetime-container");
-        let edit = part(self, container, "div", "-webkit-datetime-edit");
-        let wrapper = part(self, edit, "div", "-webkit-datetime-edit-fields-wrapper");
-        let sizer = part(self, edit, "div", "-vellium-datetime-sizer");
-        for name in ["month", "text", "year"] {
-            let full = match name {
-                "text" => "-webkit-datetime-edit-text".to_owned(),
-                name => format!("-webkit-datetime-edit-{name}-field"),
-            };
-            let field = part(self, wrapper, "span", &full);
-            if name != "text" {
-                self.push(Op::Attribute(field, "role", Some("spinbutton".into())));
+        match kind {
+            "color" => {
+                let wrapper = part(self, shadow, "div", "-webkit-color-swatch-wrapper");
+                let swatch = part(self, wrapper, "div", "-webkit-color-swatch");
+                self.push(Op::Style(swatch, "background-color", "#ff8000"));
             }
-            self.words_in(field);
-            let widest = part(self, sizer, "span", "-vellium-datetime-field");
-            let text = self.name();
-            self.push(Op::Text(text, "yyyy\n275760".into()));
-            self.push(Op::Insert(widest, text, 0));
+            _ => {
+                let container = part(self, shadow, "div", "-vellium-datetime-container");
+                let edit = part(self, container, "div", "-webkit-datetime-edit");
+                let wrapper = part(self, edit, "div", "-webkit-datetime-edit-fields-wrapper");
+                let sizer = part(self, edit, "div", "-vellium-datetime-sizer");
+                for name in ["month", "text", "year"] {
+                    let full = match name {
+                        "text" => "-webkit-datetime-edit-text".to_owned(),
+                        name => format!("-webkit-datetime-edit-{name}-field"),
+                    };
+                    let field = part(self, wrapper, "span", &full);
+                    if name != "text" {
+                        self.push(Op::Attribute(field, "role", Some("spinbutton".into())));
+                    }
+                    self.words_in(field);
+                    let widest = part(self, sizer, "span", "-vellium-datetime-field");
+                    let text = self.name();
+                    self.push(Op::Text(text, "yyyy\n275760".into()));
+                    self.push(Op::Insert(widest, text, 0));
+                }
+                part(self, container, "div", "-webkit-calendar-picker-indicator");
+            }
         }
-        part(self, container, "div", "-webkit-calendar-picker-indicator");
         input
     }
 
@@ -3122,7 +3132,7 @@ impl Author<'_> {
             }
             6 => {
                 // Another type takes the parts away and leaves the tree.
-                let kind = self.random.pick(&["text", "date"]);
+                let kind = self.random.pick(&["text", "date", "color"]);
                 self.push(Op::Attribute(input, "type", Some(kind.into())));
                 // Another value than before, which puts the caret at its end.
                 let value = format!("{} {kind}", self.ops.len());
@@ -3885,7 +3895,7 @@ fn edits_that_once_left_another_page_give_what_a_new_document_gives() {
     }
 }
 
-/// Date inputs, whose parts are in shadow trees of their own.
+/// Date and color inputs, whose parts are in shadow trees of their own.
 #[test]
 fn control_edits_give_what_a_new_document_gives() {
     run_seeds("VELLIUM_CONTROL_SEEDS", "0..6", Most::Controls, false);

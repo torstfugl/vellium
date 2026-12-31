@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* The popups of date and time inputs (control-popup.ts and date-picker.ts).
-   They are here and not in a sheet of their own, as a new
+/* The popups of date, time and color inputs (control-popup.ts, date-picker.ts
+   and color-input.ts). They are here and not in a sheet of their own, as a new
    sheet has the whole page styled again. Their rules go by classes that no page
    has, so other elements never meet them. */
 .-vellium-popup { all: initial; position: fixed; inset: auto; margin: 0; box-sizing: border-box; max-width: 100vw; max-height: 100vh; overflow: auto; overscroll-behavior: contain;
@@ -33,3 +33,24 @@
 .-vellium-columns.-vellium-beside { padding: 14px 3px 3px; border-left: 1px solid #cecece; }
 .-vellium-column { width: 52px; height: 252px; overflow-y: auto; scrollbar-width: none; position: relative; }
 .-vellium-time { height: 36px; line-height: 36px; text-align: center; border-radius: 2px; }
+/* The popup of a color input. */
+.-vellium-field { position: relative; width: 232px; height: 138px; overflow: hidden; }
+.-vellium-shade { position: absolute; inset: 0; background: linear-gradient(transparent, #000), linear-gradient(to right, #fff, transparent); }
+.-vellium-ring { position: absolute; box-sizing: border-box; width: 12px; height: 12px; margin: -6px; border: 2px solid #fff; border-radius: 50%; box-shadow: 0 0 2px rgb(0 0 0 / 50%); }
+.-vellium-focus > .-vellium-ring, .-vellium-focus > .-vellium-knob { outline: 2px solid #101010; }
+.-vellium-bar { display: flex; align-items: center; height: 46px; }
+.-vellium-now { width: 32px; height: 32px; margin: 0 9px 0 41px; border-radius: 50%; }
+.-vellium-hue { position: relative; width: 135px; height: 12px; border-radius: 2px; background: linear-gradient(to right, red, #f0f, #00f, #0ff, #0f0, #ff0, red); }
+.-vellium-knob { position: absolute; box-sizing: border-box; width: 16px; height: 16px; margin: -2px -8px; border: 2px solid #fff; border-radius: 50%; box-shadow: 0 0 4px rgb(0 0 0 / 50%); }
+.-vellium-values { display: flex; gap: 7px; height: 66px; padding-left: 23px; }
+.-vellium-value { width: 52px; text-align: center; }
+.-vellium-value.-vellium-hex { width: 170px; }
+.-vellium-text { box-sizing: border-box; height: 31px; margin-bottom: 9px; border: 1px solid #ccc; border-radius: 2px; line-height: 29px; font-size: 14px; }
+.-vellium-text.-vellium-focus { border-color: #101010; box-shadow: 0 0 0 1px #101010; }
+.-vellium-format { width: 16px; height: 16px; margin: 40px 0 0 -4px; border-radius: 2px; }
+.-vellium-format svg { display: block; }
+.-vellium-format.-vellium-focus { outline: 2px solid #101010; }
+.-vellium-swatches { display: flex; flex-wrap: wrap; gap: 6px; box-sizing: border-box; width: 154px; padding: 14px 15px 6px; }
+.-vellium-swatch { box-sizing: border-box; width: 20px; height: 20px; border: 1px solid rgb(0 0 0 / 20%); border-radius: 2px; }
+.-vellium-swatch.-vellium-focus, .-vellium-more.-vellium-focus { outline: 2px solid #101010; }
+.-vellium-more { width: max-content; margin: 0 13px 9px; padding: 2px; border-radius: 2px; }

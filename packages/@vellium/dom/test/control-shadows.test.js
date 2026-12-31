@@ -39,7 +39,7 @@ function edits(seed) {
   const make = () => {
     if (next(6) === 0) return document.createTextNode(`text ${next(100)}`);
     const element = document.createElement(names[next(names.length)]);
-    if (element.localName === "input" && next(2) === 0) element.type = ["range", "date", "time"][next(3)];
+    if (element.localName === "input" && next(2) === 0) element.type = ["range", "date", "time", "color"][next(4)];
     if (element.localName === "slot" && next(2) === 0) element.name = "summary";
     if (next(3) === 0) element.append?.(document.createElement(names[next(names.length)]), "text");
     return element;
