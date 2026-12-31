@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use parley::{FontContext, FontFamilyName, fontique};
+use parley_engine::installed_face::{installed_face, stands_for_another};
 use skrifa::{
     FontRef, MetadataProvider,
     instance::{LocationRef, NormalizedCoord, Size},
@@ -348,10 +349,20 @@ impl State {
         query: &Query,
     ) -> Option<Primary> {
         let context = self.context();
+        #[cfg(windows)]
+        let family = crate::windows_fonts::query_family(context, family, attributes)?;
         let mut fonts = context.collection.query(&mut context.source_cache);
         fonts.set_families([family]);
         fonts.set_attributes(attributes);
-        let font = fonts.first_available_font()?;
+        let mut found = None;
+        fonts.matches_with(|font| {
+            if stands_for_another(&font.blob, font.index) {
+                return fontique::QueryStatus::Continue;
+            }
+            found = Some(font.clone());
+            fontique::QueryStatus::Stop
+        });
+        let font = found?;
         let synthesis = font
             .synthesis
             .variation_settings()
@@ -414,6 +425,10 @@ fn coordinates(
     let axes = font.axes();
     if axes.is_empty() {
         return Vec::new();
+    }
+    if let Some(settings) = installed_face(blob.id()).and_then(|face| face.settings.clone()) {
+        let settings = settings.iter().map(|(tag, value)| (Tag::new(tag), *value));
+        return axes.location(settings).coords().to_vec();
     }
     let settings = synthesis.into_iter().chain(
         query

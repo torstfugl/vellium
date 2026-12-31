@@ -95,6 +95,9 @@ pub(crate) fn register(
         width: Some(fontique::FontWidth::from_percentage(attributes.width[0])),
         ..Default::default()
     };
+    if let Some(finds) = &mut context.find_family {
+        finds.forget();
+    }
     !context
         .collection
         .register_fonts(blob, Some(overrides))
@@ -419,6 +422,11 @@ pub(crate) fn installed(context: &mut FontContext, name: &str) -> Option<fontiqu
         })
         .map(str::to_owned)
         .collect();
+    #[allow(
+        unused_mut,
+        reason = "only Windows knows the instances of a variable font by name"
+    )]
+    let mut instance = None;
     for family in families {
         let Some(info) = context.collection.family_by_name(&family) else {
             continue;
@@ -448,9 +456,16 @@ pub(crate) fn installed(context: &mut FontContext, name: &str) -> Option<fontiqu
                 }
                 return Some(blob);
             }
+            #[cfg(windows)]
+            if instance.is_none()
+                && !collection_face
+                && crate::windows_fonts::names_instance(&file, &family, &wanted)
+            {
+                instance = Some(blob);
+            }
         }
     }
-    None
+    instance
 }
 
 #[cfg(test)]
@@ -548,6 +563,7 @@ mod tests {
                 system_fonts: false,
             }),
             source_cache: fontique::SourceCache::default(),
+            find_family: None,
         };
         let registered = context
             .collection

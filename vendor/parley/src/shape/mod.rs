@@ -5,6 +5,7 @@
 //! and `icu` for text analysis.
 
 use alloc::vec::Vec;
+use parley_engine::installed_face::stands_for_another;
 use parley_engine::shape::{CharCluster, Coverage};
 use parley_engine::{Analysis, FontInstance, FontInstanceRef, ShapeOptions, Shaper};
 use smallvec::SmallVec;
@@ -403,6 +404,10 @@ impl<'a, 'b, B: Brush> parley_engine::FontSelector for FontSelector<'a, 'b, B> {
         let mut best_coverage = Coverage::NONE;
 
         self.query.matches_with(|font| {
+            // Vellium: the family of one face has all fonts of its file.
+            if stands_for_another(&font.blob, font.index) {
+                return fontique::QueryStatus::Continue;
+            }
             let Some(charmap) = font.charmap() else {
                 return fontique::QueryStatus::Continue;
             };

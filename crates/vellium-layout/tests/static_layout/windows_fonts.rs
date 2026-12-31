@@ -80,3 +80,73 @@ fn canvas_text_has_the_lines_of_installed_fonts() {
         .unwrap();
     assert_eq!([metrics.font_ascent, metrics.font_descent], [92.0, 25.0]);
 }
+
+#[test]
+fn installed_fonts_have_the_names_and_faces_of_chromium() {
+    const TEXT: &str = "Hamburgefonstiv 0123";
+    for (needs, style, width) in [
+        ("seguisb.ttf", "font-family: 'segoe ui SEMIBOLD'", 1025.3),
+        ("seguisb.ttf", "font: 500 100px 'Segoe UI'", 1025.3),
+        ("seguisb.ttf", "font: 500 100px system-ui", 1025.3),
+        ("segoeui.ttf", "font: 450 100px 'Segoe UI'", 1007.3),
+        ("segoeui.ttf", "font: 700 100px 'Segoe UI Regular'", 1007.3),
+        ("seguisbi.ttf", "font: italic 500 100px 'Segoe UI'", 1004.5),
+        (
+            "seguibl.ttf",
+            "font: 300 100px 'Segoe UI Black', Arial",
+            1126.5,
+        ),
+        ("arial.ttf", "font-family: Helvetica", 1006.2),
+        ("arial.ttf", "font-family: 'Arial Narrow'", 1006.2),
+        ("Candara.ttf", "font-family: Candara", 943.9),
+        ("Candaral.ttf", "font: 300 100px Candara", 935.4),
+        ("framd.ttf", "font-family: 'Franklin Gothic Medium'", 992.9),
+        ("YuGothL.ttc", "font-family: '游ゴシック Light'", 971.0),
+        ("YuGothM.ttc", "font: 500 100px 'Yu Gothic UI'", 1026.2),
+        ("msyhl.ttc", "font-family: '微软雅黑 Light'", 1010.3),
+        (
+            "bahnschrift.ttf",
+            "font-family: 'Bahnschrift Condensed'",
+            854.8,
+        ),
+        (
+            "bahnschrift.ttf",
+            "font-family: Bahnschrift; font-variation-settings: 'wdth' 75",
+            984.7,
+        ),
+        (
+            "SegUIVar.ttf",
+            "font-family: 'Segoe UI Variable Text'",
+            991.3,
+        ),
+        (
+            "SegUIVar.ttf",
+            "font: 450 100px 'Segoe UI Variable Display'",
+            986.0,
+        ),
+        (
+            "SegUIVar.ttf",
+            "font: 900 100px 'Segoe UI Variable Text Semibold'",
+            1026.4,
+        ),
+        ("SitkaVF.ttf", "font-family: 'Sitka Small'", 1150.8),
+        ("SitkaVF.ttf", "font-family: 'Sitka Banner Semibold'", 903.5),
+        ("seguisb.ttf", "font-family: Semibold", 1025.3),
+        ("SegUIVar.ttf", "font-family: Variable", 986.0),
+        ("consola.ttf", "font-family: Code", 1099.6),
+        // Chromium has a last resort for these.
+        ("times.ttf", "font-family: 'Segoe UI Semilight'", 923.0),
+        ("times.ttf", "font-family: 'SegoeUI-Semibold'", 923.0),
+    ] {
+        if file(needs).is_none() {
+            continue;
+        }
+        let css = "@font-face { font-family: Semibold; src: local('SegoeUI-Semibold') }
+                   @font-face { font-family: Code; src: local('cONSOLAS') }
+                   @font-face { font-family: Variable;
+                                src: local('Segoe UI Variable Text Semibold') }";
+        let [span, ..] = sizes(css, style, TEXT, &[]);
+        // Chromium rounds up what it draws in one go.
+        assert!((span - width).abs() < 0.15, "{style}: {span}, not {width}");
+    }
+}

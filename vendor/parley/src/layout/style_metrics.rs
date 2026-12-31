@@ -53,7 +53,7 @@ use alloc::vec::Vec;
 #[allow(unused_imports)]
 use core_maths::CoreFloat;
 use fontique::{Query, QueryFamily};
-use parley_engine::{FontInstance, FontMetrics, ShapedText};
+use parley_engine::{FontInstance, FontMetrics, ShapedText, installed_face::stands_for_another};
 
 use crate::layout::aligned::in_group;
 use crate::resolve::{ResolveContext, ResolvedStyle};
@@ -372,12 +372,19 @@ fn first_available_font<B: Brush>(
         weight: style.font_weight,
         style: style.font_style,
     });
-    let font = query.first_available_font()?;
-    Some(FontInstance {
-        font: FontData {
-            data: font.blob,
-            index: font.index,
-        },
-        synthesis: font.synthesis,
-    })
+    let mut found = None;
+    query.matches_with(|font| {
+        if stands_for_another(&font.blob, font.index) {
+            return fontique::QueryStatus::Continue;
+        }
+        found = Some(FontInstance {
+            font: FontData {
+                data: font.blob.clone(),
+                index: font.index,
+            },
+            synthesis: font.synthesis,
+        });
+        fontique::QueryStatus::Stop
+    });
+    found
 }

@@ -124,7 +124,7 @@
 #[cfg(not(any(feature = "std", feature = "libm")))]
 compile_error!("parley_engine requires either the `std` or `libm` feature to be enabled");
 
-#[cfg(feature = "std")]
+#[cfg(any(feature = "std", windows))]
 extern crate std;
 
 extern crate alloc;
@@ -134,6 +134,7 @@ mod analyzer;
 mod bidi;
 pub mod break_overrides;
 mod glyph;
+pub mod installed_face;
 pub mod itemize;
 mod lru_cache;
 pub mod shape;

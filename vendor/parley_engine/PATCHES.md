@@ -13,6 +13,10 @@ in `third_party/blink/renderer/platform/fonts/font_metrics.cc`.
 On Windows the ascent, descent and line gap of all fonts are those of DirectWrite, as in
 Chromium: `FontMetrics::win_lines` reads them.
 
+`installed_face.rs` is new. On Windows a blob can stand for one face of an installed font,
+such as a named instance of a variable font. Shaping and metrics then keep to its place on
+the axes, and `stands_for_another` tells Parley which fonts of a collection file to skip.
+
 `LineBreakContext` also has the byte offset of the potential break. Vellium
 marks the edges of padded inline boxes with inline objects, and lines may not
 wrap between such an edge and what is in the box. The characters around it do

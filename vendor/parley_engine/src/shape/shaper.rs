@@ -9,6 +9,7 @@ use harfrust::ShapeOptions as HarfShapeOptions;
 use linebender_resource_handle::{Blob, FontData};
 use parlance::{FontFeature, FontVariation, Language};
 
+use crate::installed_face::{InstalledFace, installed_face};
 use crate::{
     Analysis, CharInfo, FontMetrics, ShapedText,
     itemize::{Item, Segment, TextRange},
@@ -369,7 +370,20 @@ fn shape_segment(
             || {
                 base_font
                     .instance_builder()
-                    .variations(variations_iter(&font.synthesis, options.variations))
+                    .variations(match installed_face(font.font.data.id()).as_deref() {
+                        Some(InstalledFace {
+                            settings: Some(settings),
+                            ..
+                        }) => settings
+                            .iter()
+                            .map(|&(tag, value)| harfrust::font::Variation {
+                                tag: harfrust::Tag::new(&tag),
+                                value,
+                            })
+                            .collect(),
+                        _ => variations_iter(&font.synthesis, options.variations)
+                            .collect::<Vec<_>>(),
+                    })
                     .build()
             },
         );

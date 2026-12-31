@@ -106,6 +106,10 @@ impl InstalledFonts {
             source_cache: SOURCES
                 .get_or_init(fontique::SourceCache::new_shared)
                 .clone(),
+            #[cfg(windows)]
+            find_family: Some(parley::FindFamily::new(crate::windows_fonts::find_family)),
+            #[cfg(not(windows))]
+            find_family: None,
         }
     }
 

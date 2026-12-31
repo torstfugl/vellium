@@ -143,7 +143,9 @@ impl ResolveContext {
     ) -> ResolvedProperty<B> {
         use ResolvedProperty::*;
         match property {
-            StyleProperty::FontFamily(value) => FontFamily(self.resolve_font_family(fcx, value)),
+            StyleProperty::FontFamily(value) => {
+                FontFamily(self.resolve_font_family(fcx, value, None))
+            }
             StyleProperty::FontSize(value) => FontSize(*value * scale),
             StyleProperty::FontWidth(value) => FontWidth(*value),
             StyleProperty::FontStyle(value) => FontStyle(*value),
@@ -181,9 +183,14 @@ impl ResolveContext {
         raw_style: &TextStyle<'_, '_, B>,
         scale: f32,
     ) -> ResolvedStyle<B> {
+        let attributes = fontique::Attributes {
+            width: raw_style.font_width,
+            weight: raw_style.font_weight,
+            style: raw_style.font_style,
+        };
         ResolvedStyle {
             parent: 0,
-            font_family: self.resolve_font_family(fcx, &raw_style.font_family),
+            font_family: self.resolve_font_family(fcx, &raw_style.font_family, Some(attributes)),
             // Set by the line above.
             named_families: self.named_families,
             font_size: raw_style.font_size * scale,
@@ -226,6 +233,7 @@ impl ResolveContext {
         &mut self,
         fcx: &mut FontContext,
         value: &FontFamily<'_>,
+        attributes: Option<fontique::Attributes>,
     ) -> Resolved<FamilyId> {
         self.tmp_families.clear();
         match value {
@@ -233,45 +241,52 @@ impl ResolveContext {
                 for family in FontFamilyName::parse_css_list(source).map_while(Result::ok) {
                     match family {
                         FontFamilyName::Named(name) => {
-                            if let Some(family) = fcx.collection.family_by_name(&name) {
-                                self.tmp_families.push(family.id());
+                            if let Some(family) = fcx.named_family(&name, attributes) {
+                                self.tmp_families.push(family);
                             }
                         }
                         FontFamilyName::Generic(family) => {
-                            self.tmp_families
-                                .extend(fcx.collection.generic_families(family));
+                            fcx.generic_families(family, attributes, &mut self.tmp_families);
                         }
                     }
                 }
             }
             FontFamily::Single(family) => match family {
                 FontFamilyName::Named(name) => {
-                    if let Some(family) = fcx.collection.family_by_name(name) {
-                        self.tmp_families.push(family.id());
+                    if let Some(family) = fcx.named_family(name, attributes) {
+                        self.tmp_families.push(family);
                     }
                 }
                 FontFamilyName::Generic(family) => {
-                    self.tmp_families
-                        .extend(fcx.collection.generic_families(*family));
+                    fcx.generic_families(*family, attributes, &mut self.tmp_families);
                 }
             },
             FontFamily::List(families) => {
                 let families: &[FontFamilyName<'_>] = families.borrow();
+                let finds = fcx.find_family.as_ref().zip(attributes);
+                if let Some((found, named)) =
+                    finds.and_then(|(finds, attributes)| finds.found(families, attributes))
+                {
+                    self.named_families = named;
+                    return self.families.insert(found);
+                }
                 self.named_families = usize::MAX;
                 for family in families {
                     match family {
                         FontFamilyName::Named(name) => {
-                            if let Some(family) = fcx.collection.family_by_name(name) {
-                                self.tmp_families.push(family.id());
+                            if let Some(family) = fcx.named_family(name, attributes) {
+                                self.tmp_families.push(family);
                             }
                         }
                         FontFamilyName::Generic(family) => {
                             self.named_families =
                                 self.named_families.min(self.tmp_families.len());
-                            self.tmp_families
-                                .extend(fcx.collection.generic_families(*family));
+                            fcx.generic_families(*family, attributes, &mut self.tmp_families);
                         }
                     }
+                }
+                if let Some((finds, attributes)) = fcx.find_family.as_mut().zip(attributes) {
+                    finds.keep(families, attributes, &self.tmp_families, self.named_families);
                 }
             }
         }

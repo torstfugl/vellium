@@ -41,6 +41,7 @@ impl Default for Shapers {
                 system_fonts: false,
             }),
             source_cache: SourceCache::default(),
+            find_family: None,
         };
         Self {
             fonts: Arc::new(fonts),

@@ -13,6 +13,8 @@ mod outline;
 mod raster;
 mod shapers;
 mod web_fonts;
+#[cfg(windows)]
+mod windows_fonts;
 mod wrap_style;
 pub use css::{
     base_direction, borrowed, raised_by_normal_line, spacing, style, text_align, text_align_last,

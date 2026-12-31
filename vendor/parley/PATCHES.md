@@ -53,3 +53,5 @@ The source is from the crates.io release at Parley commit
   asks for those of the script alone, which fontique keeps.
 - `data.rs`: whitespace at the end of a line does not count in the content widths
   of text in the other direction than the paragraph either.
+- `font.rs`: `FontContext::find_family` finds the family for a name and the attributes of a
+  style in place of the collection. Vellium sets it on Windows.

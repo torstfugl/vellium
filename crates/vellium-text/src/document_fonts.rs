@@ -672,10 +672,15 @@ impl Fonts {
                 };
             }
         }
+        // Blink's font cache for Windows has another rule than the others.
+        let installed = parley_engine::installed_face::installed_face(blob);
         let default_slant =
             request.style == FontStyle::ITALIC || request.style == FontStyle::oblique(14.0);
         crate::Synthesis {
-            bold: bold && suggested.embolden(),
+            bold: bold
+                && installed.map_or(suggested.embolden(), |face| {
+                    request.weight >= 600.0 && face.weight < 600.0
+                }),
             italic: italic && default_slant && suggested.skew().is_some(),
         }
     }

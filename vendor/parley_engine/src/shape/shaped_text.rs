@@ -11,6 +11,7 @@ use skrifa::MetadataProvider;
 
 use crate::{
     CharInfo, FontInstance, Glyph,
+    installed_face::installed_face,
     itemize::{Segment, TextRange},
 };
 
@@ -695,6 +696,12 @@ fn location(
     font: &FontInstance,
     variations: &[parlance::FontVariation],
 ) -> skrifa::instance::Location {
+    let face = installed_face(font.font.data.id());
+    if let Some(settings) = face.as_ref().and_then(|face| face.settings.as_ref()) {
+        let settings = settings.iter();
+        let settings = settings.map(|(tag, value)| (skrifa::Tag::new(tag), *value));
+        return font_ref.axes().location(settings);
+    }
     font_ref.axes().location(
         font.synthesis
             .variation_settings()
