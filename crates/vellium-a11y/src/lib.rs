@@ -195,6 +195,11 @@ fn properties(
             node.add_action(Action::SetValue);
         }
     }
+    if doc.input_kind(id) == Some(InputKind::File)
+        && let Some(text) = names::file_text(doc, id)
+    {
+        node.set_value(text);
+    }
     if !disabled
         && !readonly
         && has(ElementState::EDITABLE)

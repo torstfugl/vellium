@@ -8,11 +8,12 @@
 
 import { dragTransfer } from "./clipboard.js";
 import type { DataTransfer, DropEffect, EffectAllowed } from "./clipboard.js";
-import { dropIntoField } from "./document.js";
+import { dropFiles, dropIntoField, elementChain } from "./document.js";
 import type { Document, Element, Node } from "./document.js";
 import { acceptsDrop, dropIntoHost, takeMoved } from "./editing/drop.js";
 import type { SelectionDrag } from "./editing/drop.js";
 import { isEditable } from "./editing/host.js";
+import { dropTarget } from "./file-input.js";
 import { dispatchTrustedEvent, MouseEvent } from "./events.js";
 import type { MouseInit } from "./events.js";
 import type { DOMFile } from "./file-list.js";
@@ -272,6 +273,8 @@ export class DragController {
     }
     if (accepted) {
       operation.effect = allows(state.effectAllowed, state.dropEffect) ? state.dropEffect : "none";
+    } else if (operation.source === null && dropTarget(elementChain(operation.under)) !== null) {
+      operation.effect = "copy";
     } else {
       // An editable text field accepts text drops by default, and so does an
       // editing host, where selected text moves unless the copy key is held.
@@ -361,6 +364,11 @@ export class DragController {
       dragTransfer.mode(operation.transfer, "readonly");
       handled = !this.#event("drop", operation.under, init, true, time);
       dragTransfer.mode(operation.transfer, "protected");
+      const input = handled || files.length === 0 ? null : dropTarget(elementChain(operation.under));
+      if (input?.isConnected) {
+        dropFiles(input, files, time);
+        handled = true;
+      }
     } else if (operation.under?.isConnected) {
       this.#event("dragleave", operation.under, init, false, time);
     }

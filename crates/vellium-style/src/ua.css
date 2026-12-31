@@ -230,6 +230,20 @@ input[type=color i] {
 /* The parts of a color input's own shadow tree (color-input.ts). */
 [part=-webkit-color-swatch-wrapper] { display: flex; box-sizing: border-box; width: 100%; height: 100%; padding: 4px 2px; }
 [part=-webkit-color-swatch] { flex: 1 1 0%; min-width: 0; border: 1px solid #777; }
+input[type=file i] {
+  appearance: none;
+  padding: 0;
+  border: none;
+  background-color: transparent;
+  color: inherit;
+  cursor: default;
+  white-space: pre;
+  text-align: start !important;
+}
+/* The parts of a file input's own shadow tree (file-input.ts). */
+[part=-vellium-file] { overflow: clip; text-overflow: ellipsis; user-select: none; }
+[part=-vellium-file-space] { width: round(up, 34ch, 1px); height: 0; }
+[part=-webkit-file-upload-button] { margin-inline-end: 4px; font: inherit; white-space: nowrap; }
 progress, meter {
   appearance: auto;
   box-sizing: border-box;
@@ -291,7 +305,8 @@ button:disabled, input:disabled, textarea:disabled {
   border-color: rgb(118 118 118 / 30%);
   background-color: rgb(239 239 239 / 30%);
 }
-input:disabled:is([type=checkbox i], [type=radio i]) { background-color: transparent; }
+input:disabled:is([type=checkbox i], [type=radio i], [type=file i]) { background-color: transparent; }
+[part=-webkit-file-upload-button]:disabled { color: rgb(16 16 16 / 30%); }
 select:disabled { color: #808080; border-color: rgb(118 118 118 / 30%); }
 ::placeholder { color: #757575; }
 :focus-visible { outline: auto 1px #101010; }

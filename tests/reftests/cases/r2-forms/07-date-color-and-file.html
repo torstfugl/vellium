@@ -1,0 +1,24 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!-- reftest: {"width":580,"height":270,"dpr":1,"maxChannelDelta":14,"maxDiffRatio":0.03} -->
+<!doctype html>
+<meta charset="utf-8">
+<title>Date, time, color and file inputs, plain, styled and disabled</title>
+<style>
+  body { margin: 12px; font: 14px "Liberation Sans"; }
+  /* Chromium rounds the width of the fields up, so each control has a place of its own. */
+  .row { display: grid; grid-template-columns: 150px 150px 150px; place-items: start; margin-bottom: 10px; }
+  .fields input { box-sizing: border-box; width: 140px; height: 36px; padding: 6px 12px; border: 1px solid #888; border-radius: 6px; font: inherit; }
+  .parts ::-webkit-datetime-edit-month-field { color: #b00; padding: 0 4px; }
+  .parts ::-webkit-datetime-edit-text { color: #00b; }
+  .parts ::-webkit-calendar-picker-indicator { margin: 3px; background-color: #cfc; }
+  .parts ::-webkit-color-swatch-wrapper { padding: 0; }
+  .parts ::-webkit-color-swatch { border: 0; border-radius: 8px; }
+  .parts ::file-selector-button { border: 0; border-radius: 4px; padding: 6px 12px; background: navy; color: white; }
+</style>
+<div class="row"><input type="date" data-geom="date"><input type="date" value="2024-05-06" data-geom="date-value"></div>
+<div class="row"><input type="time" data-geom="time"><input type="time" value="13:45:10" data-geom="time-value"><input type="month" value="2024-09" data-geom="month"></div>
+<div class="row"><input type="week" data-geom="week"><input type="datetime-local" value="2024-05-06T13:45" data-geom="local"></div>
+<div class="row"><input type="color" value="#ff8000" data-geom="color"><input type="color" disabled data-geom="color-disabled"><input type="file" data-geom="file"></div>
+<div class="row"><input type="date" value="2024-05-06" disabled data-geom="date-disabled"><input type="file" disabled data-geom="file-disabled"></div>
+<div class="row fields"><input type="date" value="2024-05-06" data-geom="date-field"><input type="time" data-geom="time-field"><input type="color" value="#2288cc" data-geom="color-field"></div>
+<div class="row parts"><input type="date" value="2024-05-06" data-geom="date-parts"><input type="color" value="#2288cc" data-geom="color-parts"><input type="file" data-geom="file-parts"></div>

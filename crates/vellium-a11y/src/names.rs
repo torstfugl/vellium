@@ -343,6 +343,8 @@ impl<'a> Names<'a> {
                 .as_str()
             {
                 "image" => attr("alt").map(str::to_owned),
+                "file" if attr("multiple").is_some() => Some("Choose Files".into()),
+                "file" => Some("Choose File".into()),
                 "button" | "reset" | "submit" => Some(
                     doc.live_value(id)
                         .map(String::from_utf16_lossy)
@@ -429,6 +431,22 @@ pub(crate) fn raw_text(doc: &Document, id: NodeId) -> String {
         }
     }
     String::from_utf16_lossy(&out)
+}
+
+/// The part of a file input that names its files.
+pub(crate) const FILE_NAME: &str = "-vellium-file-name";
+
+/// What a file input says about its files, which its own shadow tree shows.
+pub(crate) fn file_text(doc: &Document, id: NodeId) -> Option<String> {
+    let mut pending = vec![doc.shadow_root(id)?];
+    while let Some(id) = pending.pop() {
+        if doc.attribute_str(id, "part") == Some(FILE_NAME) {
+            let text = doc.children(id)?.iter().find(|&&id| doc.is_text(id))?;
+            return Some(String::from_utf16_lossy(doc.text(*text)?));
+        }
+        pending.extend(doc.children(id).unwrap_or_default());
+    }
+    None
 }
 
 pub(crate) fn control_value(doc: &Document, id: NodeId) -> String {

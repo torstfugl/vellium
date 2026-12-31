@@ -35,7 +35,7 @@ import { renderedInnerText } from "./inner-text.js";
 import type { DOMFile } from "./file-list.js";
 import { AbortController, AbortSignal } from "./abort.js";
 import { hasTransientActivation } from "./activation.js";
-import { controlOf, syncControl } from "./input-controls.js";
+import { controlOf, inputAround, syncControl } from "./input-controls.js";
 import type { HostOS } from "./navigator-identity.js";
 import { isDateType, sanitizeDate } from "./input-values.js";
 import { computedStyle, CSSStyleDeclaration, type InlineStyle, type StyleChanges } from "./style.js";
@@ -2286,6 +2286,8 @@ function focusTarget(node: Node | null): node is FocusTarget {
 
 export function focusable(element: FocusTarget, known = new Map<Element, boolean>()): boolean {
   if (!element.isConnected || disabledControl(element) || implementsNode(element, HTMLInputElement) && element.type === "hidden") return false;
+  // The button of a file input leaves the focus to the input.
+  if (implementsNode(element, HTMLButtonElement) && inputAround(element) !== undefined) return false;
   const modal = documents.find(element.ownerDocument)?.modalDialogs?.at(-1);
   if (modal && !flatTreeContains(modal, element)) return false;
   if (!(implementsNode(element, HTMLDialogElement) && element.open) && !/^[+-]?\d/.test(element.getAttribute("tabindex")?.trim() ?? "") &&
@@ -3210,6 +3212,7 @@ const cloneInput: unique symbol = sharedSymbol("document.cloneInput") as typeof 
 const copiedInputState: unique symbol = sharedSymbol("document.copiedInputState") as typeof copiedInputState;
 export const resetControl: unique symbol = sharedSymbol("document.resetControl") as typeof resetControl;
 const openFile: unique symbol = sharedSymbol("document.openFile") as typeof openFile;
+const takeFiles: unique symbol = sharedSymbol("document.takeFiles") as typeof takeFiles;
 
 export class HTMLInputElement extends HTMLElement {
   #value: string | null = null;
@@ -3254,6 +3257,8 @@ export class HTMLInputElement extends HTMLElement {
     if (type === "file") {
       if (value !== "") fail("InvalidStateError", "File value can only be cleared");
       this.#files = null;
+      syncControl(this, "set");
+      writeValue(this, "");
       formHooks.changed(this, false);
       return;
     }
@@ -3266,7 +3271,11 @@ export class HTMLInputElement extends HTMLElement {
   get files(): FileList | null { return this.type === "file" ? this.#files ??= fileList() : null; }
   set files(files: FileList | null) {
     if (files !== null && !(files instanceof FileList)) throw new TypeError("Expected a FileList");
-    if (this.type === "file" && files !== null) this.#files = files;
+    if (this.type === "file" && files !== null) {
+      this.#files = files;
+      syncControl(this, "set");
+      writeValue(this, textOf(this));
+    }
     formHooks.changed(this);
   }
 
@@ -3282,13 +3291,19 @@ export class HTMLInputElement extends HTMLElement {
         dispatchTrustedEvent(this, new Event("cancel", { bubbles: true }));
         return;
       }
-      this.#files = fileList(multiple ? result : result.slice(0, 1));
-      formHooks.touched(this, true);
-      dispatchTrustedEvent(this, new Event("input", { bubbles: true, composed: true }));
-      dispatchTrustedEvent(this, new Event("change", { bubbles: true }));
+      this[takeFiles](result);
     } finally {
       this.#fileDialogPending = false;
     }
+  }
+
+  [takeFiles](files: readonly DOMFile[], time?: number): void {
+    this.#files = fileList(this.multiple ? [...files] : files.slice(0, 1));
+    syncControl(this, "set");
+    writeValue(this, textOf(this));
+    formHooks.touched(this, true);
+    dispatchTrustedEvent(this, new Event("input", { bubbles: true, composed: true }), time);
+    dispatchTrustedEvent(this, new Event("change", { bubbles: true }), time);
   }
 
   [userValue](value: string, preview = false): boolean {
@@ -3934,8 +3949,7 @@ function activation(element: HTMLElement, event: MouseEvent): ((canceled: boolea
   };
   const platform = documents.find(element.ownerDocument)?.platform;
   if (implementsNode(element, HTMLInputElement) && element.type === "file" && platform?.open !== undefined) {
-    const open = platform.open;
-    return canceled => { if (!canceled) void element[openFile](open).catch(platform.report); };
+    return canceled => { if (!canceled) pickFile(element); };
   }
   if (implementsNode(element, HTMLInputElement) && element.type === "color") {
     return canceled => { if (!canceled && hasTransientActivation(element.ownerDocument)) controlOf(element)?.open?.(element, event.timeStamp); };
@@ -3981,6 +3995,12 @@ function activation(element: HTMLElement, event: MouseEvent): ((canceled: boolea
   return undefined;
 }
 
+/** Opens the dialog of the system for a file input. */
+export function pickFile(input: HTMLInputElement): void {
+  const platform = documents.find(input.ownerDocument)?.platform;
+  if (platform?.open !== undefined) void input[openFile](platform.open).catch(platform.report);
+}
+
 /**
  * Writes what the user entered in the parts of an input, and returns what sends the events for it. A picker sends
  * `change` once it closes, and fields at once.
@@ -3996,6 +4016,9 @@ export function writeByUser(input: HTMLInputElement, text: string, time?: number
     if (final && input.isConnected) dispatchTrustedEvent(input, new Event("change", { bubbles: true }), time);
   };
 }
+
+/** Gives a file input what was dropped on it. */
+export function dropFiles(input: HTMLInputElement, files: readonly DOMFile[], time?: number): void { input[takeFiles](files, time); }
 
 function keyClick(element: HTMLElement, time: number): void {
   dispatchTrustedEvent(element, new PointerEvent("click", {
@@ -4635,7 +4658,7 @@ function moveToLineEdge(control: TextControl, forward: boolean, extend: boolean)
 
 export function spaceActivates(target: Element | null): target is HTMLElement {
   return implementsNode(target, HTMLButtonElement) || implementsNode(target, HTMLInputElement) &&
-    ["button", "submit", "reset", "radio", "checkbox", "color"].includes(target.type);
+    ["button", "submit", "reset", "radio", "checkbox", "color", "file"].includes(target.type);
 }
 
 export function editFocusedDocument(root: Document, command: string, time: number): void {

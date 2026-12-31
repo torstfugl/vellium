@@ -3039,9 +3039,9 @@ impl Author<'_> {
         details
     }
 
-    /// Makes what vellium-dom makes of a date or color input.
+    /// Makes what vellium-dom makes of a date, color or file input.
     fn control(&mut self) -> u32 {
-        let kind = self.random.pick(&["date", "color"]);
+        let kind = self.random.pick(&["date", "color", "file"]);
         let input = self.element_in(0, "input");
         self.push(Op::Attribute(input, "type", Some(kind.into())));
         let shadow = self.name();
@@ -3058,6 +3058,14 @@ impl Author<'_> {
                 let wrapper = part(self, shadow, "div", "-webkit-color-swatch-wrapper");
                 let swatch = part(self, wrapper, "div", "-webkit-color-swatch");
                 self.push(Op::Style(swatch, "background-color", "#ff8000"));
+            }
+            "file" => {
+                let holder = part(self, shadow, "div", "-vellium-file");
+                part(self, holder, "div", "-vellium-file-space");
+                let button = part(self, holder, "button", "-webkit-file-upload-button");
+                self.words_in(button);
+                let name = part(self, holder, "span", "-vellium-file-name");
+                self.words_in(name);
             }
             _ => {
                 let container = part(self, shadow, "div", "-vellium-datetime-container");
@@ -3114,7 +3122,7 @@ impl Author<'_> {
             0..=2 if !texts.is_empty() => {
                 let (text, words) = (self.random.pick(&texts), self.words());
                 self.push(Op::SetText(text, words.clone()));
-                // A new date comes with its value.
+                // A new file or date comes with its value.
                 self.push(Op::Value(input, words));
             }
             3 if !elements.is_empty() => {
@@ -3132,7 +3140,7 @@ impl Author<'_> {
             }
             6 => {
                 // Another type takes the parts away and leaves the tree.
-                let kind = self.random.pick(&["text", "date", "color"]);
+                let kind = self.random.pick(&["text", "date", "color", "file"]);
                 self.push(Op::Attribute(input, "type", Some(kind.into())));
                 // Another value than before, which puts the caret at its end.
                 let value = format!("{} {kind}", self.ops.len());
@@ -3895,7 +3903,7 @@ fn edits_that_once_left_another_page_give_what_a_new_document_gives() {
     }
 }
 
-/// Date and color inputs, whose parts are in shadow trees of their own.
+/// Date, color and file inputs, whose parts are in shadow trees of their own.
 #[test]
 fn control_edits_give_what_a_new_document_gives() {
     run_seeds("VELLIUM_CONTROL_SEEDS", "0..6", Most::Controls, false);

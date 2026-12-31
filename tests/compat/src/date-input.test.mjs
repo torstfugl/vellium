@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT
-// Date, time and color inputs against Chromium: the size of the closed
+// Date, time, color and file inputs against Chromium: the size of the closed
 // control, what random keys do to its fields and its picker, and what its
 // popup does with the pointer.
 //
 // `VELLIUM_DATE_SEEDS=100..200` runs other seeds than the usual few.
 
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
 import { createRequire } from "node:module";
 import path from "node:path";
 import test from "node:test";
@@ -16,14 +18,14 @@ import { CountingDriver } from "./work-counts.mjs";
 
 const types = ["date", "time", "month", "week", "datetime-local"];
 const values = {
-  date: "2024-05-06", time: "13:45", month: "2024-09", week: "2024-W05", "datetime-local": "2024-05-06T13:45", color: "#ff8000",
+  date: "2024-05-06", time: "13:45", month: "2024-09", week: "2024-W05", "datetime-local": "2024-05-06T13:45", color: "#ff8000", file: "",
 };
 const styles = [
   "",
   "input{width:220px;height:36px;padding:6px 12px;border:1px solid #888;border-radius:6px;font:14px 'Liberation Sans'}",
   "input{box-sizing:border-box;padding:.5rem;width:100%;border:0}body{width:300px}",
   `::-webkit-datetime-edit{padding:4px}::-webkit-datetime-edit-month-field{padding:0 6px}::-webkit-calendar-picker-indicator{margin:3px}
-   ::-webkit-color-swatch-wrapper{padding:0}`,
+   ::-webkit-color-swatch-wrapper{padding:0}::file-selector-button{border:0;padding:8px 12px;margin-right:12px}`,
 ];
 
 test("closed controls have the size and the place on their line that Chromium gives them", gated, async () => {
@@ -51,7 +53,7 @@ test("closed controls have the size and the place on their line that Chromium gi
 });
 
 test("CSS.supports tells of the parts that author styles reach", gated, async () => {
-  const parts = ["-webkit-slider-thumb", "-webkit-calendar-picker-indicator", "-webkit-datetime-edit",
+  const parts = ["-webkit-slider-thumb", "file-selector-button", "-webkit-file-upload-button", "-webkit-calendar-picker-indicator", "-webkit-datetime-edit",
     "-webkit-datetime-edit-fields-wrapper", "-webkit-datetime-edit-text", ...["year", "month", "week", "day", "hour", "minute", "second", "millisecond", "ampm"]
       .map(name => `-webkit-datetime-edit-${name}-field`), "-webkit-color-swatch", "-webkit-color-swatch-wrapper", "-webkit-datetime-edit-made-up"];
   const [chromium, vellium] = await inBoth("<!doctype html><body>", driver =>
@@ -181,7 +183,7 @@ const reactPage = () => {
       return h("p", null, h("input", { type, value, onChange, id: type, required: true }), h("output", { id: type + "-state" }, value),
         h("input", { type, value: first, onChange: fixed, id: type + "-fixed" }), h("input", { type, defaultValue: first, onChange, id: type + "-free" }));
     }
-    flushSync(() => createRoot(document.getElementById("root")).render(Object.entries(types)
+    flushSync(() => createRoot(document.getElementById("root")).render(Object.entries(types).filter(([type]) => type !== "file")
       .map(([type, first]) => h(Field, { key: type, type, first }))));
   `;
   const { outputFiles } = buildSync({
@@ -210,7 +212,7 @@ test("inputs of react get and keep their values as in Chromium", gated, async ()
 
 test("a screen reader finds the names, values and fields that Chromium gives", gated, async () => {
   const html = `<!doctype html><body><label for=a>Day</label><input type=date id=a value=2024-05-06><input type=time id=b aria-label=When>
-    <input type=month id=c value=2024-05 disabled><input type=color id=d value=#ff8000 title=Paint>`;
+    <input type=month id=c value=2024-05 disabled><input type=color id=d value=#ff8000 title=Paint><input type=file id=e><input type=file multiple id=f aria-label=Up>`;
   // Chromium gives a field the label of its input as well, twice, which says nothing.
   const roles = { Date: "DateInput", InputTime: "TimeInput", DateTime: "DateTimeInput", ColorWell: "ColorWell", spinbutton: "SpinButton", button: "Button" };
   const [chromium, vellium] = await inBoth(html, async driver => {
@@ -287,6 +289,35 @@ test("a popup takes the pointer from the page until a press beside it", gated, a
     await driver.click(at(400, 100));
     assert.match(await result(), /^#ff8000\|.*mousedown.*blur.*mouseup/);
   });
+});
+
+test("a file input takes files from the dialog and from a drop", gated, async () => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "file-input-"));
+  const [one, two] = ["one.txt", "two.txt"].map(name => path.join(work, name));
+  for (const file of [one, two]) fs.writeFileSync(file, path.basename(file));
+  try {
+    await inVellium(page, async driver => {
+      const has = async (expected, message) => {
+        for (let tries = 0; tries < 100 && await driver.eval("[...x.files].map(file => file.name).join()") !== expected; tries++) await sleep(20);
+        assert.equal(await driver.eval("[...x.files].map(file => file.name).join() + '|' + log.splice(0).filter(each => !/focus|blur/.test(each)).join()"), message);
+      };
+      await driver.eval(`place.innerHTML = "<input type=file>"; x = place.firstChild; 1`);
+      await driver.waitForIdle(3);
+      const [left, top, width, height] = (await driver.eval(popup)).split(",").map(Number);
+      await driver.request("fileDialog.queue", { kind: "open", path: one });
+      await driver.click({ x: left + 10, y: top + height / 2 });
+      await has("one.txt", "one.txt|input C:\\fakepath\\one.txt,change C:\\fakepath\\one.txt");
+      await driver.dropFiles(left + width - 10, top + height / 2, [two, one]);
+      await has("two.txt", "two.txt|input C:\\fakepath\\two.txt,change C:\\fakepath\\two.txt");
+      await driver.eval("x.multiple = true");
+      await driver.dropFiles(left + width - 10, top + height / 2, [two, one]);
+      await has("two.txt,one.txt", "two.txt,one.txt|input C:\\fakepath\\two.txt,change C:\\fakepath\\two.txt");
+      const named = (await driver.accessibilityTree()).nodes.find(node => node.role === "Button" && node.value === "2 files");
+      assert.ok(named, "the input says how many files it has");
+    });
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
 });
 
 test("a date input in a long page costs what it does in a short one", gated, async () => {

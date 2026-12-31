@@ -162,7 +162,7 @@ pub(crate) fn build(
     let number = |attr, default| control_size(document, owner, attr, default);
     let kind = match document.html_element(owner)? {
         "input" => match document.input_kind(owner)? {
-            InputKind::Temporal | InputKind::Color | InputKind::Other => {
+            InputKind::Temporal | InputKind::Color | InputKind::File | InputKind::Other => {
                 return None;
             }
             InputKind::Checkbox => Kind::Checkbox,

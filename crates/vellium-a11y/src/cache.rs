@@ -23,7 +23,7 @@ use crate::{
     collections::Place,
     index::Index,
     is_field,
-    names::{Names, Owned, control_value, pseudo_text},
+    names::{FILE_NAME, Names, Owned, control_value, pseudo_text},
     roles,
     structure::{Made, Tree},
 };
@@ -193,6 +193,14 @@ impl ProjectionCache {
         self.refresh_styles(doc);
         // The focus also moves between the fields of a date, which only styles tell.
         if self.rescan || self.tree.focused != crate::focused(doc) {
+            return Ok(None);
+        }
+        // What a file input says of its files is the value of the input.
+        let names_file = |id: &NodeId| {
+            let around = doc.parent(*id);
+            around.and_then(|id| doc.attribute_str(id, "part")) == Some(FILE_NAME)
+        };
+        if self.dirty.iter().any(names_file) {
             return Ok(None);
         }
         // A text gets a node or loses it, as one that is put in or taken out.

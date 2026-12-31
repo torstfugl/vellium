@@ -1427,8 +1427,8 @@ fn author_rule_count(css: &str, url: Url) -> usize {
     sheet.0.contents.read_with(&guard).rules(&guard).len()
 }
 
-/// The parts of a range, date or color input, a progress bar and a meter are
-/// real elements in its shadow tree, so the pseudo-elements that name them
+/// The parts of a range, date, color or file input, a progress bar and a meter
+/// are real elements in its shadow tree, so the pseudo-elements that name them
 /// select those parts.
 fn control_parts(css: &str) -> std::borrow::Cow<'_, str> {
     const PARTS: [&str; 25] = [
@@ -1467,15 +1467,19 @@ fn control_parts(css: &str) -> std::borrow::Cow<'_, str> {
         "calendar-",
         "color-swatch",
     ];
-    if !groups
+    let file = ["::file-selector-button", "::-webkit-file-upload-button"];
+    let named = groups
         .iter()
-        .any(|group| css.contains(&format!("::-webkit-{group}")))
-    {
+        .any(|group| css.contains(&format!("::-webkit-{group}")));
+    if !named && !file.iter().any(|name| css.contains(name)) {
         return css.into();
     }
+    let css = file.iter().fold(css.to_owned(), |css, name| {
+        css.replace(name, "::part(-webkit-file-upload-button)")
+    });
     PARTS
         .iter()
-        .fold(css.to_owned(), |css, part| {
+        .fold(css, |css, part| {
             let selector = format!("::part(-webkit-{part})");
             css.replace(&format!("::-webkit-{part}"), &selector)
         })

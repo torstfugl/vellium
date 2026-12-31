@@ -153,8 +153,13 @@ test("the parts are out of reach of script", () => {
   assert.equal(controlShadowOf(input).childNodes.length, 0);
 });
 
-test("a color input shows its color", () => {
-  const { input } = setup({ type: "color" });
+test("a file input says what it has and a color input shows its color", () => {
+  const { input } = setup({ type: "file" });
+  const text = () => controlShadowOf(input).textContent;
+  assert.equal(text(), "Choose FileNo file chosen");
+  input.multiple = true;
+  assert.equal(text(), "Choose FilesNo file chosen");
+  input.type = "color";
   input.value = "#FF8000";
   assert.equal(part(input, "-webkit-color-swatch").style.backgroundColor, "#ff8000");
 });
