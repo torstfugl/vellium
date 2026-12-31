@@ -488,3 +488,14 @@ no styles for `::before` and the others that are cascaded with it, unless
 `PseudoElementResolution::Force` asks for them. When only its own rules are
 cascaded again and it shows, `traversal.rs` matches them. So does `matching.rs`
 when a transition of `display` shows it.
+
+## Limit the size of fonts in Servo builds
+
+In `values/computed/font.rs` and `values/specified/font.rs`, a font size computes to
+at most 10,000 px, as in Chromium. The sizes in `em` of the element and
+its children follow from that.
+
+## Keep the thinnest lines
+
+Upstream candidate. In `values/specified/border.rs`, a border or outline thinner than
+an app unit is a device pixel wide, as any other below a pixel, and not gone.

@@ -137,8 +137,8 @@ impl Exclusion {
         };
         let [left, right] = shape.between(top - corner.y, bottom - corner.y)?;
         Some(match self.side {
-            FloatDirection::Left => (right + corner.x).clamp(self.left, edge),
-            FloatDirection::Right => (left + corner.x).clamp(edge, self.right),
+            FloatDirection::Left => (right + corner.x).max(self.left).min(edge),
+            FloatDirection::Right => (left + corner.x).max(edge).min(self.right),
         })
     }
 }
@@ -817,8 +817,15 @@ impl FloatContext {
             room: width(boxes.between(edges)),
             has_shape,
             beside: has_shape || narrows([left, right], edges),
-            // Beside a shape there can be more room anywhere. As in Chromium, each pixel is tried.
-            next: if has_shape { Some(y + 1.0) } else { self.next_end(y) },
+            // Beside a shape there can be more room anywhere. As in Chromium, each pixel is tried,
+            // but for shapes of millions of pixels.
+            next: if has_shape {
+                let shapes = self.near.iter().filter(|float| float.shape.is_some() && is_near(float));
+                let top = shapes.map(|float| float.top).fold(y, f32::min);
+                Some(if y - top < 65536.0 { y + 1.0 } else { y + ((y - top) / 1024.0).floor() })
+            } else {
+                self.next_end(y)
+            },
         }
     }
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use std::{collections::HashMap, rc::Rc};
+use std::{collections::HashMap, num::IntErrorKind, rc::Rc};
 
 use parley::VerticalAlign;
 use style::values::{
@@ -1905,8 +1905,11 @@ impl<'a, 'b> Builder<'a, 'b> {
     fn cell_spans(&self, cell: NodeId) -> (usize, usize) {
         let span = |name, max: u16| {
             self.attribute(cell, name)
-                .and_then(|value| value.trim().parse::<u16>().ok())
-                .map(|span| span.min(max))
+                .and_then(|value| match value.trim().parse::<u16>() {
+                    Ok(span) => Some(span.min(max)),
+                    Err(error) if *error.kind() == IntErrorKind::PosOverflow => Some(max),
+                    Err(_) => None,
+                })
         };
         let columns = usize::from(span("colspan", 1000).unwrap_or(1).max(1));
         // `rowspan="0"` spans the rest of the row group.

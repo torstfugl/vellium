@@ -69,6 +69,9 @@ pub(crate) struct Lines<'a> {
     pub clears: &'a [(usize, Clear)],
     /// The width of the block if its lines start on the right.
     pub from_right: Option<f32>,
+    /// Whether what is too wide for a line is so for all narrower ones too: there
+    /// are no tabs, and no words that break anywhere.
+    pub is_rigid: bool,
     /// How wide the first lines get at most.
     pub widths: &'a [f32],
 }
@@ -217,6 +220,7 @@ pub(crate) fn break_lines(
                 .iter()
                 .any(|&(_, at)| at > metrics.advance + EPSILON);
             let next = past.then(|| next_float(&mut lines, floats)).flatten();
+            let is_alone = on_line.is_empty() && ends_at.is_none();
             for (index, _) in on_line {
                 if next.is_some_and(|next| index >= next) {
                     stays &= places[index].is_none();
@@ -231,8 +235,25 @@ pub(crate) fn break_lines(
                 && width > 0.0
                 && above.beside
                 && line_indent + width > slot.width + EPSILON
-                && let Some(next) = above.next
+                && let Some(mut next) = above.next
+                // Far down an `f32` can tell no lower place apart.
+                && next > top
             {
+                // The same text needs no try where the room is still too narrow.
+                let is_too_narrow = |below: &LineSlot| {
+                    let is_same =
+                        below.width == slot.width && text.start(below) == text.start(&slot);
+                    is_same || text.is_rigid && line_indent + width > below.width + EPSILON
+                };
+                while is_alone
+                    && let below = block.find_line_slot(next, 0.0)
+                    && below.beside
+                    && is_too_narrow(&below)
+                    && let Some(lower) = below.next
+                    && lower > next
+                {
+                    next = lower;
+                }
                 Some((next, 0.0))
             } else {
                 let whole = block.find_line_slot(top, metrics.line_height);

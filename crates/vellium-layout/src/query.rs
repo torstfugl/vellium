@@ -567,11 +567,29 @@ impl<'a> Geometry<'a> {
             rect.size.width,
             rect.size.height,
         );
-        self.transform_within(fragment, within)
-            .outer_transformed_rect(&rect)
-            .map_or(Rect::default(), |r| {
-                Rect::new(r.origin.x, r.origin.y, r.size.width, r.size.height)
-            })
+        let transform = self.transform_within(fragment, within);
+        let seen = transform.outer_transformed_rect(&rect).unwrap_or_else(|| {
+            // As in Chromium, what a perspective puts behind the eye has the
+            // place that the same division gives.
+            let corners = [
+                rect.min(),
+                euclid::point2(rect.max_x(), rect.min_y()),
+                euclid::point2(rect.min_x(), rect.max_y()),
+                rect.max(),
+            ];
+            let corners = corners.map(|corner| {
+                let to = transform.transform_point2d_homogeneous(corner);
+                let by = if to.w.is_normal() { to.w } else { 1.0 };
+                euclid::point2(to.x / by, to.y / by)
+            });
+            euclid::default::Rect::from_points(corners)
+        });
+        Rect::new(
+            seen.origin.x,
+            seen.origin.y,
+            seen.size.width,
+            seen.size.height,
+        )
     }
 
     pub fn document_point(&self, fragment: &Fragment, point: Point) -> Option<Point> {

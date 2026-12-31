@@ -526,6 +526,11 @@ fn inline_boxes_reach_over_justified_text() {
 }
 
 #[test]
+fn extreme_sizes_end_where_they_do_in_chromium() {
+    check_cases(include_str!("extremes.jsonl"));
+}
+
+#[test]
 fn sizes_by_content_limit_boxes_as_in_chromium() {
     check_cases(include_str!("limits.jsonl"));
 }

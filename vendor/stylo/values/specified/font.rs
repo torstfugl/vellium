@@ -992,7 +992,7 @@ impl FontSize {
         // computes to 16.94px, not 16.9333px (1016 app units).
         #[cfg(feature = "gecko")]
         let size = Self::quantize_font_size(size);
-        let size = NonNegative(size);
+        let size = NonNegative(computed::FontSize::limit(size));
         computed::FontSize {
             computed_size: size,
             used_size: size,

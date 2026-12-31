@@ -189,7 +189,11 @@ impl ToComputedValue for LineWidth {
             Self::Thin => Au::from_px(1),
             Self::Medium => Au::from_px(3),
             Self::Thick => Au::from_px(5),
-            Self::Length(ref length) => Au::from_f32_px(length.to_computed_value(context).px()),
+            Self::Length(ref length) => {
+                let px = length.to_computed_value(context).px();
+                // The thinnest line is still one, which is as wide as a device pixel then.
+                Au::from_f32_px(px).max(Au((px > 0.0) as i32))
+            },
         }
     }
 

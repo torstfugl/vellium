@@ -1343,6 +1343,16 @@ impl Inline {
         objects.any(|object| object.kind == InlineBoxKind::InFlow && object.edge.is_none())
     }
 
+    /// See [`beside::Lines::is_rigid`].
+    fn is_rigid(&self) -> bool {
+        use style::values::computed::{OverflowWrap, WordBreak};
+        let keeps_words = |segment: &Segment| {
+            let text = segment.css.get_inherited_text();
+            text.overflow_wrap == OverflowWrap::Normal && text.word_break != WordBreak::BreakWord
+        };
+        !self.text.contains('\t') && self.segments.iter().all(keeps_words)
+    }
+
     pub fn has_floats(&self) -> bool {
         let mut objects = self.objects.iter();
         objects.any(|object| object.kind == InlineBoxKind::CustomOutOfFlow)
@@ -2491,6 +2501,7 @@ impl BoxTree<'_> {
                             && (!inline.segments.is_empty() || inline.has_atomic()),
                         clears: &clears,
                         from_right: rtl.then_some(width.max(0.0)),
+                        is_rigid: inline.is_rigid(),
                         widths: &[],
                     };
                     let before = around.mark_floats();

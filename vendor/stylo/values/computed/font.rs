@@ -290,6 +290,17 @@ pub struct FontSize {
 }
 
 impl FontSize {
+    /// The largest size that a font can have, which is the one of Chromium.
+    #[cfg(feature = "servo")]
+    const MAX_PX: f32 = 10000.0;
+
+    /// A size within what a font can have.
+    pub(crate) fn limit(size: Length) -> Length {
+        #[cfg(feature = "servo")]
+        let size = Length::new(size.px().min(Self::MAX_PX));
+        size
+    }
+
     /// The actual computed font size.
     #[inline]
     pub fn computed_size(&self) -> Length {
@@ -333,9 +344,10 @@ impl ToAnimatedValue for FontSize {
 
     #[inline]
     fn from_animated_value(animated: Self::AnimatedValue) -> Self {
+        let size = NonNegative(Self::limit(animated.clamp_to_non_negative()));
         FontSize {
-            computed_size: NonNegative(animated.clamp_to_non_negative()),
-            used_size: NonNegative(animated.clamp_to_non_negative()),
+            computed_size: size,
+            used_size: size,
             keyword_info: KeywordInfo::none(),
         }
     }
