@@ -813,8 +813,10 @@ pub struct PositionedRun {
     pub source_ranges: SourceRanges,
     pub decoration_spans: Box<[DecorationSpan]>,
     /// The outline of each glyph from its position, where
-    /// `-webkit-text-stroke` draws along them.
+    /// `-webkit-text-stroke` draws along them or the glyphs are large.
     pub outlines: Option<Box<[Arc<[PathCommand]>]>>,
+    /// The outlines are filled, and there are no bitmaps of the glyphs.
+    pub filled: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

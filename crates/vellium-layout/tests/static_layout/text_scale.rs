@@ -691,3 +691,51 @@ fn a_generated_inline_box_is_drawn_without_its_transform() {
     shown.sort_by(f32::total_cmp);
     assert_eq!(shown, [1.0, 1.0, 1.0, 1.0, 2.0, 2.0]);
 }
+
+/// The sizes from the largest bitmap on, which a transform does not change.
+#[test]
+fn text_too_large_for_bitmaps_is_filled_by_its_outlines() {
+    let mut fixture = Fixture::new("body { margin: 0; font: 16px monospace }");
+    let sizes = [1000, 1025, 9000, 1000000].map(|size| {
+        let style = format!("font-size: {size}px; line-height: 20px; white-space: pre");
+        fixture.element(BODY, "div", &[("style", &style)])
+    });
+    let texts = sizes.map(|node| fixture.text(node, "Ag g"));
+    let outer = fixture.element(BODY, "div", &[("style", "transform: scale(0.3)")]);
+    let style = "font-size: 1500px; -webkit-text-stroke: 1px";
+    let scaled = fixture.element(outer, "div", &[("style", style)]);
+    let scaled = fixture.text(scaled, "Ag g");
+    let pack = fixture.pack();
+    for dpr in [1.0, 2.0] {
+        let page = Page::new(&pack, dpr);
+        let tree = page.engine.snapshot().0;
+        let runs = |node: u32| -> Vec<_> {
+            let texts = tree.nodes.values().filter_map(|fragment| {
+                let own = fragment.owner == vellium_types::NodeId::from_raw(node);
+                match &fragment.content {
+                    FragmentContent::Text(runs) if own => Some(runs.iter()),
+                    _ => None,
+                }
+            });
+            texts.flatten().collect()
+        };
+        for (text, large) in texts.into_iter().zip([dpr == 2.0, true, true, true]) {
+            let runs = runs(text);
+            assert_eq!(runs.len(), 1);
+            assert_eq!(runs[0].filled, large);
+            let outlines = runs[0].outlines.as_deref().unwrap_or_default();
+            // The space has nothing to fill.
+            let empty: Vec<_> = outlines.iter().map(|outline| outline.is_empty()).collect();
+            let expected: &[_] = if large {
+                &[false, false, true, false]
+            } else {
+                &[]
+            };
+            assert_eq!(empty, expected);
+        }
+        assert!(runs(scaled)[0].filled);
+        // Only the first text has bitmaps, and none is larger than it.
+        let fonts: HashSet<_> = page.held.keys().map(|key| key.font).collect();
+        assert_eq!(fonts.len(), usize::from(dpr == 1.0));
+    }
+}

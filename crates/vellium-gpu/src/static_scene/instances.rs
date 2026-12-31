@@ -743,8 +743,9 @@ impl Prepared {
                         let Some(placed) = resource.levels.first() else {
                             continue;
                         };
-                        let [bx, by] = resource.bearing.map(|v| v as f32);
+                        let [bx, by] = resource.bearing.map(|v| v as f32 * resource.enlarged);
                         let [x, y, w, h] = placed.rect.map(|p| p as f32);
+                        let [wide, high] = [w, h].map(|side| side * resource.enlarged);
                         let [anchor_x, anchor_y] = key.device_origin(position);
                         draw.flags[3] = 1;
                         let mut turned = None;
@@ -752,8 +753,8 @@ impl Prepared {
                             Rect::new(
                                 (anchor_x + bx + nudge_x) / scale,
                                 (anchor_y - by + nudge_y) / scale,
-                                w / scale,
-                                h / scale,
+                                wide / scale,
+                                high / scale,
                             )
                         } else {
                             let raster = key.raster_scale();
@@ -762,11 +763,16 @@ impl Prepared {
                             let [x, y] = [x + bx, y - by];
                             if let Some(grid) = &grid {
                                 draw.flags[3] = 0;
-                                grid.rect(x, y, w, h)
+                                grid.rect(x, y, wide, high)
                             } else {
                                 // Fade the border out over a texel more, which
                                 // the sampler fills with the outermost ones.
-                                let rim = Rect::new(x - 1.0, y - 1.0, w + 2.0, h + 2.0);
+                                let rim = Rect::new(
+                                    x - resource.enlarged,
+                                    y - resource.enlarged,
+                                    wide + 2.0 * resource.enlarged,
+                                    high + 2.0 * resource.enlarged,
+                                );
                                 let to_space = |r: Rect| {
                                     Rect::new(
                                         r.origin.x / raster,
@@ -776,7 +782,7 @@ impl Prepared {
                                     )
                                 };
                                 turned = Some(to_space(rim));
-                                to_space(Rect::new(x, y, w, h))
+                                to_space(Rect::new(x, y, wide, high))
                             }
                         };
                         if long && !vellium_paint::reaches(dst, world, viewport, scissor) {

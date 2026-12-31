@@ -11,6 +11,7 @@ use vellium_types::{
         DecorationKind, DecorationSpan, DecorationStyle, Fragment, FragmentContent, FragmentId,
         FragmentKind, PositionedGlyph, PositionedRun, TextRange,
     },
+    render::FontInstanceId,
 };
 
 use super::{
@@ -493,20 +494,15 @@ impl Emitter<'_, '_> {
                             }
                             decoration_spans = spans.into_boxed_slice();
                         }
-                        let outlines = |glyphs: &[PositionedGlyph]| {
-                            paint.art.text_stroke.is_some().then(|| {
-                                let glyphs = glyphs.iter();
-                                glyphs
-                                    .map(|glyph| self.tree.fonts.outline(font, glyph.glyph_id))
-                                    .collect()
-                            })
-                        };
+                        let stroked = paint.art.text_stroke.is_some();
+                        let (outlines, filled) = self.outlines(font, &glyphs, stroked);
                         let positioned = PositionedRun {
                             font,
                             scale: 1.0,
                             baseline,
                             bidi_level: u8::from(run.is_rtl()),
-                            outlines: outlines(&glyphs),
+                            outlines,
+                            filled,
                             glyphs,
                             source_ranges: ranges,
                             decoration_spans,
@@ -519,8 +515,11 @@ impl Emitter<'_, '_> {
                                     selection_paint.art.color = colors.ink;
                                     selection_paint.art.inactive_selection_color =
                                         colors.inactive_ink;
+                                    let (outlines, filled) =
+                                        self.outlines(font, &selected_glyphs, stroked);
                                     let run = PositionedRun {
-                                        outlines: outlines(&selected_glyphs),
+                                        outlines,
+                                        filled,
                                         glyphs: selected_glyphs,
                                         source_ranges: positioned.source_ranges.clone(),
                                         decoration_spans: Box::default(),
@@ -620,11 +619,11 @@ impl Emitter<'_, '_> {
                             cluster: 0,
                         })
                         .collect();
-                    let outline =
-                        |glyph: &PositionedGlyph| self.tree.fonts.outline(font, glyph.glyph_id);
                     let stroked = paint.art.text_stroke.is_some();
+                    let (outlines, filled) = self.outlines(font, &glyphs, stroked);
                     let painted = PositionedRun {
-                        outlines: stroked.then(|| glyphs.iter().map(outline).collect()),
+                        outlines,
+                        filled,
                         font,
                         scale: 1.0,
                         baseline,
@@ -894,6 +893,23 @@ impl Emitter<'_, '_> {
             self.tree[child].containing_inline.get_or_insert(id);
         }
         id
+    }
+
+    /// The outlines of glyphs that are stroked or too large for bitmaps, and
+    /// whether to fill them.
+    fn outlines(
+        &self,
+        font: FontInstanceId,
+        glyphs: &[PositionedGlyph],
+        stroked: bool,
+    ) -> (Option<vellium_text::Outlines>, bool) {
+        let ids = || glyphs.iter().map(|glyph| glyph.glyph_id);
+        let fonts = &self.tree.fonts;
+        if let Some(outlines) = fonts.filled(font, ids()) {
+            return (Some(outlines), true);
+        }
+        let outlines = || ids().map(|id| fonts.outline(font, id)).collect();
+        (stroked.then(outlines), false)
     }
 
     /// The innermost relative inline box around an inline element.

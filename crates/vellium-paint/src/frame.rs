@@ -1588,15 +1588,20 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
             if let Some(path) = under {
                 self.push_with(refs, fragment.border_box, path);
             }
-            self.push_with(
-                refs,
-                fragment.border_box,
-                Primitive::GlyphRun(GlyphRun {
-                    color: mask.unwrap_or(style.text_color),
+            let color = mask.unwrap_or(style.text_color);
+            let fill = match run.outline.as_ref().filter(|_| run.filled) {
+                Some(outline) => Primitive::Path(PathPaint {
+                    path: outline.clone(),
+                    fill: Some((PathBrush::Color(color), FillRule::NonZero)),
+                    stroke: None,
+                }),
+                None => Primitive::GlyphRun(GlyphRun {
+                    color,
                     glyphs: run.glyphs.clone(),
                     ink: run.ink,
                 }),
-            );
+            };
+            self.push_with(refs, fragment.border_box, fill);
             if let Some(path) = over {
                 self.push_with(refs, fragment.border_box, path);
             }

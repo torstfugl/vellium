@@ -923,6 +923,7 @@ fn publishes_snapshot_and_exact_resource_keys_before_paint() {
                 key,
                 bitmap,
                 bearing,
+                enlarged: 1.0,
             } => {
                 assert!(rasterized.insert(key));
                 assert_eq!(bitmap.format, BitmapFormat::R8Coverage);

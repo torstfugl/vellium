@@ -230,7 +230,11 @@ impl Way<'_> {
                         key,
                         bitmap,
                         bearing,
-                    } => (key, bitmap.size, bitmap.pixels, bearing).hash(&mut hash),
+                        enlarged,
+                    } => {
+                        let place = (bearing, enlarged.to_bits());
+                        (key, bitmap.size, bitmap.pixels, place).hash(&mut hash);
+                    }
                     update => format!("{update:?}").hash(&mut hash),
                 }
                 hash.finish()

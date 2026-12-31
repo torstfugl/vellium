@@ -432,6 +432,7 @@ fn resources_carry_atlas_pixels_and_glyph_bearings_across_frames() {
             key: glyph,
             bitmap: coverage.clone(),
             bearing: [1, 2],
+            enlarged: 1.0,
         })
         .unwrap();
     sender
@@ -439,6 +440,7 @@ fn resources_carry_atlas_pixels_and_glyph_bearings_across_frames() {
             key: color_glyph,
             bitmap: color_bitmap,
             bearing: [0, 2],
+            enlarged: 1.0,
         })
         .unwrap();
     let before_free = sender
@@ -451,6 +453,7 @@ fn resources_carry_atlas_pixels_and_glyph_bearings_across_frames() {
                 ..coverage
             },
             bearing: [0, 0],
+            enlarged: 1.0,
         })
         .unwrap();
     let mut scene = Scene::new([73, 33], 2.0, PaintValues::default());
@@ -468,6 +471,7 @@ fn resources_carry_atlas_pixels_and_glyph_bearings_across_frames() {
     run.kind = FragmentKind::Text;
     run.content = FragmentContent::Text(Box::new([PositionedRun {
         outlines: None,
+        filled: false,
         font: glyph.font,
         scale: 1.0,
         baseline: 8.0,
@@ -700,6 +704,7 @@ fn glyph_coverage_correction_depends_on_text_color() {
         fragment.kind = FragmentKind::Text;
         fragment.content = FragmentContent::Text(Box::new([PositionedRun {
             outlines: None,
+            filled: false,
             font,
             scale: 1.0,
             baseline: 2.0,
@@ -724,6 +729,7 @@ fn glyph_coverage_correction_depends_on_text_color() {
                 pixels: [0, 128, 255].into(),
             },
             bearing: [0, 1],
+            enlarged: 1.0,
         })
         .unwrap();
     gpu.drain_resources(&receiver).unwrap();
@@ -761,6 +767,7 @@ fn glyphs_and_pattern_tiles_stay_on_whole_pixels_in_a_moved_space() {
                 pixels: [255; 6].into(),
             },
             bearing: [0, 2],
+            enlarged: 1.0,
         })
         .unwrap();
     gpu.drain_resources(&receiver).unwrap();
@@ -776,6 +783,7 @@ fn glyphs_and_pattern_tiles_stay_on_whole_pixels_in_a_moved_space() {
         fragment.kind = FragmentKind::Text;
         fragment.content = FragmentContent::Text(Box::new([PositionedRun {
             outlines: None,
+            filled: false,
             font,
             scale: 1.0,
             baseline: 2.0,
@@ -3638,6 +3646,7 @@ fn text_shadows_use_glyph_coverage_and_draw_the_first_shadow_on_top() {
     let font = FontInstanceId(1);
     fragment.content = FragmentContent::Text(Box::new([PositionedRun {
         outlines: None,
+        filled: false,
         font,
         scale: 1.0,
         baseline: 8.0,
@@ -3661,6 +3670,7 @@ fn text_shadows_use_glyph_coverage_and_draw_the_first_shadow_on_top() {
                 pixels: [255; 9].into(),
             },
             bearing: [0, 3],
+            enlarged: 1.0,
         })
         .unwrap();
     gpu.drain_resources(&receiver).unwrap();
@@ -3687,6 +3697,7 @@ fn glyphs_made_for_a_transform_land_on_whole_pixels_and_can_be_sent_again() {
         text.kind = FragmentKind::Text;
         text.content = FragmentContent::Text(Box::new([PositionedRun {
             outlines: None,
+            filled: false,
             font,
             scale,
             baseline: at.y,
@@ -3716,6 +3727,7 @@ fn glyphs_made_for_a_transform_land_on_whole_pixels_and_can_be_sent_again() {
             key,
             bitmap,
             bearing,
+            enlarged: 1.0,
         };
         (key, sender.send(update).unwrap())
     };
@@ -3803,6 +3815,7 @@ fn letters_of_scaled_text_keep_their_places_to_each_other_while_it_pans() {
                 key,
                 bitmap,
                 bearing,
+                enlarged: 1.0,
             };
             sender.send(update).unwrap();
         }
@@ -3824,6 +3837,7 @@ fn letters_of_scaled_text_keep_their_places_to_each_other_while_it_pans() {
         text.kind = FragmentKind::Text;
         text.content = FragmentContent::Text(Box::new([PositionedRun {
             outlines: None,
+            filled: false,
             font,
             scale,
             baseline: 7.0,
@@ -3872,6 +3886,7 @@ fn scaled_text_between_two_pixels_goes_to_the_lower_one() {
                     pixels: [255].into(),
                 },
                 bearing: [0, 0],
+                enlarged: 1.0,
             })
             .unwrap();
         let mut scene = Scene::new([8, 130], 1.0, PaintValues::default());
@@ -3886,6 +3901,7 @@ fn scaled_text_between_two_pixels_goes_to_the_lower_one() {
             text.kind = FragmentKind::Text;
             text.content = FragmentContent::Text(Box::new([PositionedRun {
                 outlines: None,
+                filled: false,
                 font,
                 scale,
                 baseline,
@@ -4697,6 +4713,7 @@ fn changed_text_and_icons_redraw_only_the_tiles_around_them() {
                     item.kind = FragmentKind::Text;
                     item.content = FragmentContent::Text(Box::new([PositionedRun {
                         outlines: None,
+                        filled: false,
                         font,
                         scale: 1.0,
                         baseline: y + 12.0,
@@ -4716,6 +4733,7 @@ fn changed_text_and_icons_redraw_only_the_tiles_around_them() {
                                 key,
                                 bitmap: solid_bitmap([60, 40], [0, 80, 0, 255]),
                                 bearing: [-5, 30],
+                                enlarged: 1.0,
                             })
                             .unwrap();
                     }
@@ -4746,6 +4764,7 @@ fn changed_text_and_icons_redraw_only_the_tiles_around_them() {
                             key,
                             bitmap: solid_bitmap([60, 40], [0, 80, 0, 255]),
                             bearing: [-5, 30],
+                            enlarged: 1.0,
                         })
                         .unwrap();
                 }
@@ -5060,6 +5079,7 @@ fn random_changes(gpu: &mut StaticRenderer, scale: f64) {
                                     key,
                                     bitmap: solid_bitmap([6, 9], [shade, 80, 0, 255]),
                                     bearing: [0, 9],
+                                    enlarged: 1.0,
                                 })
                                 .unwrap();
                         }
@@ -5067,6 +5087,7 @@ fn random_changes(gpu: &mut StaticRenderer, scale: f64) {
                     item.border_box.size.width = 8.0 * glyphs.len() as f32;
                     *runs = Box::new([PositionedRun {
                         outlines: None,
+                        filled: false,
                         font,
                         scale: 1.0,
                         baseline: at.y + 12.0,
@@ -5663,6 +5684,7 @@ fn random_rows_that_come_and_go_while_a_page_scrolls_match_a_full_draw() {
                                         key,
                                         bitmap: solid_bitmap([6, 9], [shade, 80, 0, 255]),
                                         bearing: [0, 9],
+                                        enlarged: 1.0,
                                     })
                                     .unwrap();
                             }
@@ -5670,6 +5692,7 @@ fn random_rows_that_come_and_go_while_a_page_scrolls_match_a_full_draw() {
                         node.kind = FragmentKind::Text;
                         node.content = FragmentContent::Text(Box::new([PositionedRun {
                             outlines: None,
+                            filled: false,
                             font,
                             scale: 1.0,
                             baseline,

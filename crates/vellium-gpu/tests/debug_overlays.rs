@@ -552,6 +552,7 @@ fn atlas_shows_each_page_with_an_occupancy_bar_only_while_it_is_on() {
                 },
                 bitmap: glyph,
                 bearing: [0, 0],
+                enlarged: 1.0,
             },
         },
     ])

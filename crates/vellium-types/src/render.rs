@@ -432,7 +432,7 @@ pub struct Bitmap {
     pub pixels: Arc<[u8]>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ResourceUpdate {
     /// Drops the resources of every document. What frames after this use is
     /// sent again, for a device that has none of it.
@@ -453,6 +453,9 @@ pub enum ResourceUpdate {
         bitmap: Bitmap,
         /// Bitmap origin measured rightward and upward from the device-pixel anchor.
         bearing: [i32; 2],
+        /// The device pixels that each one of the bitmap covers. It is more
+        /// than 1 for a glyph too large to have a bitmap of its own size.
+        enlarged: f32,
     },
     PutImage {
         key: ImageKey,
@@ -506,7 +509,7 @@ impl ResourceUpdate {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ResourceMessage {
     pub document: DocumentId,
     pub seq: ResourceSeq,
@@ -550,12 +553,12 @@ pub struct GlyphReach {
 }
 
 impl GlyphReach {
-    fn add(&mut self, key: GlyphKey, size: [u32; 2], bearing: [i32; 2]) {
+    fn add(&mut self, key: GlyphKey, size: [u32; 2], bearing: [i32; 2], enlarged: f32) {
         // The anchor is up to a device pixel before the position, and a moved
         // space can shift a bitmap by half of one.
         const SLACK: f32 = 2.0;
-        let [x, y] = bearing.map(|side| side as f32);
-        let [width, height] = size.map(|side| side as f32);
+        let [x, y] = bearing.map(|side| side as f32 * enlarged);
+        let [width, height] = size.map(|side| side as f32 * enlarged);
         let reach = |edge: f32| (edge + SLACK) / key.raster_scale();
         self.left = self.left.max(reach(-x));
         self.top = self.top.max(reach(y));
@@ -615,10 +618,11 @@ impl ResourceStream {
             key,
             bitmap,
             bearing,
+            enlarged,
         } = &update
         {
             let reach = state.glyph_reach.entry(key.font).or_default();
-            reach.add(*key, bitmap.size, *bearing);
+            reach.add(*key, bitmap.size, *bearing, *enlarged);
         }
         self.sender
             .send(ResourceMessage {
@@ -939,6 +943,7 @@ mod tests {
                     pixels: Arc::from([255]),
                 },
                 bearing: [0, 0],
+                enlarged: 1.0,
             })
             .unwrap();
         assert_eq!(sender.watermark(), ResourceSeq(2));

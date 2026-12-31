@@ -50,7 +50,8 @@ fn glyphs(run: &PositionedRun, origin: Point, scale: u32) -> impl Iterator<Item 
 }
 
 fn has_own_size(run: &PositionedRun, dpr: f64) -> bool {
-    run.scale == 1.0 || GlyphKey::units(dpr * f64::from(run.scale)) == GlyphKey::units(dpr)
+    !run.filled
+        && (run.scale == 1.0 || GlyphKey::units(dpr * f64::from(run.scale)) == GlyphKey::units(dpr))
 }
 
 /// Whether [`Uploads::prepare`] has to look at a fragment. The glyphs of
@@ -712,7 +713,7 @@ impl Uploads {
             FragmentContent::Text(runs) => &**runs,
             _ => &[],
         };
-        runs.iter().flat_map(move |run| {
+        runs.iter().filter(|run| !run.filled).flat_map(move |run| {
             let size = fonts.instance(run.font).map_or(0.0, |font| font.size);
             let raster = dpr * f64::from(run_scale(text.scale, size * dpr as f32, max_size));
             let units = GlyphKey::units(raster);

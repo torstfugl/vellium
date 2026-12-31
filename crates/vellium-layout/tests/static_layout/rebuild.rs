@@ -109,7 +109,7 @@ const TAGS: [&str; 36] = [
 
 const CLASSES: [&str; 8] = ["a", "b", "c", "d", "e", "f", "g", "h"];
 
-const DECLARATIONS: [Declaration; 163] = [
+const DECLARATIONS: [Declaration; 164] = [
     ("border-collapse", "collapse"),
     ("border-collapse", "separate"),
     ("border", "3px double #0a0"),
@@ -231,6 +231,7 @@ const DECLARATIONS: [Declaration; 163] = [
     ("outline", "2px solid blue"),
     ("box-shadow", "1px 2px 3px black"),
     ("font-size", "11px"),
+    ("font-size", "1100px"),
     ("font-size", "1.4em"),
     ("font-weight", "bold"),
     ("font-family", "monospace"),

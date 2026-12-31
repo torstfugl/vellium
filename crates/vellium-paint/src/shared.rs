@@ -1046,6 +1046,7 @@ fn content(
                     input::PositionedRun {
                         ink: glyph_ink(&glyphs, border, reach),
                         outline,
+                        filled: run.filled,
                         glyphs,
                         under_and_overlines: run
                             .decoration_spans

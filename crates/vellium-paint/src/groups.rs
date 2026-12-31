@@ -278,6 +278,7 @@ mod tests {
                 source_ranges: Default::default(),
                 decoration_spans: Box::default(),
                 outlines: None,
+                filled: false,
             }]));
             text
         });

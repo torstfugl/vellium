@@ -29,7 +29,7 @@ pub use installed::{LazyFontContext, read_installed_fonts_ahead};
 pub use line_breaks::LineBreaks;
 pub use measure::{CanvasAlign, CanvasBaseline, CanvasRun, CanvasText, ControlMetrics, UnitSpan};
 pub use metrics::FontMetricsSource;
-pub use raster::GlyphRasterizer;
+pub use raster::{GlyphRasterizer, MAX_BITMAP_SIZE};
 pub use shapers::Shapers;
 pub use web_fonts::{FaceSource, WebFont};
 pub use wrap_style::{LineWidths, WrapStyle, break_lines, choose_widths, hyphen_cost, widest_word};
@@ -80,6 +80,9 @@ struct InstanceKey {
 
 /// How many outlines of glyphs to keep, a few hundred bytes each.
 const KEPT_OUTLINES: usize = 4096;
+
+/// The outline of each glyph of a run.
+pub type Outlines = Box<[Arc<[PathCommand]>]>;
 
 /// A font, a glyph and the bits of a scale.
 type OutlineKey = (FontInstanceId, u32, u32);
@@ -240,6 +243,21 @@ impl Fonts {
                 .unwrap_or_default()
         });
         outline.clone()
+    }
+
+    /// The outlines to fill for glyphs that are too large for bitmaps.
+    pub fn filled(
+        &self,
+        font: FontInstanceId,
+        glyphs: impl Iterator<Item = u32>,
+    ) -> Option<Outlines> {
+        let instance = self.instance(font)?;
+        if instance.size * self.outline_scale <= MAX_BITMAP_SIZE {
+            return None;
+        }
+        let glyphs: Vec<_> = glyphs.collect();
+        outline::all_plain(instance, &glyphs)
+            .then(|| glyphs.iter().map(|&id| self.outline(font, id)).collect())
     }
 
     pub fn instance(&self, id: FontInstanceId) -> Option<&FontInstance> {

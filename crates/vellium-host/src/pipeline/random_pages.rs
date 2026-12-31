@@ -48,7 +48,7 @@ impl Random {
 type Declaration = (&'static str, &'static str);
 
 /// What can be given to any box, and taken from it.
-const LOOKS: [Declaration; 69] = [
+const LOOKS: [Declaration; 71] = [
     ("opacity", ".5"),
     ("opacity", ".9"),
     ("opacity", "1"),
@@ -127,6 +127,8 @@ const LOOKS: [Declaration; 69] = [
     ("clip", "auto"),
     ("visibility", "hidden"),
     ("visibility", "visible"),
+    ("font-size", "1100px"),
+    ("font-size", "medium"),
 ];
 
 const PLACES: [&str; 13] = [

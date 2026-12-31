@@ -325,9 +325,9 @@ pub(crate) fn ink_within(
     } else {
         0.0
     };
-    let ink = |(id, position): (u32, Point)| {
+    let ink = |id: u32, baseline: f32| {
         let mut extent = Extent {
-            band: [position.y - band[1] - bold, position.y - band[0] + bold],
+            band: [baseline - band[1] - bold, baseline - band[0] + bold],
             skew: if font.synthesis.italic {
                 FAKE_ITALIC_SKEW
             } else {
@@ -342,10 +342,32 @@ pub(crate) fn ink_within(
             .get(GlyphId::new(id))?
             .draw(settings, &mut extent)
             .ok()?;
-        let [left, right] = extent.x?;
-        Some([position.x + left - bold, position.x + right + bold])
+        extent.x.map(|[left, right]| [left - bold, right + bold])
+    };
+    // A long text has the same few glyphs again and again.
+    let mut known = HashMap::new();
+    let ink = |(id, position): (u32, Point)| {
+        let key = (id, position.y.to_bits());
+        let own = known.entry(key).or_insert_with(|| ink(id, position.y));
+        own.map(|own| own.map(|x| position.x + x))
     };
     glyphs.filter_map(ink).collect()
+}
+
+/// Whether each of the glyphs is drawn by its outline alone.
+pub(crate) fn all_plain(instance: &FontInstance, glyphs: &[u32]) -> bool {
+    let Ok(font) = FontRef::from_index(instance.font.data.as_ref(), instance.font.index) else {
+        return false;
+    };
+    let outlines = font.outline_glyphs();
+    let colors = font.color_glyphs();
+    let strikes = font.bitmap_strikes();
+    let size = Size::new(instance.size);
+    glyphs.iter().map(|&id| GlyphId::new(id)).all(|id| {
+        outlines.get(id).is_some()
+            && colors.get(id).is_none()
+            && strikes.glyph_for_size(size, id).is_none()
+    })
 }
 
 /// See [`crate::Fonts::outline`].
@@ -365,8 +387,9 @@ pub(crate) fn outline(
     let size = Size::new(instance.size * scale);
     let outlines = font.outline_glyphs();
     let glyph = outlines.get(GlyphId::new(glyph))?;
-    // Chromium draws slanted glyphs unhinted.
-    let hint = (!synthesis.italic)
+    // Chromium draws slanted and large glyphs unhinted.
+    let large = instance.size * scale > crate::MAX_BITMAP_SIZE;
+    let hint = (!synthesis.italic && !large)
         .then(|| light_hint(&outlines, size, &coords))
         .flatten();
     let settings = match &hint {

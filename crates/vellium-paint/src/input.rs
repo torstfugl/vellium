@@ -129,8 +129,10 @@ pub struct PositionedRun {
     pub glyphs: Arc<[(GlyphKey, Point)]>,
     /// A rectangle around all the pixels of the glyphs.
     pub ink: Rect,
-    /// The outlines of the glyphs, where text is stroked.
+    /// The outlines of the glyphs, where text is stroked or large.
     pub outline: Option<Arc<kurbo::BezPath>>,
+    /// The outlines are filled instead of drawing the glyphs.
+    pub filled: bool,
     pub under_and_overlines: Box<[TextLine]>,
     pub line_through: Box<[TextLine]>,
 }

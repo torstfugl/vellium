@@ -43,6 +43,8 @@ struct Page {
 pub(super) struct Resource {
     pub levels: Vec<Placement>,
     pub bearing: [i32; 2],
+    /// See [`ResourceUpdate::PutGlyph`].
+    pub enlarged: f32,
     pub coverage: bool,
     /// The size of the bitmap that was sent, which can be larger than the
     /// first level.
@@ -488,7 +490,7 @@ impl Resources {
             )
             .into());
         }
-        let (key, bitmap, bearing) = match update {
+        let (key, bitmap, bearing, enlarged) = match update {
             ResourceUpdate::Restart => unreachable!("handled above"),
             ResourceUpdate::RetireDocument => {
                 self.has_freed = true;
@@ -533,8 +535,11 @@ impl Resources {
                 key,
                 bitmap,
                 bearing,
-            } => (ResourceKey::Glyph(key), bitmap, bearing),
-            ResourceUpdate::PutImage { key, bitmap } => (ResourceKey::Image(key), bitmap, [0, 0]),
+                enlarged,
+            } => (ResourceKey::Glyph(key), bitmap, bearing, enlarged),
+            ResourceUpdate::PutImage { key, bitmap } => {
+                (ResourceKey::Image(key), bitmap, [0, 0], 1.0)
+            }
             ResourceUpdate::SizeImage { key, sized } => {
                 let there = |sized: &ImageKey| {
                     self.entries
@@ -550,7 +555,9 @@ impl Resources {
                 self.watermark = seq;
                 return Ok(());
             }
-            ResourceUpdate::PutGradient { key, ramp } => (ResourceKey::Gradient(key), ramp, [0, 0]),
+            ResourceUpdate::PutGradient { key, ramp } => {
+                (ResourceKey::Gradient(key), ramp, [0, 0], 1.0)
+            }
             ResourceUpdate::Free {
                 key: ResourceKey::Canvas(id),
             } => {
@@ -647,6 +654,7 @@ impl Resources {
             Resource {
                 levels,
                 bearing,
+                enlarged,
                 coverage,
                 sent,
                 sized: Vec::new(),
