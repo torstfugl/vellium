@@ -399,8 +399,12 @@ fn terminate_stops_a_busy_worker_without_blocking_the_document() {
     );
     h.wait_for("log.length === 1");
     let spinning = ticks.load(Ordering::Relaxed);
-    std::thread::sleep(Duration::from_millis(20));
-    assert!(ticks.load(Ordering::Relaxed) > spinning);
+    let start = Instant::now();
+    while ticks.load(Ordering::Relaxed) == spinning {
+        // On a busy machine its thread can wait for a while.
+        assert!(start.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(1));
+    }
     let start = Instant::now();
     h.eval("busy.terminate(); busy.postMessage(1); busy.terminate();");
     assert!(start.elapsed() < Duration::from_millis(200));
