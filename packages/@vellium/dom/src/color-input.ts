@@ -87,7 +87,7 @@ function openColors(input: HTMLInputElement, time?: number): void {
       make(value, "").textContent = name;
     }
     const toggle = make(parts.values, "format", "", { role: "spinbutton", "aria-label": "Format toggler" });
-    toggle.innerHTML = `<svg width="16" height="16" fill="none" stroke="#101010"><path d="M5.5 6.5l2.5-2.5l2.5 2.5M5.5 9.5l2.5 2.5l2.5-2.5"/></svg>`;
+    toggle.innerHTML = `<svg width="16" height="16" fill="none" stroke="currentColor"><path d="M5.5 6.5l2.5-2.5l2.5 2.5M5.5 9.5l2.5 2.5l2.5-2.5"/></svg>`;
     stops.push(toggle);
   };
   const showField = () => {
