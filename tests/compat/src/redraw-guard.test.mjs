@@ -25,6 +25,16 @@ const NOTHING = { drawn: 0, restyled: 0, laidOut: 0, visited: 0, shaped: 0, stac
 /** The caret is a line of 2 by 20 pixels, and only the GPU hears of it. */
 const CARET = { drawn: 0.002, restyled: 0, laidOut: 0, visited: 0, shaped: 0, stacks: 0, items: 4 };
 
+/** Restyled and visited have no limit then: each block gets a look for the pointer that no longer finds it. */
+const LOCKS = "the box shows or goes, and the page behind it stays as it is but for its scrollbar";
+/** Puts blocks beside the root of an app. */
+const fill = (size) => `(() => {
+  document.getElementById("fill")?.remove();
+  const blocks = document.createElement("div");
+  blocks.id = "fill";
+  blocks.innerHTML = Array.from({ length: ${size} }, (_, i) => "<p>Line " + i + " of the page, with a few words.</p>").join("");
+  document.body.append(blocks);
+})()`;
 /**
  * An action runs after the ones before it. `limit` is the most it may do, by the names in work-counts.mjs, `moves`
  * the least share of the window that a scroll has to move and not draw, and `draws` is false if it may draw nothing.
@@ -119,6 +129,39 @@ const PAGES = [
     ],
   },
   {
+    // What opens over a long page, right among its lines: popovers, dialogs, portals and pickers.
+    name: "popups", dir: "tests/fixtures/redraw-popups", ready: "#popover ~ dialog", sizes: [1000, 10_000], load: (size) => `build(${size})`,
+    actions: popups(),
+  },
+  {
+    name: "popups beside a long sidebar", dir: "tests/fixtures/redraw-popups", ready: "#popover ~ dialog", sizes: [1000, 10_000], load: (size) => `build(200, ${size})`,
+    actions: popups().filter(({ name }) => /idle|popover|modal|portal|lock/.test(name)),
+  },
+  {
+    // A select and a menu that lock the page, with blocks beside the root of the app.
+    name: "Radix over a long page", dir: "apps/lib-radix/dist", ready: "[data-testid=select]", sizes: [1000, 10_000], load: fill,
+    actions: [
+      { name: "idle", run: () => wait(1000), limit: NOTHING, why: "nothing changes" },
+      { name: "open a select", run: (d) => d.click("[data-testid=select]"), limit: { filled: 3.2, laidOut: 300, shaped: 40, stacks: 0, items: 700 }, why: LOCKS },
+      { name: "a key in it", run: (d) => d.press("ArrowDown"), limit: { drawn: 0.1, restyled: 30, laidOut: 20, visited: 80, shaped: 6, stacks: 0, items: 400 }, why: "two items change" },
+      { name: "close it", run: (d) => d.press("Escape"), limit: { filled: 3.2, laidOut: 300, shaped: 20, stacks: 0, items: 500 }, why: LOCKS },
+      { name: "open a context menu", run: (d) => d.contextClick("[data-testid=area]"), limit: { filled: 3.2, laidOut: 300, shaped: 20, stacks: 0, items: 500 }, why: LOCKS },
+      { name: "a key in that", run: (d) => d.press("ArrowDown"), limit: { drawn: 0.1, restyled: 30, laidOut: 20, visited: 80, shaped: 6, stacks: 0, items: 400 }, why: "two items change" },
+      { name: "close that", run: (d) => d.press("Escape"), limit: { filled: 3.2, laidOut: 300, shaped: 20, stacks: 0, items: 500 }, why: LOCKS },
+      { name: "open a menu that locks nothing", run: (d) => d.click("[data-testid=file]"), limit: { drawn: 0.2, restyled: 100, laidOut: 80, visited: 200, shaped: 20, stacks: 0, items: 500 }, why: "the menu shows" },
+      { name: "close it again", run: (d) => d.press("Escape"), limit: { drawn: 0.2, restyled: 60, laidOut: 40, visited: 100, shaped: 10, stacks: 0, items: 500 }, why: "what was under the menu shows" },
+    ],
+  },
+  {
+    name: "React Aria over a long page", dir: "apps/lib-react-aria/dist", ready: "[data-testid=menu]", sizes: [1000, 10_000], load: fill,
+    actions: [
+      { name: "idle", run: () => wait(1000), limit: NOTHING, why: "nothing changes" },
+      { name: "open a menu", run: (d) => d.click("[data-testid=menu]"), limit: { filled: 3.2, laidOut: 1200, shaped: 120, stacks: 0, items: 700 }, why: LOCKS },
+      { name: "a key in it", run: (d) => d.press("ArrowDown"), limit: { drawn: 0.1, restyled: 40, laidOut: 20, visited: 80, shaped: 6, stacks: 0, items: 400 }, why: "two items change" },
+      { name: "close it", run: (d) => d.press("Escape"), limit: { filled: 3.2, laidOut: 1200, shaped: 80, stacks: 0, items: 500 }, why: LOCKS },
+    ],
+  },
+  {
     // 10,000 rows, of which it mounts those near the view.
     name: "virtual list", dir: "apps/virtual-list/dist", ready: "[data-testid=virtual-row]",
     actions: [
@@ -162,6 +205,51 @@ const PAGES = [
     ],
   },
 ];
+
+/** What opens and closes in tests/fixtures/redraw-popups. */
+function popups() {
+  const e = (script) => (d) => d.eval(`${script}; undefined`);
+  const opens = { drawn: 0.35, filled: 1.6, restyled: 40, laidOut: 60, visited: 300, shaped: 12, stacks: 0, items: 600 };
+  const changes = { drawn: 0.05, filled: 0.3, restyled: 10, laidOut: 16, visited: 80, shaped: 3, stacks: 0, items: 300 };
+  const shows = "only what opens or closes changes";
+  // The whole window is drawn below a backdrop.
+  const over = { ...opens, drawn: 1.1, filled: 4 };
+  const pickers = { ...opens, restyled: 120, laidOut: 220, shaped: 60 };
+  return [
+    { name: "idle", run: () => wait(1000), limit: NOTHING, why: "nothing changes" },
+    { name: "open a popover", run: e("popover.showPopover()"), limit: opens, why: shows },
+    { name: "a change in the popover", run: e("pick(popover, 1)"), limit: changes, why: "a line in it changes" },
+    { name: "an edit beside the open popover", run: e("lines[6].firstChild.data = 'Other words'"), limit: changes, why: "a line of the page changes" },
+    { name: "close the popover", run: e("popover.hidePopover()"), limit: opens, why: shows },
+    { name: "open a popover in a line", run: e("deep.showPopover()"), limit: opens, why: shows },
+    { name: "a change in that popover", run: e("deep.textContent = 'Deeper'"), limit: changes, why: "its text changes" },
+    { name: "close that popover", run: e("deep.hidePopover()"), limit: opens, why: shows },
+    { name: "open a dialog", run: e("dialog.show()"), limit: opens, why: shows },
+    { name: "close the dialog", run: e("dialog.close()"), limit: opens, why: shows },
+    { name: "open a modal dialog", run: e("dialog.showModal()"), limit: over, why: shows },
+    { name: "a change in the modal dialog", run: e("pick(dialog, 1)"), limit: changes, why: "a line in it changes" },
+    { name: "close the modal dialog", run: e("dialog.close()"), limit: over, why: shows },
+    { name: "open a portal", run: e("portal('menu')"), limit: opens, why: shows },
+    { name: "a change in the portal", run: e("pick(menu, 1)"), limit: changes, why: "a line in it changes" },
+    { name: "close the portal", run: e("portal('menu')"), limit: opens, why: shows },
+    { name: "a toast", run: e("portal('toast')"), limit: opens, why: shows },
+    { name: "the toast goes", run: e("portal('toast')"), limit: opens, why: shows },
+    { name: "a tooltip that follows the pointer", prepare: async (d) => { await d.move(500, 300); await d.eval("portal('tip'); undefined"); }, run: (d) => d.move(520, 310),
+      limit: { ...changes, drawn: 0.15, filled: 0.5, visited: 120 }, why: "one box moves" },
+    { name: "open a date picker", prepare: async (d) => { await d.eval("portal('tip'); document.querySelector('header input').focus(); undefined"); }, run: (d) => d.press(" "), limit: pickers, why: shows },
+    { name: "a key in the date picker", run: (d) => d.press("ArrowRight"), limit: { ...pickers, drawn: 0.25 }, why: "two days and the value change" },
+    { name: "close the date picker", run: (d) => d.press("Escape"), limit: pickers, why: shows },
+    { name: "open a date picker in a line", prepare: e("document.getElementById('inside').focus()"), run: (d) => d.press(" "), limit: pickers, why: shows },
+    { name: "a key in that date picker", run: (d) => d.press("ArrowRight"), limit: { ...pickers, drawn: 0.25 }, why: "two days and the value change" },
+    { name: "close that date picker", run: (d) => d.press("Escape"), limit: pickers, why: shows },
+    { name: "open a color picker", prepare: e("document.querySelector('[type=color]').focus()"), run: (d) => d.press(" "), limit: pickers, why: shows },
+    { name: "a key in the color picker", run: (d) => d.press("ArrowRight"), limit: { ...changes, restyled: 20, laidOut: 20 }, why: "the color and its handle change" },
+    { name: "close the color picker", run: (d) => d.press("Escape"), limit: pickers, why: shows },
+    // A line gets a look for the pointer that no longer finds it, so restyled and visited have no limit.
+    { name: "lock the page", prepare: e("document.activeElement.blur()"), run: e("lock(true)"), limit: { drawn: 0.4, laidOut: 80, shaped: 6, items: 400 }, why: "the margin takes the place of the scrollbar, so nothing moves" },
+    { name: "unlock the page", run: e("lock(false)"), limit: { drawn: 0.4, laidOut: 400, shaped: 6, items: 400 }, why: "the first lines tell that the scrollbar is needed" },
+  ];
+}
 
 async function hover(driver, selector) {
   const { x, y, width, height } = await driver.queryRect(selector);

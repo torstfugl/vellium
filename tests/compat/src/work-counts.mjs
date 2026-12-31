@@ -93,13 +93,19 @@ export class CountingDriver {
 
   /** Waits for what a page still does on its own after a change, such as fragments out of view or a scrollbar that fades. */
   async settle() {
+    // Without a window the clock of the page stands still between frames, and with it the pause after a key that
+    // this work waits for. So each turn has a frame. The pause can start with the second one, and then the first
+    // two are quiet before that work starts.
+    let quiet = 0;
     for (let turn = 0; turn < 40; turn++) {
+      await this.driver.eval("requestAnimationFrame(() => {}); undefined");
       await this.driver.waitForIdle(3);
       await this.lines();
       // Work out of view waits this long for another key.
       await new Promise((resolve) => setTimeout(resolve, 1600));
       const { frames, visited } = sumCounts(await this.lines());
-      if (frames === 0 && visited === 0) return;
+      quiet = frames === 0 && visited === 0 ? quiet + 1 : 0;
+      if (quiet === 3) return;
     }
     throw new Error("the page never stops working");
   }
