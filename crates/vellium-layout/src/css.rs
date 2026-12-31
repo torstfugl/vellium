@@ -234,6 +234,23 @@ pub(crate) fn size_containment_of_atom(style: &stylo::ComputedValues) -> [bool; 
     [size || contain.contains(stylo::Contain::INLINE_SIZE), size]
 }
 
+/// The size that `contain-intrinsic-size` gives the contents of a box with size
+/// containment. `auto` is for contents that are skipped, which none are.
+pub(crate) fn size_of_contained(style: &stylo::ComputedValues) -> taffy::Size<Option<f32>> {
+    use style::values::computed::ContainIntrinsicSize as Contained;
+    let position = style.get_position();
+    let length = |size: &Contained| match size {
+        Contained::None | Contained::AutoNone => None,
+        Contained::Length(length) | Contained::AutoLength(length) => {
+            Some(taffy::in_64ths(length.px()))
+        }
+    };
+    taffy::Size {
+        width: length(&position.contain_intrinsic_width),
+        height: length(&position.contain_intrinsic_height),
+    }
+}
+
 /// Whether paint containment clips the box's contents to its padding box,
 /// as `overflow: clip` does.
 pub(crate) fn paint_containment(style: &stylo::ComputedValues) -> bool {

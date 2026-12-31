@@ -550,7 +550,7 @@ const FLOATS: [Declaration; 56] = [
 ];
 
 /// Sizes that come from content or from the box around, and what they go by.
-const LIMITS: [Declaration; 56] = [
+const LIMITS: [Declaration; 64] = [
     ("min-height", "min-content"),
     ("min-height", "max-content"),
     ("min-height", "fit-content"),
@@ -607,6 +607,14 @@ const LIMITS: [Declaration; 56] = [
     ("float", "left"),
     ("aspect-ratio", "2"),
     ("aspect-ratio", "auto"),
+    ("width", "stretch"),
+    ("width", "-webkit-fill-available"),
+    ("field-sizing", "content"),
+    ("field-sizing", "content"),
+    ("field-sizing", "fixed"),
+    ("contain", "size"),
+    ("contain-intrinsic-size", "40px 20px"),
+    ("contain-intrinsic-size", "none"),
 ];
 
 /// What rules for `::first-letter` have.

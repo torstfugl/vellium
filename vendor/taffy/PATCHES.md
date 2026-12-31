@@ -111,6 +111,7 @@ with `Vellium:` marks it. The tests are in
   height the layout only measures the content.
 - `flexbox.rs`, `oof.rs`: a minimum or maximum size of `stretch` is that of the line or
   of the space in the containing block (`stretch_limits` in `traits.rs`).
+- `block.rs`: a size of `stretch` is as large for a replaced element as for any other box.
 - `flexbox.rs`: a minimum size in percent of nothing is none, and not the automatic one.
   A column as high as its content holds the flex basis of its items under their maximum.
 - `block.rs`: a block without a height that is only measured lets its margins collapse

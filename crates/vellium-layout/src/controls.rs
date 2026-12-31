@@ -3,7 +3,7 @@
 use style::{
     selector_parser::PseudoElement,
     servo_arc::Arc,
-    values::computed::{Appearance, BorderSideWidth, LineHeight},
+    values::computed::{Appearance, BorderSideWidth, FieldSizing, LineHeight},
 };
 use taffy::{
     AvailableSpace, Baselines, Layout, LayoutInput, LayoutOutput, LayoutPartialTree, ResolveOrZero,
@@ -20,7 +20,7 @@ use vellium_types::{
 
 use crate::{
     Css, Id,
-    inline::Inline,
+    inline::{Inline, in_64ths},
     tree::{BoxTree, Content},
 };
 
@@ -42,10 +42,21 @@ pub(crate) enum Kind {
 pub(crate) struct Control {
     pub kind: Kind,
     pub native: bool,
+    /// With `field-sizing: content`, the size is that of the text.
+    fits_text: bool,
     intrinsic: Size<f32>,
     metrics: Option<ControlMetrics>,
     rows: Vec<Row>,
 }
+
+/// The room of the arrow of a native menu and around its text.
+const MENU_ART: Size<f32> = Size {
+    width: 20.0,
+    height: 2.0,
+};
+
+/// The room of the caret in a field that is as wide as its text.
+const CARET: f32 = 1.0;
 
 struct Label {
     owner: NodeId,
@@ -129,6 +140,7 @@ pub(crate) fn build(
     css: &Css,
 ) -> Option<Plan> {
     let native = *css.get_appearance() != Appearance::None;
+    let fits_text = *css.get_field_sizing() == FieldSizing::Content;
     let number = |attr, default| control_size(document, owner, attr, default);
     let kind = match document.html_element(owner)? {
         "input" => match document.input_kind(owner)? {
@@ -145,6 +157,7 @@ pub(crate) fn build(
     let mut control = Control {
         kind,
         native,
+        fits_text: fits_text && !matches!(kind, Kind::Checkbox | Kind::Radio),
         intrinsic: Size::ZERO,
         metrics: None,
         rows: Vec::new(),
@@ -202,6 +215,14 @@ pub(crate) fn build(
                 display.is_empty() && document.attribute(owner, "placeholder").is_some();
             let (text, style) = text_or_placeholder(document, cascade, owner, css, display);
             edit = Some((state, placeholder));
+            if fits_text {
+                // The buttons are beside a value, and not beside a placeholder.
+                control.intrinsic.width = match field {
+                    InputKind::Number if !placeholder => 15.0,
+                    InputKind::Search if !placeholder => 18.0,
+                    _ => 0.0,
+                };
+            }
             label(owner, style, text, false, 0.0);
         }
         Kind::Multiline => {
@@ -211,8 +232,10 @@ pub(crate) fn build(
             } else {
                 0.0
             };
-            control.intrinsic.width = metrics.columns_width(number("cols", 20)) + scrollbar;
-            control.intrinsic.height *= number("rows", 2) as f32;
+            if !fits_text {
+                control.intrinsic.width = metrics.columns_width(number("cols", 20)) + scrollbar;
+                control.intrinsic.height *= number("rows", 2) as f32;
+            }
             let value = document
                 .live_value(owner)
                 .map(<[u16]>::to_vec)
@@ -240,8 +263,8 @@ pub(crate) fn build(
                 })
                 .fold(0.0, f32::max);
             if kind == Kind::Menu {
-                control.intrinsic.width = max_width.ceil() + if native { 20.0 } else { 0.0 };
-                control.intrinsic.height += if native { 2.0 } else { 0.0 };
+                let art = if native { MENU_ART } else { Size::ZERO };
+                control.intrinsic.width = max_width.ceil();
                 let selected = options.iter().rfind(|option| option.selected).or_else(|| {
                     // Startup packs carry attributes. A live select write can
                     // intentionally clear selectedIndex and must stay empty.
@@ -251,6 +274,13 @@ pub(crate) fn build(
                         .then(|| options.iter().find(|o| !o.disabled && !o.group))
                         .flatten()
                 });
+                if fits_text {
+                    control.intrinsic = selected.map_or(Size::ZERO, |option| Size {
+                        width: in_64ths(advance(fonts, css, &option.label)),
+                        height: metrics.height,
+                    });
+                }
+                control.intrinsic = control.intrinsic + art;
                 if let Some(option) = selected {
                     label(
                         owner,
@@ -269,7 +299,16 @@ pub(crate) fn build(
                         1
                     },
                 );
-                control.intrinsic.width = max_width + 4.0;
+                control.intrinsic.width = if options.is_empty() {
+                    0.0
+                } else {
+                    in_64ths(max_width) + 4.0
+                };
+                let rows = if fits_text {
+                    options.len() as u32
+                } else {
+                    rows
+                };
                 control.intrinsic.height = (metrics.height + 2.0) * rows as f32;
                 for option in options {
                     let style = document
@@ -556,19 +595,35 @@ pub(crate) fn compute(tree: &mut BoxTree<'_>, id: Id, input: LayoutInput) -> Lay
         control.intrinsic,
         control.metrics,
     );
+    let text = (control.fits_text && matches!(kind, Kind::Field(_) | Kind::Multiline))
+        .then(|| tree[id].children[0]);
     let gutter = tree[id].gutter;
     let mut intrinsic = intrinsic;
     if kind == Kind::Multiline {
         intrinsic.width = (intrinsic.width - gutter.left - gutter.right).max(0.0);
     }
-    if matches!(kind, Kind::List | Kind::Multiline) {
+    if text.is_none() && matches!(kind, Kind::List | Kind::Multiline) {
         intrinsic.height = (intrinsic.height - gutter.bottom).max(0.0);
     }
     let calcs = tree.calcs.clone();
     let resolve = |handle, basis| calcs.resolve(handle, basis);
     let bars = tree.scrollbars_in_border(id);
-    let style = &*tree[id].style;
-    let mut output = taffy::compute_leaf_layout(input, style, bars, resolve, |_, _| intrinsic);
+    let style = tree[id].style_of_atom();
+    let mut output = taffy::compute_leaf_layout(input, &*style, bars, resolve, |_, space| {
+        text.map_or(intrinsic, |text| match kind {
+            Kind::Multiline => {
+                let size = tree.text_size(text, space.width);
+                size.f32_max(Size {
+                    width: 0.0,
+                    height: intrinsic.height,
+                })
+            }
+            _ => Size {
+                width: intrinsic.width + tree.text_size(text, AvailableSpace::MaxContent).width,
+                height: intrinsic.height,
+            },
+        })
+    });
     let Some(metrics) = metrics else {
         // A checkbox stands on the line with its border box, not with its margin.
         if native {
@@ -614,6 +669,9 @@ pub(crate) fn compute(tree: &mut BoxTree<'_>, id: Id, input: LayoutInput) -> Lay
         return output;
     }
     let labels = tree[id].children.clone();
+    let Content::Control(control) = &tree[id].content else {
+        unreachable!()
+    };
     let rows = control.rows.clone();
     let row_step = metrics.height + 2.0;
     for (line, (child, row)) in labels.into_iter().zip(rows).enumerate() {
@@ -717,10 +775,46 @@ pub(crate) fn compute(tree: &mut BoxTree<'_>, id: Id, input: LayoutInput) -> Lay
     output
 }
 
+impl BoxTree<'_> {
+    /// The size of the text of a field that is as large as its text.
+    fn text_size(&mut self, text: Id, space: AvailableSpace) -> Size<f32> {
+        let mut measure = |width, space| {
+            self.compute_child_layout(
+                text,
+                LayoutInput {
+                    run_mode: RunMode::ComputeSize,
+                    known_dimensions: Size {
+                        width,
+                        height: None,
+                    },
+                    available_space: Size {
+                        width: space,
+                        height: AvailableSpace::MaxContent,
+                    },
+                    ..LayoutInput::HIDDEN
+                },
+            )
+            .size
+        };
+        let width = match space {
+            AvailableSpace::Definite(width) => width,
+            space => measure(None, space).width,
+        };
+        let width = in_64ths(width).max(CARET);
+        let height = measure(Some(width), AvailableSpace::Definite(width)).height;
+        Size { width, height }
+    }
+}
+
 impl Control {
     /// Whether it has the size of a field or a mark, and not of what is in it.
     pub(crate) fn is_field(&self) -> bool {
-        !matches!(self.kind, Kind::InputButton | Kind::Menu | Kind::List)
+        !matches!(self.kind, Kind::InputButton | Kind::Menu | Kind::List) && !self.fits_text
+    }
+
+    /// Whether its text wraps in the room there is, which it takes its size from.
+    pub(crate) fn wraps_to_fit(&self) -> bool {
+        self.fits_text && self.kind == Kind::Multiline
     }
 
     pub(crate) fn set_textarea_gutter(
@@ -729,6 +823,9 @@ impl Control {
         theme: vellium_types::engine::ScrollbarTheme,
     ) {
         use style::values::specified::{box_::Overflow, ui::ScrollbarWidth};
+        if self.fits_text {
+            return;
+        }
         let standard = match css.get_scrollbar_width() {
             ScrollbarWidth::None => 0.0,
             width => theme.gutter(*width == ScrollbarWidth::Thin),
@@ -746,6 +843,18 @@ impl Control {
             .iter()
             .enumerate()
             .filter_map(|(i, row)| row.selected.then_some(i))
+    }
+
+    /// The size of a menu without its options, and nothing for the other controls.
+    pub(crate) fn empty_menu(&self) -> Size<f32> {
+        let Some(metrics) = self.metrics.filter(|_| self.kind == Kind::Menu) else {
+            return Size::ZERO;
+        };
+        let art = if self.native { MENU_ART } else { Size::ZERO };
+        Size {
+            width: art.width,
+            height: metrics.height + art.height,
+        }
     }
 
     pub(crate) fn row_height(&self) -> f32 {

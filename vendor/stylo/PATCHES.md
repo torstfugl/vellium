@@ -454,3 +454,9 @@ answer, every element was matched again. `Stylist::media_features_changed` in
 style rules in the `@media` rules and sheets that flipped, as for sheets that come
 or go. Other rules in one, such as `@layer` or `@font-face`, and `@import` still
 have the whole document matched again.
+
+## Fields as large as their text in Servo builds
+
+In `properties/longhands.toml` and `properties/shorthands.toml`, `field-sizing` and the
+`contain-intrinsic-*` properties are properties of Servo builds as well. The embedding
+layout engine reads them.

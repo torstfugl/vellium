@@ -2126,6 +2126,7 @@ impl BoxTree<'_> {
                 let max = self.compute_child_layout(child, constraints).size.width;
                 constraints.known_dimensions.width = Some(width.min(max).max(min));
             }
+            self.stretch_in_line(&style, margin, open, &mut constraints);
             use taffy::style::ExpandedDimension::{Auto, Length as Fixed};
             if !matches!(style.size.width.expand(), Fixed(_) | Auto)
                 && !matches!(available.width, AvailableSpace::Definite(_))

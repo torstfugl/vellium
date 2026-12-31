@@ -433,7 +433,7 @@ impl BoxTree<'_> {
                     && intrinsic.height.is_none()
                     && intrinsic.ratio.is_some();
                 let calcs = Rc::clone(&tree.calcs);
-                let style = &*tree[id].style;
+                let style = &*tree[id].style_of_atom();
                 let resolve = |handle, basis| calcs.resolve(handle, basis);
                 let specified = style.size.maybe_resolve(input.parent_size, resolve);
                 let constrained = input.known_dimensions.or(specified);
@@ -562,9 +562,15 @@ impl BoxTree<'_> {
         let [inline, block] = match &self[id].content {
             Content::Container => crate::css::size_containment(css),
             Content::Replaced(_) => crate::css::size_containment_of_atom(css),
-            // As in Chromium, fields keep the size that they have without text.
-            Content::Control(control) if !control.is_field() => {
-                crate::css::size_containment_of_atom(css)
+            Content::Control(control) => {
+                let contained = crate::css::size_containment_of_atom(css);
+                // As in Chromium, fields keep the size that they have without text.
+                let given = crate::css::size_of_contained(css);
+                let keeps = control.is_field();
+                [
+                    contained[0] && (!keeps || given.width.is_some()),
+                    contained[1] && (!keeps || given.height.is_some()),
+                ]
             }
             _ => return None,
         };
@@ -573,10 +579,22 @@ impl BoxTree<'_> {
         if !inline && !block {
             return None;
         }
+        let contents = crate::css::size_of_contained(css);
+        // A menu still has its arrow and a line.
+        let least = match &self[id].content {
+            Content::Control(control) => control.empty_menu(),
+            _ => Size::ZERO,
+        };
         let calcs = Rc::clone(&self.calcs);
         let resolve = |handle, basis| calcs.resolve(handle, basis);
         let bars = self.scrollbars_in_border(id);
-        let empty = if self[id].style.display == Display::Grid
+        let mut empty =
+            taffy::compute_leaf_layout(*input, &*self[id].style, bars, resolve, |_, _| {
+                contents.unwrap_or(least)
+            })
+            .size;
+        if !contents.both_axis_defined()
+            && self[id].style.display == Display::Grid
             && matches!(self[id].content, Content::Container)
         {
             // An empty grid still has its explicit tracks.
@@ -586,21 +604,22 @@ impl BoxTree<'_> {
                 ..*input
             };
             let children = std::mem::take(&mut self[id].children);
-            let empty = taffy::compute_grid_layout(self, id, input);
+            let tracks = taffy::compute_grid_layout(self, id, input).size;
             self[id].children = children;
-            empty
-        } else {
-            taffy::compute_leaf_layout(*input, &*self[id].style, bars, resolve, |_, _| Size::ZERO)
-        };
+            empty = Size {
+                width: contents.width.map_or(tracks.width, |_| empty.width),
+                height: contents.height.map_or(tracks.height, |_| empty.height),
+            };
+        }
         Some(Size {
             width: input
                 .known_dimensions
                 .width
-                .or(inline.then_some(empty.size.width)),
+                .or(inline.then_some(empty.width)),
             height: input
                 .known_dimensions
                 .height
-                .or(block.then_some(empty.size.height)),
+                .or(block.then_some(empty.height)),
         })
     }
 
@@ -753,10 +772,12 @@ impl BoxTree<'_> {
         use taffy::{AvailableSpace, RequestedAxis, RunMode, SizingMode};
 
         let node = &self[id];
-        if input.known_dimensions.width.is_some()
-            || !matches!(node.content, Content::Container)
-            || node.kind == FragmentKind::Viewport
-        {
+        let fits = match &node.content {
+            Content::Container => true,
+            Content::Control(control) => control.wraps_to_fit(),
+            _ => false,
+        };
+        if input.known_dimensions.width.is_some() || !fits || node.kind == FragmentKind::Viewport {
             return None;
         }
         let size = node.style.size.width;

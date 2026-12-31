@@ -1313,7 +1313,17 @@ fn block_item_known_dimensions(
     // Unless stretched, tables and compressible replaced elements resolve their own width
     // <https://www.w3.org/TR/CSS22/visudet.html#block-replaced-width>
     if (item.is_table || item.is_compressible_replaced) && !is_stretch {
-        Size::NONE
+        // Vellium: `stretch` is as large for them as for any other box.
+        Size {
+            width: item.size_style.width.is_stretch().then_some(stretch_width),
+            height: resolve_stretch_height(
+                item.size_style.height,
+                container_percentage_resolution_height,
+                item_non_auto_margin,
+                children_margins_adjoin_own_edges,
+            ),
+        }
+        .maybe_clamp(item.min_size, item.max_size)
     } else {
         // The automatic width of a block-level box whose `justify-self` is neither `normal` nor `stretch`
         // is equivalent to `fit-content` rather than `stretch`

@@ -495,6 +495,13 @@ fn boxes_can_be_smaller_than_their_scrollbars() {
     check_cases(include_str!("tight.jsonl"));
 }
 
+/// `width: stretch`, controls between two insets, `field-sizing` and
+/// `contain-intrinsic-size`.
+#[test]
+fn boxes_stretch_and_fields_fit_their_text() {
+    check_cases(include_str!("fits.jsonl"));
+}
+
 #[test]
 fn controls_and_boxes_stand_on_lines_as_in_chromium() {
     check_cases(include_str!("controls.jsonl"));

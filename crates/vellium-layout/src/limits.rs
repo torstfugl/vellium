@@ -139,6 +139,23 @@ impl BoxNode {
             max: measured || limits.height.min,
         }
     }
+
+    /// The style of an image or a control, without the limits that do not count for
+    /// its height.
+    pub(crate) fn style_of_atom(&self) -> Rc<taffy::Style<style::Atom>> {
+        let mut style = Rc::clone(&self.style);
+        let without = self.without_height_limits();
+        if without != NO_LIMITS {
+            let style = Rc::make_mut(&mut style);
+            if without.min {
+                style.min_size.height = LengthPercentageAuto::AUTO;
+            }
+            if without.max {
+                style.max_size.height = LengthPercentageAuto::AUTO;
+            }
+        }
+        style
+    }
 }
 
 impl BoxTree<'_> {
@@ -311,6 +328,49 @@ impl BoxTree<'_> {
                 end: lets_out && collapsible.end && edges.bottom == 0.0,
             },
         }
+    }
+
+    /// Gives a box on a line the size that `stretch` has there. Text that is as wide as
+    /// its content is `open` and has no width for it yet.
+    pub(crate) fn stretch_in_line(
+        &self,
+        style: &taffy::Style<style::Atom>,
+        margin: taffy::Rect<f32>,
+        open: bool,
+        input: &mut LayoutInput,
+    ) {
+        let stretches = Size {
+            width: style.size.width.is_stretch() && !open,
+            height: style.size.height.is_stretch(),
+        };
+        if !stretches.width && !stretches.height {
+            return;
+        }
+        let around = input.parent_size;
+        let resolve = |handle, basis| self.calcs.resolve(handle, basis);
+        let edges = match style.box_sizing {
+            BoxSizing::BorderBox => Size::ZERO,
+            BoxSizing::ContentBox => (style.padding.resolve_or_zero(around.width, resolve)
+                + style.border.resolve_or_zero(around.width, resolve))
+            .sum_axes(),
+        };
+        let limit = |size: Size<LengthPercentageAuto>| {
+            let limits = size.maybe_resolve(around, resolve);
+            limits.zip_map(edges, |limit, edges| limit.map(|limit: f32| limit + edges))
+        };
+        let space = Size {
+            width: input.available_space.width.into_option(),
+            height: (around.height).map(|height| (height - margin.top - margin.bottom).max(0.0)),
+        };
+        let space = space.zip_map(stretches, |space, stretches| space.filter(|_| stretches));
+        let [min, max] = [limit(style.min_size), limit(style.max_size)];
+        input.known_dimensions = space
+            .zip_map(max, |size, max| {
+                size.map(|size| max.map_or(size, |max: f32| size.min(max)))
+            })
+            .zip_map(min, |size, min| {
+                size.map(|size| min.map_or(size, |min: f32| size.max(min)))
+            });
     }
 
     /// `stretch` as a limit: the space in the container, less what the box has

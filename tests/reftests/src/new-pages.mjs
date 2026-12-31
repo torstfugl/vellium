@@ -68,7 +68,7 @@ function random(seed) {
 }
 
 /** A page with a container can crash Chromium, and the kinds for text have texts of their own. */
-const ONLY_WHEN_ASKED = ["container", "tabs", "clamp", "wrap", "caption", "breaks", "lines", "subgrid", "anchor", "shape", "blocks", "fieldset", "field", "limits"];
+const ONLY_WHEN_ASKED = ["container", "tabs", "clamp", "wrap", "caption", "breaks", "lines", "subgrid", "anchor", "shape", "blocks", "fieldset", "field", "limits", "fit"];
 
 /** Kinds of styles. Each gives the declarations one box gets of it. */
 const KINDS = {
@@ -94,6 +94,18 @@ const KINDS = {
     if (r.chance(0.08)) out.push(`min-width: ${keyword()}`);
     if (r.chance(0.08)) out.push(`max-width: ${keyword()}`);
     if (r.chance(0.4)) out.push(`height: ${r.pick([r.int(0, 30), r.int(30, 150)])}${r.pick(["px", "px", "%"])}`);
+    return out;
+  },
+  /** Boxes that stretch, that are as large as their text or that say how large what is in them is. */
+  fit(r) {
+    const out = [];
+    const size = () => r.pick(["none", "auto none", `${r.int(0, 80)}px`, `auto ${r.int(0, 80)}.5px`]);
+    if (r.chance(0.3)) out.push(`width: ${r.pick(["stretch", "-webkit-fill-available"])}`);
+    if (r.chance(0.12)) out.push("height: stretch");
+    if (r.chance(0.5)) out.push("field-sizing: content");
+    if (r.chance(0.12)) out.push(`contain: ${r.pick(["size", "size", "inline-size", "strict"])}`);
+    if (r.chance(0.2)) out.push(`contain-intrinsic-size: ${size()} ${size()}`);
+    if (r.chance(0.05)) out.push(`contain-intrinsic-${r.pick(["width", "block-size"])}: ${size()}`);
     return out;
   },
   edges(r) {
@@ -376,6 +388,9 @@ export function generate(seed, only) {
     if (kinds.includes("table") && depth < 3 && r.chance(0.25)) return table(depth);
     if (kinds.includes("field") && r.chance(0.25)) return field();
     if (kinds.includes("fieldset") && r.chance(0.3)) return fieldset(depth);
+    if (kinds.includes("fit") && depth && r.chance(0.35)) {
+      return r.chance(0.6) ? ["textarea", `font: inherit; ${style()}`, r.chance(0.8) ? [text()] : []] : ["canvas", style(), [], [["width", "40"], ["height", "30"]]];
+    }
     const tag = r.pick(["div", "div", "div", "div", "span", "p"]);
     return [tag, style(), content(depth + 1, tag === "span" && kinds.includes("blocks"))];
   };
