@@ -500,7 +500,7 @@ impl Document {
                 Some(_) => None,
                 None => self.node(id).map(|node| &node.dom),
             })
-            .is_some_and(DomNode::owns_sheets)
+            .is_some_and(|node| node.element().is_some() && node.owns_sheets())
         };
         let mut sources = self.style_sources;
         let mut owners = Vec::new();
@@ -513,6 +513,13 @@ impl Document {
                 Slot::Live(node) => Some(node),
                 _ => None,
             };
+            // The sheets among the children of a shadow root tell by themselves.
+            let same = |prior: &DomNode, staged: &DomNode| match staged.kind {
+                NodeKind::ShadowRoot { .. } => {
+                    prior.kind == staged.kind && *prior.links == *staged.links
+                }
+                _ => prior.same_content(staged),
+            };
             for node in [prior, staged].into_iter().flatten() {
                 let holds = node.owns_sheets();
                 if holds {
@@ -520,7 +527,7 @@ impl Document {
                 }
                 if holds || matches!(node.kind, NodeKind::Text(_)) && owns(node.parent) {
                     sources.sheets |= !matches!((prior, staged), (Some(prior), Some(staged))
-                        if prior.same_content(staged));
+                        if same(prior, staged));
                 }
             }
             if let (Some(prior), Some(staged)) = (prior, staged) {
@@ -2029,6 +2036,15 @@ mod tests {
         assert_eq!(apply(&[text(TEXT, "words".into())]), none);
         assert_eq!(apply(&[remove(CHILD, BOX)]), sheets, "an ancestor removed");
         assert_eq!(apply(&[remove(CHILD, TEXT)]), none);
+
+        // A shadow root has sheets of its own, but not in every child.
+        const SHADOW: u32 = 12;
+        let attach = (Opcode::AttachShadow, SHADOW, CHILD.into(), 0.into());
+        assert_eq!(apply(&[attach]), sheets, "a shadow root");
+        assert_eq!(apply(&[insert(SHADOW, TEXT)]), none);
+        assert_eq!(apply(&[remove(SHADOW, TEXT)]), none);
+        assert_eq!(apply(&[insert(SHADOW, BOX)]), sheets, "a sheet in one");
+        assert_eq!(apply(&[remove(SHADOW, BOX)]), sheets, "a sheet out of one");
     }
 
     #[test]
