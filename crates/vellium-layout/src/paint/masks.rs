@@ -168,6 +168,7 @@ fn image(
             Source::Image(BackgroundImage::Image(images.luminance(key)))
         }
         (Some(image), _) => Source::Image(image),
+        (None, Image::Url(url)) if url.local().is_some() => Source::Skipped,
         // Elements such as `<mask>`, which are not drawn.
         (None, Image::Url(url))
             if (url.url())

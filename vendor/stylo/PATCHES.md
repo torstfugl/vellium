@@ -410,3 +410,27 @@ Servo builds as well, and have their `-webkit-` names, which
 `values/specified/basic_shape.rs`, `shape-outside` takes `path()` and `shape()`, as in
 Chromium. It takes no images in Servo builds, since the embedding layout engine makes no
 shape of them.
+
+## Parse the paint, marker and filter properties of SVG in Servo builds
+
+In `properties/longhands.toml`, remove the Gecko-only guards on `stop-color`,
+`stop-opacity`, `flood-color`, `flood-opacity`, `lighting-color`,
+`color-interpolation-filters`, `marker-start`, `marker-mid`, `marker-end`,
+`clip-rule`, `text-anchor` and `transform-box`, and in
+`properties/shorthands.toml` and `properties/shorthands.rs` that on `marker`.
+In `values/computed/effects.rs`, `values/specified/effects.rs` and
+`values/animated/effects.rs`, `filter` takes `url()`. The embedding layout engine
+writes drawings from the computed values.
+
+## Keep a `url()` of only a fragment apart in Servo builds
+
+In `url/servo.rs`, such a URL computes to `ComputedUrl::Local` with the text that
+was written, whatever style sheet it is in, and `is_fragment` tells it from the
+others. css-values-4 has these name an element of the document, not of the
+style sheet, and Chromium gives them back as written.
+
+## Match an element as if a tree started above it in Servo builds
+
+In `bloom.rs`, `StyleBloom::rebuild_in` fills the filter of ancestors only up to a
+given element. The embedding styles the copies that an SVG `use` element shows
+with it, whose selectors do not see what is around the copied element.

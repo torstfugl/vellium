@@ -36,20 +36,36 @@ const LANGUAGE: &str = "lang";
 /// The attributes of `element` that become presentational hints.
 fn attributes(element: &Element) -> &'static [&'static str] {
     if element.namespace == ns!(svg) {
+        // In order, for a binary search.
         return &[
+            "clip-path",
+            "clip-rule",
             "color",
+            "color-interpolation-filters",
             "cursor",
             "display",
             "fill",
             "fill-opacity",
             "fill-rule",
+            "filter",
+            "flood-color",
+            "flood-opacity",
             "font-family",
             "font-size",
             "font-style",
             "font-weight",
+            "lighting-color",
+            "marker-end",
+            "marker-mid",
+            "marker-start",
+            "mask",
+            "mask-type",
             "opacity",
+            "overflow",
             "paint-order",
             "pointer-events",
+            "stop-color",
+            "stop-opacity",
             "stroke",
             "stroke-dasharray",
             "stroke-dashoffset",
@@ -58,6 +74,9 @@ fn attributes(element: &Element) -> &'static [&'static str] {
             "stroke-miterlimit",
             "stroke-opacity",
             "stroke-width",
+            "text-anchor",
+            "transform",
+            "transform-origin",
             "vector-effect",
             "visibility",
         ];
@@ -323,13 +342,57 @@ fn table_border(element: &Element) -> i32 {
     })
 }
 
+/// The `transform` attribute of an SVG as CSS writes it. It has numbers for
+/// lengths and angles, and turns can have a center.
+fn svg_transform(value: &str) -> Option<String> {
+    let mut css = String::new();
+    for function in value.split(')') {
+        let function = function.trim_matches(|c: char| c.is_ascii_whitespace() || c == ',');
+        if function.is_empty() {
+            continue;
+        }
+        let (name, arguments) = function.split_once('(')?;
+        let numbers = arguments.split(|c: char| c.is_ascii_whitespace() || c == ',');
+        let numbers = numbers.filter(|number| !number.is_empty());
+        let numbers: Vec<f32> = numbers
+            .map(|number| number.parse().ok())
+            .collect::<Option<_>>()?;
+        css += &match (name.trim(), &numbers[..]) {
+            ("translate", [x]) => format!("translate({x}px) "),
+            ("translate", [x, y]) => format!("translate({x}px,{y}px) "),
+            ("rotate", [angle]) => format!("rotate({angle}deg) "),
+            ("rotate", [angle, x, y]) => format!(
+                "translate({x}px,{y}px) rotate({angle}deg) translate({}px,{}px) ",
+                -x, -y
+            ),
+            (name @ ("skewX" | "skewY"), [angle]) => format!("{name}({angle}deg) "),
+            ("scale", [x]) => format!("scale({x}) "),
+            ("scale", [x, y]) => format!("scale({x},{y}) "),
+            ("matrix", [a, b, c, d, e, f]) => format!("matrix({a},{b},{c},{d},{e},{f}) "),
+            _ => return None,
+        };
+    }
+    Some(css)
+}
+
 fn svg(out: &mut Declarations<'_>, element: &Element) {
-    for name in attributes(element) {
-        if let Some(value) = value(element, name) {
+    // Drawings read the attributes of the elements in them, but their own boxes
+    // go by the style.
+    if &*element.name == "svg"
+        && let Some(transform) = value(element, "transform").and_then(svg_transform)
+    {
+        out.add("transform", &transform);
+    }
+    let known = attributes(element);
+    for attribute in &element.attrs {
+        if attribute.namespace == ns!()
+            && &*attribute.name != "transform"
+            && known.binary_search(&&*attribute.name).is_ok()
+        {
             // Lengths are in user units there.
             out.add_as(
-                name,
-                value,
+                &attribute.name,
+                attribute.scalar.as_str(),
                 style_traits::ParsingMode::ALLOW_UNITLESS_LENGTH,
             );
         }

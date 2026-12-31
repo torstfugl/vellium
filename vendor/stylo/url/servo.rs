@@ -93,13 +93,10 @@ impl CssUrl {
 
     /// Returns true if this URL looks like a fragment.
     /// See https://drafts.csswg.org/css-values/#local-urls
-    ///
-    /// Since Servo currently stores resolved URLs, this is hard to implement. We
-    /// either need to change servo to lazily resolve (like Gecko), or note this
-    /// information in the tokenizer.
     pub fn is_fragment(&self) -> bool {
-        error!("Can't determine whether the url is a fragment.");
-        false
+        self.original
+            .as_ref()
+            .is_some_and(|original| original.starts_with('#'))
     }
 
     /// Returns the resolved url if it was valid.
@@ -142,7 +139,7 @@ impl PartialEq for CssUrl {
     fn eq(&self, other: &Self) -> bool {
         // TODO(emilio): maybe we care about equality of the specified values if
         // present? Seems not.
-        self.resolved == other.resolved
+        self.resolved == other.resolved && self.is_fragment() == other.is_fragment()
     }
 }
 
@@ -180,6 +177,9 @@ impl ToComputedValue for SpecifiedUrl {
     // but still return it as a ComputedUrl::Invalid
     fn to_computed_value(&self, _: &Context) -> Self::ComputedValue {
         match self.resolved {
+            Some(_) if self.is_fragment() => {
+                ComputedUrl::Local(self.original.clone().unwrap_or_default())
+            },
             Some(ref url) => ComputedUrl::Valid(url.clone()),
             None => match self.original {
                 Some(ref url) => ComputedUrl::Invalid(url.clone()),
@@ -196,6 +196,14 @@ impl ToComputedValue for SpecifiedUrl {
                 original: None,
                 resolved: Some(url.clone()),
             },
+            // It names an element of the document, whatever the URL of that is.
+            ComputedUrl::Local(ref fragment) => CssUrlData {
+                original: Some(fragment.clone()),
+                resolved: Url::parse("about:blank")
+                    .and_then(|url| url.join(fragment))
+                    .ok()
+                    .map(Arc::new),
+            },
             ComputedUrl::Invalid(ref url) => CssUrlData {
                 original: Some(url.clone()),
                 resolved: None,
@@ -210,6 +218,9 @@ impl ToComputedValue for SpecifiedUrl {
 pub enum ComputedUrl {
     /// The `url()` was invalid or it wasn't specified by the user.
     Invalid(#[ignore_malloc_size_of = "Arc"] Arc<String>),
+    /// A fragment alone, which is for the document and not for the stylesheet:
+    /// https://drafts.csswg.org/css-values/#local-urls
+    Local(#[ignore_malloc_size_of = "Arc"] Arc<String>),
     /// The resolved `url()` relative to the stylesheet URL.
     Valid(#[ignore_malloc_size_of = "Arc"] Arc<Url>),
 }
@@ -222,6 +233,15 @@ impl ComputedUrl {
             _ => None,
         }
     }
+
+    /// Returns the id of the element of the document that this names, if it is
+    /// a fragment alone.
+    pub fn local(&self) -> Option<&str> {
+        match *self {
+            ComputedUrl::Local(ref fragment) => fragment.strip_prefix('#'),
+            _ => None,
+        }
+    }
 }
 
 impl ToCss for ComputedUrl {
@@ -231,6 +251,7 @@ impl ToCss for ComputedUrl {
     {
         let string = match *self {
             ComputedUrl::Valid(ref url) => url.as_str(),
+            ComputedUrl::Local(ref fragment) => fragment,
             ComputedUrl::Invalid(ref invalid_string) => invalid_string,
         };
 

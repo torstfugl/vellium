@@ -40,7 +40,7 @@ test("inline styles keep masks by both of their names", () => {
   style.webkitMaskComposite = "xor";
   assert.equal(style.cssText, "mask-image: linear-gradient(#000, transparent); -webkit-mask-composite: xor;");
   for (const name of ["mask", "maskClip", "maskComposite", "maskMode", "maskOrigin", "maskPosition", "maskRepeat",
-    "maskSize", "webkitMask", "webkitMaskImage", "webkitMaskPositionX", "webkitMaskSize"]) assert.ok(name in style, name);
+    "maskSize", "maskType", "clipRule", "floodColor", "markerEnd", "stopColor", "textAnchor", "transformBox", "webkitMask", "webkitMaskImage", "webkitMaskPositionX", "webkitMaskSize"]) assert.ok(name in style, name);
 });
 
 test("a property the engine does not know is not a style property", () => {

@@ -261,6 +261,24 @@ impl<E: TElement> StyleBloom<E> {
         }
     }
 
+    /// Rebuilds the bloom filter with only the parents of the given element that
+    /// are in `top`, and `top` itself, as if that had no parent.
+    pub fn rebuild_in(&mut self, mut element: E, top: E) {
+        self.clear();
+
+        let mut parents_to_insert = SmallVec::<[E; 16]>::new();
+        while element != top
+            && let Some(parent) = element.traversal_parent()
+        {
+            parents_to_insert.push(parent);
+            element = parent;
+        }
+
+        for parent in parents_to_insert.drain(..).rev() {
+            self.push_internal(parent);
+        }
+    }
+
     /// In debug builds, asserts that all the parents of `element` are in the
     /// bloom filter.
     ///

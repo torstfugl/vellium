@@ -36,9 +36,10 @@ const properties = new Set(`
   border-radius border-right border-right-color border-right-style border-right-width border-spacing
   border-start-end-radius border-start-start-radius border-style border-top border-top-color
   border-top-left-radius border-top-right-radius border-top-style border-top-width border-width bottom
-  box-decoration-break box-shadow box-sizing caption-side caret-color clear clip clip-path color
-  color-scheme column-gap contain container container-name container-type content cursor cx cy d direction display empty-cells fill fill-opacity
-  fill-rule filter flex flex-basis flex-direction flex-flow flex-grow flex-shrink flex-wrap float font
+  box-decoration-break box-shadow box-sizing caption-side caret-color clear clip clip-path clip-rule color
+  color-interpolation-filters color-scheme column-gap contain container container-name container-type content cursor cx cy d direction display empty-cells fill fill-opacity
+  fill-rule filter flex flex-basis flex-direction flex-flow flex-grow flex-shrink flex-wrap float
+  flood-color flood-opacity font
   font-family font-feature-settings font-kerning font-language-override font-optical-sizing font-size
   font-stretch font-style font-synthesis font-synthesis-position font-synthesis-small-caps
   font-synthesis-style font-synthesis-weight font-variant font-variant-alternates font-variant-caps
@@ -48,10 +49,11 @@ const properties = new Set(`
   grid-row-end grid-row-gap grid-row-start grid-template grid-template-areas grid-template-columns
   grid-template-rows height image-rendering inline-size inset inset-block inset-block-end inset-block-start
   inset-inline inset-inline-end inset-inline-start isolation justify-content justify-items justify-self left
-  letter-spacing line-break line-clamp line-height list-style list-style-image list-style-position
+  letter-spacing lighting-color line-break line-clamp line-height list-style list-style-image list-style-position
   list-style-type margin margin-block margin-block-end margin-block-start margin-bottom margin-inline
-  margin-inline-end margin-inline-start margin-left margin-right margin-top mask mask-clip mask-composite
-  mask-image mask-mode mask-origin mask-position mask-repeat mask-size max-block-size max-height
+  margin-inline-end margin-inline-start margin-left margin-right margin-top
+  marker marker-end marker-mid marker-start mask mask-clip mask-composite
+  mask-image mask-mode mask-origin mask-position mask-repeat mask-size mask-type max-block-size max-height
   max-inline-size max-width min-block-size min-height min-inline-size min-width mix-blend-mode object-fit
   object-position opacity order outline outline-color outline-offset outline-style outline-width overlay overflow
   overflow-anchor overflow-block overflow-clip-margin overflow-inline overflow-wrap overflow-x overflow-y
@@ -62,10 +64,10 @@ const properties = new Set(`
   position-try position-try-fallbacks position-try-order position-visibility quotes r resize right
   rotate row-gap rx ry scale scroll-behavior scrollbar-color scrollbar-gutter scrollbar-width shape-margin shape-outside stop-color
   stop-opacity stroke stroke-dasharray stroke-dashoffset stroke-linecap stroke-linejoin stroke-miterlimit
-  stroke-opacity stroke-width tab-size table-layout text-align text-align-last text-decoration
+  stroke-opacity stroke-width tab-size table-layout text-align text-align-last text-anchor text-decoration
   text-decoration-color text-decoration-line text-decoration-skip-ink text-decoration-style text-decoration-thickness text-indent
   text-justify text-overflow text-rendering text-shadow text-transform text-underline-offset text-wrap
-  text-wrap-mode text-wrap-style top touch-action transform transform-origin transform-style transition
+  text-wrap-mode text-wrap-style top touch-action transform transform-box transform-origin transform-style transition
   transition-behavior transition-delay transition-duration transition-property transition-timing-function
   translate unicode-bidi user-select vector-effect vertical-align visibility white-space white-space-collapse width
   will-change word-break word-spacing word-wrap x y z-index -webkit-align-content -webkit-align-items
