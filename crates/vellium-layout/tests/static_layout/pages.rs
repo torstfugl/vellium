@@ -563,6 +563,37 @@ fn legends_stand_on_the_border_of_a_fieldset() {
     check_cases(include_str!("fieldsets.jsonl"));
 }
 
+/// The numbers are those of Chromium.
+#[test]
+fn a_fieldset_with_size_containment_can_end_above_its_legend() {
+    let grid = "display: grid; contain: size; grid-template: 40px 50px / 100px 120px; float: left";
+    let cases = [
+        (grid, "20px", [26.5, 18.625], [23, 15]),
+        ("contain: size", "20px", [636.0, 18.625], [632, 15]),
+        (
+            "contain: size; min-height: 30px",
+            "50px",
+            [636.0, 48.625],
+            [632, 45],
+        ),
+    ];
+    for (style, height, [width, tall], client) in cases {
+        let mut fixture = Fixture::new("body { margin: 0; font-size: 15px }");
+        let fieldset = fixture.element(BODY, "fieldset", &[("style", style)]);
+        let legend = format!("height: {height}");
+        fixture.element(fieldset, "legend", &[("style", &legend)]);
+        let child = "width: 300px; height: 70px";
+        fixture.element(fieldset, "div", &[("style", child)]);
+        let pack = fixture.pack();
+        let (send, _updates) = resource_channel();
+        let url = "https://app.test/index.html".parse().unwrap();
+        let mut engine = StaticDocument::from_pack(&pack, url, send).unwrap();
+        let (rect, sizes) = measure_element(&mut engine, fieldset);
+        assert_eq!([rect[2], rect[3]], [width, tall], "{style}");
+        assert_eq!([sizes[0], sizes[1]], client, "{style}");
+    }
+}
+
 #[test]
 fn first_letters_have_a_style_of_their_own() {
     check_cases(include_str!("first_letters.jsonl"));

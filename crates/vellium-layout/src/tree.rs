@@ -126,6 +126,7 @@ pub(crate) struct BoxNode {
     pub open_height: bool,
     /// Being measured as if it had no `aspect-ratio`.
     pub without_ratio: bool,
+    pub is_fieldset: bool,
     pub claims: ContainingBlockClaims,
     /// A fixed box in the top layer, which only the viewport can contain.
     pub in_top_layer: bool,
@@ -830,6 +831,7 @@ impl<'a> BoxTree<'a> {
             baselines: Baselines::NONE,
             open_height: false,
             without_ratio: false,
+            is_fieldset: false,
             claims,
             in_top_layer: false,
             content_offset: 0.0,

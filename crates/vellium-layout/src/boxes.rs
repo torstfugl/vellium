@@ -315,6 +315,7 @@ impl<'a, 'b> Builder<'a, 'b> {
             style,
             Content::Container,
         );
+        self.tree[id].is_fieldset = is_fieldset;
         self.tree[id].footing = match self.document.html_element(owner) {
             Some("button") => Footing::Button,
             Some("input") if self.document.input_kind(owner) == Some(InputKind::Other) => {

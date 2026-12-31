@@ -97,6 +97,9 @@ impl BoxTree<'_> {
         let border = style.border.resolve_or_zero(basis, resolve);
         let around = (padding + border).horizontal_axis_sum();
         let margin = self[legend].style.margin;
+        // The legend counts as little as the other contents with size containment.
+        let css = self[id].css.as_deref();
+        let is_contained = css.map_or([false; 2], crate::css::size_containment);
 
         if input.known_dimensions.width.is_none() {
             let question = LayoutInput {
@@ -105,7 +108,7 @@ impl BoxTree<'_> {
                 ..input
             };
             let mut width = layout(self, question).size.width;
-            if style.size.width.maybe_resolve(basis, resolve).is_none() {
+            if !is_contained[0] && style.size.width.maybe_resolve(basis, resolve).is_none() {
                 let edges = margin.resolve_or_zero(None, resolve).horizontal_axis_sum();
                 let space = match input.available_space.width {
                     AvailableSpace::Definite(width) => {
@@ -132,6 +135,21 @@ impl BoxTree<'_> {
             }
             input.known_dimensions.width = Some(width);
             input.known_dimensions_are_definite.width = true;
+        }
+
+        let mut contained_height = None;
+        if is_contained[1] && input.known_dimensions.height.is_none() {
+            let question = LayoutInput {
+                run_mode: RunMode::ComputeSize,
+                axis: RequestedAxis::Both,
+                ..input
+            };
+            let size = layout(self, question).size;
+            if input.run_mode == RunMode::ComputeSize {
+                return LayoutOutput::from_outer_size(size);
+            }
+            contained_height = Some(size.height);
+            input.known_dimensions.height = contained_height;
         }
 
         let width = input.known_dimensions.width.expect("a width by now");
@@ -242,7 +260,11 @@ impl BoxTree<'_> {
                 content: vellium_types::Size::default(),
             };
         }
-        let output = layout(self, input);
+        let mut output = layout(self, input);
+        if let Some(height) = contained_height {
+            // It can end above its legend.
+            output.size.height = height;
+        }
         self[id].style = style;
         output
     }

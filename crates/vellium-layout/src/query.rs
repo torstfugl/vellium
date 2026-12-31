@@ -862,6 +862,16 @@ impl<'a> Geometry<'a> {
             }
             rect
         };
+        let client_height = match &first.content {
+            FragmentContent::Legend(gap) => {
+                let border = Edges {
+                    top: gap.border,
+                    ..first.border
+                };
+                usable_box_inside(first, border).size.height
+            }
+            _ => client.size.height,
+        };
         let source = if html_root || quirks_body {
             self.viewport()
         } else {
@@ -912,10 +922,7 @@ impl<'a> Geometry<'a> {
                 )
             },
             client_width: client_size(client.size.width, first.border_box.size.width),
-            client_height: client_size(
-                client.size.height + first.border.top - border_top,
-                first.border_box.size.height,
-            ),
+            client_height: client_size(client_height, first.border_box.size.height),
             scroll_width: if inline {
                 0
             } else {
@@ -1405,7 +1412,11 @@ fn chromium_font_family(family: &style::values::computed::font::FontFamily) -> S
 }
 
 fn usable_padding_box(fragment: &Fragment) -> Rect {
-    let inside_border = inset(fragment.border_box, fragment.border);
+    usable_box_inside(fragment, fragment.border)
+}
+
+fn usable_box_inside(fragment: &Fragment, border: Edges<f32>) -> Rect {
+    let inside_border = inset(fragment.border_box, border);
     fragment
         .scroll
         .as_deref()

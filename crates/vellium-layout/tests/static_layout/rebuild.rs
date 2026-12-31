@@ -5018,3 +5018,25 @@ fn an_absolute_popover_in_a_line_is_beside_an_anchor_after_it() {
     ]);
     check_edits(&ops);
 }
+
+#[test]
+fn a_fieldset_has_its_new_width_when_its_legend_follows_that() {
+    let rule = vec![
+        ("container-type", "inline-size"),
+        ("width", "calc(100cqi - 9px)"),
+    ];
+    check_edits(&[
+        Op::Rule(0, 0, "", ".d".into(), rule),
+        Op::Element(102, "fieldset"),
+        Op::Attribute(102, "class", Some("d".into())),
+        Op::Insert(super::BODY, 102, 0),
+        Op::Element(104, "legend"),
+        Op::Insert(102, 104, 0),
+        Op::Element(118, "div"),
+        Op::Insert(104, 118, 0),
+        Op::Frame(true, true),
+        Op::Style(102, "width", "200px"),
+        Op::Attribute(118, "class", Some("d".into())),
+        Op::Frame(true, true),
+    ]);
+}

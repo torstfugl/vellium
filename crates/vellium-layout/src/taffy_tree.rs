@@ -626,8 +626,10 @@ impl BoxTree<'_> {
         if !contents.both_axis_defined()
             && self[id].style.display == Display::Grid
             && matches!(self[id].content, Content::Container)
+            && !self[id].is_fieldset
         {
-            // An empty grid still has its explicit tracks.
+            // An empty grid still has its explicit tracks. In Chromium that of a fieldset is a
+            // box inside of it, and counts as little as other contents.
             let input = LayoutInput {
                 run_mode: taffy::RunMode::ComputeSize,
                 axis: taffy::RequestedAxis::Both,
