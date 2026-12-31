@@ -10,6 +10,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ChromiumDriver } from "./chromium-driver.mjs";
 import { VelliumDriver } from "./vellium-driver.mjs";
+import { CountingDriver } from "./work-counts.mjs";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const built = (name) => path.join(root, "target/debug", name + (process.platform === "win32" ? ".exe" : ""));
@@ -44,10 +45,11 @@ async function run(driver, use) {
     await driver.close();
   }
 }
-const launch = (pack, { width, height }) => VelliumDriver.launch({
+const options = (pack, { width, height }) => ({
   binaryPath: process.env.VELLIUM_RUNTIME_BIN ?? built("vellium-runtime"),
   args: [pack], width, height, gpuAdapter: process.env.VELLIUM_GPU_ADAPTER,
 });
+const launch = (pack, size) => VelliumDriver.launch(options(pack, size));
 
 /**
  * Runs `use` with a driver of each on the page, Chromium first, and gives what it returned for each.
@@ -62,6 +64,18 @@ export function inBoth(html, use, { allow, folders, args, ...size } = {}) {
 /** The same with Vellium alone, for what Chromium does outside the page. */
 export function inVellium(html, use, size = { width: 640, height: 480 }) {
   return withPage(html, async (_, pack) => run(await launch(pack, size), use));
+}
+
+/** The same with a driver that counts the work of the runtime. */
+export function inCounted(html, use, size = { width: 640, height: 480 }) {
+  return withPage(html, async (_, pack) => {
+    const counting = await CountingDriver.launch(options(pack, size));
+    try {
+      return await use(counting);
+    } finally {
+      await counting.driver.close();
+    }
+  });
 }
 
 /** What the page puts in `window.result` in the end. */

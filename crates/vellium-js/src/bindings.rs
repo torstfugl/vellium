@@ -10,7 +10,7 @@ use vellium_types::{
     NodeId, Point, Rect, ScrollOffset,
     engine::{
         self, Direction, DocumentEngine, EngineError, FrameInput, MeasureText, MediaState,
-        ParsedName, ParsedNode, Pseudo, Query, QueryValue, SelectMode,
+        ParsedName, ParsedNode, Pseudo, Query, QueryValue, ScrollAxis, ScrollProgress, SelectMode,
     },
     fragment::{FragmentTree, MirrorRead},
     journal::Opcode,
@@ -728,6 +728,10 @@ fn prepare_query(
         11 => Query::CaretRect(id, unsigned(arg)?),
         13 => Query::SheetLoaded(id),
         16 => Query::Scrollport(id),
+        33 => Query::ScrollProgress {
+            node: id,
+            is_subject: arg.is_true(),
+        },
         19 => Query::CaretMove(caret_move(scope, id, arg)?),
         17 => {
             let args = Local::<v8::Array>::try_from(arg).ok()?;
@@ -968,6 +972,23 @@ fn query_value<'s>(scope: &mut PinScope<'s, '_>, response: QueryValue) -> Option
             };
             set(scope, object, "xHint", hint)?;
             object.into()
+        }
+        QueryValue::ScrollProgress(progress) => {
+            let ScrollProgress { scroller, x, y } = progress;
+            let scroller = node_value(scope, Some(scroller));
+            let [x, y] = [x, y].map(|axis| {
+                let ScrollAxis {
+                    offset,
+                    range,
+                    port,
+                    start,
+                    size,
+                } = axis;
+                let numbers = [offset, range, port, start, size]
+                    .map(|value| v8::Number::new(scope, f64::from(value)).into());
+                v8::Array::new_with_elements(scope, &numbers).into()
+            });
+            v8::Array::new_with_elements(scope, &[scroller, x, y]).into()
         }
         QueryValue::Void => v8::undefined(scope).into(),
         QueryValue::BoxMetrics(metrics) => {

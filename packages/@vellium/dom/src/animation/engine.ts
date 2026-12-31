@@ -3,7 +3,7 @@
 import { nativeRead } from "../document.js";
 import type { Element } from "../document.js";
 import type { Renderer, Time } from "./animation.js";
-import { effectState, keyframesOf, propertiesOf } from "./effect.js";
+import { effectState, keyframesOf, propertiesOf, TINY } from "./effect.js";
 import type { KeyframeEffect } from "./effect.js";
 import { engineKeyframes } from "./keyframes.js";
 
@@ -11,9 +11,10 @@ const ANIMATE = 22, COMMIT = 25;
 
 
 /** The timing part of a command. Infinity becomes null in JSON. */
-function timing(effect: KeyframeEffect, time: Time) {
-  const { delay, endDelay, fill, iterationStart, iterations, duration, direction, easing } = effectState(effect).resolved;
-  return { ...time, delay, endDelay, fill, iterationStart, iterations, duration, direction, easing };
+function timing(effect: KeyframeEffect, { atEdge, ...time }: Time) {
+  const { delay, endDelay, fill, iterationStart, iterations, duration, activeDuration, direction, easing } = effectState(effect).resolved;
+  const applies = atEdge && [delay, delay + activeDuration].some(end => Math.abs(time.hold! - end) < TINY);
+  return { ...time, delay, endDelay, fill: applies ? "both" : fill, iterationStart, iterations, duration, direction, easing };
 }
 
 /** The pseudo-element name the engine takes, or undefined for one that it does not animate. */

@@ -2,10 +2,21 @@
 
 import { Element, implementsNode } from "../document.js";
 import { DOMException } from "../events.js";
+import { CSSNumericValue, CSSUnitValue } from "../typed-values.js";
 import { easing } from "./easing.js";
 import type { Easing } from "./easing.js";
 import { compositeValue, describeKeyframes, normalizeKeyframes } from "./keyframes.js";
 import type { Composite, Keyframe } from "./keyframes.js";
+
+/** The length of a whole scroll timeline, in the unit that stands for a time here. */
+export const WHOLE = 100_000;
+/** What sums of times on a scroll timeline can be off by. */
+export const TINY = 1e-6;
+
+/** A time as scripts see it. */
+export function shownTime(value: number, isProgress: boolean): number | CSSUnitValue {
+  return isProgress ? new CSSUnitValue(value / WHOLE * 100, "percent") : value;
+}
 
 type Fill = "none" | "forwards" | "backwards" | "both" | "auto";
 type Direction = "normal" | "reverse" | "alternate" | "alternate-reverse";
@@ -16,7 +27,12 @@ export type EffectTiming = {
 export type ResolvedTiming = Omit<EffectTiming, "duration"> & { duration: number; activeDuration: number; endTime: number };
 
 /** The animation an effect belongs to, as far as the effect can see it. */
-export type EffectOwner = { readonly localTime: number | null; readonly playbackRate: number; effectChanged(): void };
+export type EffectOwner = {
+  readonly localTime: number | null; readonly playbackRate: number;
+  /** Whether a scroll timeline is where it is without a limit, as at its own end. What ends right there still applies. */
+  readonly atEdge: boolean;
+  effectChanged(): void;
+};
 
 function finite(value: unknown, name: string): number {
   const number = Number(value);
@@ -42,6 +58,7 @@ const convert: { [K in keyof EffectTiming]: (value: unknown) => EffectTiming[K] 
   iterationStart: value => finite(atLeastZero(value, "iterationStart"), "iterationStart"),
   iterations: value => atLeastZero(value, "iterations"),
   duration: value => {
+    if (value instanceof CSSNumericValue) throw new TypeError("Setting duration using CSSNumericValue is not supported.");
     if (typeof value === "string" && value !== "auto") throw new TypeError("duration must be a number or 'auto'");
     return value === "auto" ? value : atLeastZero(value, "duration");
   },
@@ -61,7 +78,28 @@ function updated(timing: EffectTiming, changes: Record<string, unknown>): Effect
   return result as EffectTiming;
 }
 
-function resolve(timing: EffectTiming): ResolvedTiming {
+/**
+ * On a scroll timeline the whole effect takes the length of the animation's range, and its times only say how that is
+ * divided. As in Chromium an effect without a duration still ends with the timeline when its range is empty.
+ */
+function scaled(timing: EffectTiming, range: number): ResolvedTiming {
+  const { delay, duration, iterations, endDelay } = timing;
+  if (iterations === Infinity) throw new TypeError("Effect iterations cannot be Infinity when used with Scroll Timelines");
+  const auto = duration === "auto";
+  if (auto && (delay !== 0 || endDelay !== 0)) {
+    throw new DOMException('Effect duration "auto" with time-based delays is not yet implemented when used with Scroll Timelines', "NotSupportedError");
+  }
+  if (range <= 0) return { ...timing, delay: 0, endDelay: 0, duration: 0, activeDuration: 0, endTime: auto ? WHOLE : 0 };
+  const active = auto ? Number(iterations !== 0) : duration * iterations, total = delay + active + endDelay;
+  const by = total > 0 && total !== Infinity ? range / total : 0;
+  return {
+    ...timing, delay: delay * by, endDelay: endDelay * by, activeDuration: active * by,
+    duration: iterations === 0 ? 0 : active * by / iterations, endTime: range,
+  };
+}
+
+function resolve(timing: EffectTiming, range: number | null): ResolvedTiming {
+  if (range !== null) return scaled(timing, range);
   const duration = timing.duration === "auto" ? 0 : timing.duration;
   const activeDuration = duration === 0 || timing.iterations === 0 ? 0 : duration * timing.iterations;
   return { ...timing, duration, activeDuration, endTime: Math.max(0, timing.delay + activeDuration + timing.endDelay) };
@@ -70,17 +108,19 @@ function resolve(timing: EffectTiming): ResolvedTiming {
 type Phase = "before" | "active" | "after";
 
 /** Web Animations' timing model at a local time: the phase, the iteration and the eased progress in it. */
-function compute(timing: ResolvedTiming, ease: Easing, time: number | null, rate: number) {
+function compute(timing: ResolvedTiming, ease: Easing, time: number | null, rate: number, atEdge: boolean) {
   const none = { phase: undefined, progress: null, currentIteration: null };
   if (time === null) return none;
   const { delay, duration, iterations, iterationStart, activeDuration, endTime, direction } = timing;
   const fill = timing.fill === "auto" ? "none" : timing.fill;
   const starts = Math.min(Math.max(delay, 0), endTime), ends = Math.min(Math.max(delay + activeDuration, 0), endTime);
-  const phase: Phase = time < starts || rate < 0 && time === starts ? "before"
-    : time > ends || rate >= 0 && time === ends ? "after" : "active";
+  if (Math.abs(time - ends) < TINY) time = ends;
+  const phase: Phase = time < starts || rate < 0 && time === starts && !atEdge ? "before"
+    : time > ends || rate >= 0 && time === ends && !atEdge ? "after" : "active";
   if (phase === "before" && fill !== "backwards" && fill !== "both") return { ...none, phase };
   if (phase === "after" && fill !== "forwards" && fill !== "both") return { ...none, phase };
-  const active = Math.min(Math.max(time - delay, 0), activeDuration);
+  const past = time - delay;
+  const active = Math.abs(past - activeDuration) < TINY ? activeDuration : Math.min(Math.max(past, 0), activeDuration);
   const overall = iterationStart + (duration === 0 ? phase === "before" ? 0 : iterations : active / duration);
   let simple = (overall === Infinity ? iterationStart : overall) % 1;
   if (simple === 0 && phase !== "before" && active === activeDuration && iterations !== 0) simple = 1;
@@ -92,27 +132,46 @@ function compute(timing: ResolvedTiming, ease: Easing, time: number | null, rate
   return { phase, progress: ease(reversed ? 1 - simple : simple, before), currentIteration };
 }
 
-type EffectState = { timing: EffectTiming; resolved: ResolvedTiming; ease: Easing; owner: EffectOwner | undefined };
+type EffectState = {
+  timing: EffectTiming; resolved: ResolvedTiming; ease: Easing; owner: EffectOwner | undefined;
+  /** The length of the animation's range on a scroll timeline, or null for one that goes by the clock. */
+  range: number | null;
+};
 const states = new WeakMap<AnimationEffect, EffectState>();
 
 export function effectState(effect: AnimationEffect): EffectState { return states.get(effect)!; }
 
+/** Fits an effect to its animation's range, and tells whether that changed it. */
+export function fit(effect: AnimationEffect, range: number | null): boolean {
+  const state = states.get(effect)!;
+  if (state.range === range) return false;
+  state.resolved = resolve(state.timing, range);
+  state.range = range;
+  return true;
+}
+
 export class AnimationEffect {
   constructor() {
     if (new.target === AnimationEffect) throw new TypeError("Illegal constructor");
-    states.set(this, { timing: initial, resolved: resolve(initial), ease: easing("linear").run, owner: undefined });
+    states.set(this, { timing: initial, resolved: resolve(initial, null), range: null, ease: easing("linear").run, owner: undefined });
   }
   getTiming(): EffectTiming { return { ...states.get(this)!.timing }; }
   getComputedTiming() {
-    const { resolved, ease, owner } = states.get(this)!;
+    const { timing, resolved, range, ease, owner } = states.get(this)!;
     const localTime = owner?.localTime ?? null;
-    const { progress, currentIteration } = compute(resolved, ease, localTime, owner?.playbackRate ?? 1);
-    return { ...resolved, fill: resolved.fill === "auto" ? "none" : resolved.fill, localTime, progress, currentIteration };
+    const { progress, currentIteration } = compute(resolved, ease, localTime, owner?.playbackRate ?? 1, owner?.atEdge ?? false);
+    const time = (value: number) => shownTime(value, range !== null);
+    return {
+      ...resolved, delay: timing.delay, endDelay: timing.endDelay, fill: resolved.fill === "auto" ? "none" : resolved.fill,
+      duration: time(resolved.duration), activeDuration: time(resolved.activeDuration), endTime: time(resolved.endTime),
+      localTime: localTime === null ? null : time(localTime), progress, currentIteration,
+    };
   }
   updateTiming(changes: object | null = {}): void {
     const state = states.get(this)!;
-    state.timing = updated(state.timing, { ...changes });
-    state.resolved = resolve(state.timing);
+    const timing = updated(state.timing, { ...changes });
+    state.resolved = resolve(timing, state.range);
+    state.timing = timing;
     state.ease = easing(state.timing.easing).run;
     state.owner?.effectChanged();
   }
@@ -123,7 +182,7 @@ export class AnimationEffect {
 export function isRelevant(effect: AnimationEffect): boolean {
   const { resolved, ease, owner } = states.get(effect)!;
   if (owner === undefined) return false;
-  const { phase, progress } = compute(resolved, ease, owner.localTime, owner.playbackRate);
+  const { phase, progress } = compute(resolved, ease, owner.localTime, owner.playbackRate, owner.atEdge);
   return progress !== null ||
     phase === "before" && owner.playbackRate > 0 || phase === "after" && owner.playbackRate < 0;
 }

@@ -2,13 +2,15 @@
 
 import type { Element } from "../document.js";
 import { dispatchTrustedEvent, Event } from "../events.js";
+import type { CSSUnitValue } from "../typed-values.js";
 import type { Animation } from "./animation.js";
 
-const internal = Symbol("internal timeline");
+export const internal = Symbol("internal timeline");
 
 export class AnimationTimeline {
   constructor(token?: symbol) { if (token !== internal) throw new TypeError("Illegal constructor"); }
-  get currentTime(): number | null { return clock.time; }
+  get currentTime(): number | CSSUnitValue | null { return clock.time; }
+  get duration(): CSSUnitValue | null { return null; }
   get [Symbol.toStringTag](): string { return "AnimationTimeline"; }
 }
 
@@ -23,11 +25,12 @@ export class DocumentTimeline extends AnimationTimeline {
   override get [Symbol.toStringTag](): string { return "DocumentTimeline"; }
 }
 
-type PlaybackInit = { bubbles?: boolean; cancelable?: boolean; currentTime?: number | null; timelineTime?: number | null };
+type Shown = number | CSSUnitValue | null;
+type PlaybackInit = { bubbles?: boolean; cancelable?: boolean; currentTime?: Shown; timelineTime?: Shown };
 
 export class AnimationPlaybackEvent extends Event {
-  readonly currentTime: number | null;
-  readonly timelineTime: number | null;
+  readonly currentTime: Shown;
+  readonly timelineTime: Shown;
   constructor(type: string, init: PlaybackInit = {}) {
     super(type, init);
     this.currentTime = init.currentTime ?? null;
@@ -45,20 +48,26 @@ class Clock {
   readonly moving = new Set<Animation>();
   /** Elements where a finished animation may now cover an older one. */
   readonly covering = new Set<Element>();
+  /** Counts the frames, for which a scroll timeline keeps its time. */
+  frames = 0;
+  /** Follows the scroll timelines that animations are on. */
+  scrolled: { readonly active: boolean; follow(advance: Advance): void } | undefined;
   #events: Queued[] = [];
   #byElement = new WeakMap<Element, Set<Animation>>();
   #targets = new Set<WeakRef<Element>>();
 
-  get active(): boolean { return this.moving.size !== 0 || this.covering.size !== 0 || this.#events.length !== 0; }
+  get active(): boolean { return this.moving.size !== 0 || this.covering.size !== 0 || this.#events.length !== 0 || this.scrolled?.active === true; }
 
   /** `due` is the timeline time the event belongs to, and `order` the animation's place in composite order. */
-  queue(target: Animation, type: string, currentTime: number | null, due: number, order: number): void {
-    const event = new AnimationPlaybackEvent(type, { currentTime, timelineTime: this.time });
+  queue(target: Animation, type: string, currentTime: Shown, due: number, order: number): void {
+    const event = new AnimationPlaybackEvent(type, { currentTime, timelineTime: target.timeline?.currentTime ?? null });
     this.#events.push({ target, event, due, order });
   }
   /** Web Animations' "update animations and send events". */
   frame(time: number, advance: Advance, replaceCovered: (target: Element) => void): void {
     this.time = time;
+    this.frames++;
+    this.scrolled?.follow(advance);
     for (const animation of [...this.moving]) advance(animation);
     for (const target of this.covering) replaceCovered(target);
     this.covering.clear();
@@ -72,6 +81,8 @@ class Clock {
   /** Starts what a requestAnimationFrame callback played, so that it runs from this frame. */
   rendered(advance: Advance): void {
     for (const animation of [...this.moving]) if (animation.pending) advance(animation);
+    // What the callbacks changed can have moved the scrollers and what they show.
+    this.scrolled?.follow(advance);
   }
 
   attach(target: Element, animation: Animation): void {

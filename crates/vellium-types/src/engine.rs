@@ -657,6 +657,11 @@ pub enum Query<'a> {
     BoxMetrics(NodeId),
     /// The usable scrollport in client coordinates, when the owner can scroll.
     Scrollport(NodeId),
+    /// How far the box of an element is scrolled, or what is around a subject.
+    ScrollProgress {
+        node: NodeId,
+        is_subject: bool,
+    },
     ComputedStyle {
         node: NodeId,
         pseudo: Option<Pseudo>,
@@ -825,8 +830,28 @@ impl BoxMetrics {
     }
 }
 
+/// What a scroll timeline goes by, before transforms and sticky shifts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScrollProgress {
+    pub scroller: NodeId,
+    pub x: ScrollAxis,
+    pub y: ScrollAxis,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ScrollAxis {
+    pub offset: f32,
+    /// The furthest offset.
+    pub range: f32,
+    pub port: f32,
+    /// Where the subject is in the content.
+    pub start: f32,
+    pub size: f32,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum QueryValue {
+    ScrollProgress(ScrollProgress),
     Rect(Rect),
     Rects(Vec<Rect>),
     BoxMetrics(BoxMetrics),

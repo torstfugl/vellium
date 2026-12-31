@@ -75,10 +75,12 @@ impl ScriptTiming {
     /// The transformed progress at the given timeline time, or `None` when the
     /// effect is not in effect.
     pub fn progress(&self, now: f64) -> Option<f64> {
-        let time = self.local_time(now)?;
+        // Sums of parts of a scroll timeline can miss the end by a rounding error.
+        let snap = |value: f64, to: f64| if (value - to).abs() < 1e-9 { to } else { value };
         let active_duration = self.active_duration();
         let start = self.delay.clamp(0., self.end());
         let finish = (self.delay + active_duration).clamp(0., self.end());
+        let time = snap(self.local_time(now)?, finish);
         let before = time < start || self.rate < 0. && time == start;
         let after = !before && (time > finish || self.rate >= 0. && time == finish);
         let fills = match self.fill {
@@ -91,7 +93,7 @@ impl ScriptTiming {
             return None;
         }
 
-        let active = (time - self.delay).clamp(0., active_duration);
+        let active = snap(time - self.delay, active_duration).clamp(0., active_duration);
         let overall = self.iteration_start
             + if self.duration == 0. {
                 if before { 0. } else { self.iterations }
@@ -124,7 +126,11 @@ impl ScriptTiming {
             BeforeFlag::Unset
         };
         let directed = if reversed { 1. - simple } else { simple };
-        let epsilon = 1. / (200. * self.duration.max(0.001));
+        let epsilon = if self.duration == 0. {
+            0.001
+        } else {
+            1. / (200. * self.duration.max(0.001))
+        };
         Some(self.easing.calculate_output(directed, flag, epsilon))
     }
 }

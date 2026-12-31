@@ -1822,6 +1822,7 @@ impl DocumentEngine for StaticDocument<'_> {
             Query::BoundingRect(id)
             | Query::ClientRects(id)
             | Query::Scrollport(id)
+            | Query::ScrollProgress { node: id, .. }
             | Query::BoxMetrics(id)
             | Query::SvgHits(id, _)
             | Query::SvgBBox(id)
@@ -1957,6 +1958,10 @@ impl DocumentEngine for StaticDocument<'_> {
                     })
                     .map_or(QueryValue::Void, QueryValue::Rect)
             }
+            Query::ScrollProgress { is_subject, .. } => self
+                .geometry()
+                .scroll_progress(node, is_subject)
+                .map_or(QueryValue::Void, QueryValue::ScrollProgress),
             Query::BoxMetrics(_) => {
                 let part = self.part_fragment(node).map(|mut part| {
                     let (around, rect) = (part.id, part.border_box);

@@ -12,7 +12,7 @@ use style::values::specified::box_::ScrollbarGutter;
 use vellium_mirror::Document;
 use vellium_types::{
     NodeId, Point, Rect, Size,
-    engine::BoxMetrics,
+    engine::{BoxMetrics, ScrollAxis, ScrollProgress},
     fragment::{
         DisplayKind, Edges, Fragment, FragmentContent, FragmentId, FragmentKind, FragmentTree,
         GeometryBox, Position2D, PositionKind, PropertyValues, ScrollFrame, StickyConstraints,
@@ -468,6 +468,64 @@ impl<'a> Geometry<'a> {
         &self.tree.nodes[&self.tree.root]
     }
 
+    /// How far the box of an element is scrolled, or the scroller around it with
+    /// the place that a subject has in there.
+    pub(crate) fn scroll_progress(&self, node: NodeId, is_subject: bool) -> Option<ScrollProgress> {
+        let scrolls = |f: &&Fragment| {
+            f.scroll
+                .as_deref()
+                .is_some_and(|s| s.scroll_x || s.scroll_y)
+        };
+        let (scroller, subject) = if is_subject {
+            let first = self.boxes(node).next()?;
+            let subject = bounding(
+                self.boxes(node)
+                    .map(|f| self.tree.resolve(f.id, f.border_box)),
+            );
+            let mut scroller = None;
+            let mut inner = first;
+            for around in self.ancestors(first) {
+                if self.is_root_fixed(inner) {
+                    break;
+                }
+                if scrolls(&around) {
+                    scroller = Some(around);
+                    break;
+                }
+                inner = around;
+            }
+            (scroller.unwrap_or_else(|| self.viewport()), subject)
+        } else {
+            let own = if node == self.document.root() {
+                Some(self.viewport())
+            } else {
+                self.boxes(node).next()
+            };
+            (own.filter(scrolls)?, Rect::default())
+        };
+        let frame = scroller.scroll.as_deref()?;
+        let port = self.tree.resolve(scroller.id, frame.scrollport);
+        let reach = self.tree.resolve(scroller.id, frame.reachable());
+        let axis = |offset: f32, port: (f32, f32), reach: (f32, f32), subject: (f32, f32)| {
+            // In content that starts at the right the offsets count from there and
+            // the subject from the left, as in Chromium.
+            ScrollAxis {
+                offset: offset.abs(),
+                range: (reach.1 - port.1).max(0.0),
+                port: port.1,
+                start: subject.0 - reach.0,
+                size: subject.1,
+            }
+        };
+        let across = |r: Rect| (r.origin.x, r.size.width);
+        let along = |r: Rect| (r.origin.y, r.size.height);
+        Some(ScrollProgress {
+            scroller: frame.owner,
+            x: axis(frame.offset.x, across(port), across(reach), across(subject)),
+            y: axis(frame.offset.y, along(port), along(reach), along(subject)),
+        })
+    }
+
     /// A rectangle in the space of `fragment`, in the client's.
     pub fn client_rect(&self, fragment: &Fragment, rect: Rect) -> Rect {
         self.rect_within(fragment, rect, None)
@@ -618,6 +676,12 @@ impl<'a> Geometry<'a> {
             .map(|unit| unit.size.width.max(unit.size.height))
     }
 
+    /// Whether a box stays where it is when the page scrolls.
+    fn is_root_fixed(&self, f: &Fragment) -> bool {
+        f.style.stacking.position == PositionKind::Fixed
+            && f.containing_block == Some(self.tree.root)
+    }
+
     /// Maps from the document's space, so the boxes it reads are resolved, to
     /// the client or to the box `within`, before its transform.
     fn transform_within(
@@ -629,10 +693,6 @@ impl<'a> Geometry<'a> {
         let mut transform = Transform3D::<f32>::identity();
         let flatten = |transform: &mut Transform3D<f32>| {
             (transform.m13, transform.m23, transform.m33, transform.m43) = (0.0, 0.0, 1.0, 0.0);
-        };
-        let root_fixed = |f: &Fragment| {
-            f.style.stacking.position == PositionKind::Fixed
-                && f.containing_block == Some(self.tree.root)
         };
         for (index, item) in std::iter::once(fragment)
             .chain(self.ancestors(fragment))
@@ -687,7 +747,7 @@ impl<'a> Geometry<'a> {
             }
             let sticky = self.sticky(item);
             transform = transform.then_translate(euclid::vec3(sticky.x, sticky.y, 0.0));
-            if root_fixed(item) {
+            if self.is_root_fixed(item) {
                 break;
             }
         }

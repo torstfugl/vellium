@@ -123,7 +123,7 @@ block inside. The background, border and shadow of a letter only show when it fl
 
 ## Web APIs
 
-vellium-dom defines 393 of the 1,015 interfaces, functions and
+vellium-dom defines 398 of the 1,015 interfaces, functions and
 objects that the reference Chromium has on `window` (see
 [§11 Web APIs and libraries](architecture.md#11-web-apis-and-libraries)).
 
@@ -142,15 +142,15 @@ and the full list follows it.
 | --- | ---: | ---: | ---: |
 | [DOM](#dom) | 100 | 76 | 24 |
 | [Events](#events) | 38 | 26 | 12 |
-| [CSSOM](#cssom) | 79 | 38 | 41 |
+| [CSSOM](#cssom) | 79 | 41 | 38 |
 | [Geometry](#geometry) | 22 | 22 | 0 |
-| [Timing](#timing) | 71 | 37 | 34 |
+| [Timing](#timing) | 71 | 39 | 32 |
 | [Network, storage](#network-storage) | 107 | 57 | 50 |
 | [Graphics, media](#graphics-media) | 325 | 94 | 231 |
 | [Forms, editing](#forms-editing) | 30 | 24 | 6 |
 | [Window and navigation](#window-and-navigation) | 51 | 12 | 39 |
 | [Device and platform](#device-and-platform) | 192 | 7 | 185 |
-| **All** | **1,015** | **393** | **622** |
+| **All** | **1,015** | **398** | **617** |
 
 The runtime also leaves `__vellium`, its internal host bindings, on the global, and keeps the API
 of [native modules](native-modules.md) under a symbol rather than a name.
@@ -192,13 +192,13 @@ with the GlobalShortcuts portal.
 
 ### CSSOM
 
-**Defined (38):** `CSS`, `CSSAnimation`, `CSSConditionRule`, `CSSContainerRule`, `CSSCounterStyleRule`, `CSSFontFaceRule`, `CSSGroupingRule`, `CSSImportRule`, `CSSKeyframeRule`, `CSSKeyframesRule`, `CSSLayerBlockRule`, `CSSLayerStatementRule`, `CSSMediaRule`, `CSSNamespaceRule`, `CSSNestedDeclarations`, `CSSPropertyRule`, `CSSRule`, `CSSRuleList`, `CSSScopeRule`, `CSSStartingStyleRule`, `CSSStyleDeclaration`, `CSSStyleRule`, `CSSStyleSheet`, `CSSSupportsRule`, `CSSTransition`, `FontFace`, `FontFaceSet`, `FontFaceSetLoadEvent`, `getComputedStyle()`, `Highlight`, `HighlightRegistry`, `matchMedia()`, `MediaList`, `MediaQueryList`, `MediaQueryListEvent`, `StyleSheet`, `StyleSheetList`, `WebKitCSSMatrix`.
+**Defined (41):** `CSS`, `CSSAnimation`, `CSSConditionRule`, `CSSContainerRule`, `CSSCounterStyleRule`, `CSSFontFaceRule`, `CSSGroupingRule`, `CSSImportRule`, `CSSKeyframeRule`, `CSSKeyframesRule`, `CSSLayerBlockRule`, `CSSLayerStatementRule`, `CSSMediaRule`, `CSSNamespaceRule`, `CSSNestedDeclarations`, `CSSNumericValue`, `CSSPropertyRule`, `CSSRule`, `CSSRuleList`, `CSSScopeRule`, `CSSStartingStyleRule`, `CSSStyleDeclaration`, `CSSStyleRule`, `CSSStyleSheet`, `CSSStyleValue`, `CSSSupportsRule`, `CSSTransition`, `CSSUnitValue`, `FontFace`, `FontFaceSet`, `FontFaceSetLoadEvent`, `getComputedStyle()`, `Highlight`, `HighlightRegistry`, `matchMedia()`, `MediaList`, `MediaQueryList`, `MediaQueryListEvent`, `StyleSheet`, `StyleSheetList`, `WebKitCSSMatrix`.
 
-**Not defined (41):** `CSS…` (38), `styleMedia`, `StylePropertyMap`, `StylePropertyMapReadOnly`.
+**Not defined (38):** `CSS…` (35), `styleMedia`, `StylePropertyMap`, `StylePropertyMapReadOnly`.
 
 <details><summary>Every name not defined in CSSOM</summary>
 
-`CSSFontFeatureValuesRule`, `CSSFontPaletteValuesRule`, `CSSFunctionDeclarations`, `CSSFunctionDescriptors`, `CSSFunctionRule`, `CSSImageValue`, `CSSKeywordValue`, `CSSMarginRule`, `CSSMathClamp`, `CSSMathInvert`, `CSSMathMax`, `CSSMathMin`, `CSSMathNegate`, `CSSMathProduct`, `CSSMathSum`, `CSSMathValue`, `CSSMatrixComponent`, `CSSNumericArray`, `CSSNumericValue`, `CSSPageRule`, `CSSPerspective`, `CSSPositionTryDescriptors`, `CSSPositionTryRule`, `CSSPositionValue`, `CSSPseudoElement`, `CSSRotate`, `CSSScale`, `CSSSkew`, `CSSSkewX`, `CSSSkewY`, `CSSStyleValue`, `CSSTransformComponent`, `CSSTransformValue`, `CSSTranslate`, `CSSUnitValue`, `CSSUnparsedValue`, `CSSVariableReferenceValue`, `CSSViewTransitionRule`, `styleMedia`, `StylePropertyMap`, `StylePropertyMapReadOnly`
+`CSSFontFeatureValuesRule`, `CSSFontPaletteValuesRule`, `CSSFunctionDeclarations`, `CSSFunctionDescriptors`, `CSSFunctionRule`, `CSSImageValue`, `CSSKeywordValue`, `CSSMarginRule`, `CSSMathClamp`, `CSSMathInvert`, `CSSMathMax`, `CSSMathMin`, `CSSMathNegate`, `CSSMathProduct`, `CSSMathSum`, `CSSMathValue`, `CSSMatrixComponent`, `CSSNumericArray`, `CSSPageRule`, `CSSPerspective`, `CSSPositionTryDescriptors`, `CSSPositionTryRule`, `CSSPositionValue`, `CSSPseudoElement`, `CSSRotate`, `CSSScale`, `CSSSkew`, `CSSSkewX`, `CSSSkewY`, `CSSTransformComponent`, `CSSTransformValue`, `CSSTranslate`, `CSSUnparsedValue`, `CSSVariableReferenceValue`, `CSSViewTransitionRule`, `styleMedia`, `StylePropertyMap`, `StylePropertyMapReadOnly`
 
 </details>
 
@@ -208,13 +208,13 @@ with the GlobalShortcuts portal.
 
 ### Timing
 
-**Defined (37):** `Animation`, `AnimationEffect`, `AnimationPlaybackEvent`, `AnimationTimeline`, `BroadcastChannel`, `cancelAnimationFrame()`, `cancelIdleCallback()`, `clearInterval()`, `clearTimeout()`, `DocumentTimeline`, `IdleDeadline`, `KeyframeEffect`, `MessageChannel`, `MessageEvent`, `MessagePort`, `Performance`, `performance`, `PerformanceEntry`, `PerformanceLongTaskTiming`, `PerformanceMark`, `PerformanceMeasure`, `PerformanceObserver`, `PerformanceObserverEntryList`, `queueMicrotask()`, `requestAnimationFrame()`, `requestIdleCallback()`, `Scheduler`, `scheduler`, `Scheduling`, `setInterval()`, `setTimeout()`, `structuredClone()`, `TaskAttributionTiming`, `TaskController`, `TaskPriorityChangeEvent`, `TaskSignal`, `Worker`.
+**Defined (39):** `Animation`, `AnimationEffect`, `AnimationPlaybackEvent`, `AnimationTimeline`, `BroadcastChannel`, `cancelAnimationFrame()`, `cancelIdleCallback()`, `clearInterval()`, `clearTimeout()`, `DocumentTimeline`, `IdleDeadline`, `KeyframeEffect`, `MessageChannel`, `MessageEvent`, `MessagePort`, `Performance`, `performance`, `PerformanceEntry`, `PerformanceLongTaskTiming`, `PerformanceMark`, `PerformanceMeasure`, `PerformanceObserver`, `PerformanceObserverEntryList`, `queueMicrotask()`, `requestAnimationFrame()`, `requestIdleCallback()`, `Scheduler`, `scheduler`, `Scheduling`, `ScrollTimeline`, `setInterval()`, `setTimeout()`, `structuredClone()`, `TaskAttributionTiming`, `TaskController`, `TaskPriorityChangeEvent`, `TaskSignal`, `ViewTimeline`, `Worker`.
 
-**Not defined (34):** `AnimationTrigger`, `EventCounts`, `InteractionContentfulPaint`, `LargestContentfulPaint`, `LayoutShift`, `LayoutShiftAttribution`, `Observable`, `Performance…` (12), `Profiler`, `ScrollTimeline`, `SharedWorker`, `Subscriber`, `TimelineTrigger`, `TimelineTriggerRange`, `TimelineTriggerRangeList`, `ViewTimeline`, `ViewTransition`, `ViewTransitionTypeSet`, `VisibilityStateEntry`, `webkitCancelAnimationFrame()`, `webkitRequestAnimationFrame()`, `when()`, `Worklet`.
+**Not defined (32):** `AnimationTrigger`, `EventCounts`, `InteractionContentfulPaint`, `LargestContentfulPaint`, `LayoutShift`, `LayoutShiftAttribution`, `Observable`, `Performance…` (12), `Profiler`, `SharedWorker`, `Subscriber`, `TimelineTrigger`, `TimelineTriggerRange`, `TimelineTriggerRangeList`, `ViewTransition`, `ViewTransitionTypeSet`, `VisibilityStateEntry`, `webkitCancelAnimationFrame()`, `webkitRequestAnimationFrame()`, `when()`, `Worklet`.
 
 <details><summary>Every name not defined in Timing</summary>
 
-`AnimationTrigger`, `EventCounts`, `InteractionContentfulPaint`, `LargestContentfulPaint`, `LayoutShift`, `LayoutShiftAttribution`, `Observable`, `PerformanceElementTiming`, `PerformanceEventTiming`, `PerformanceLongAnimationFrameTiming`, `PerformanceNavigation`, `PerformanceNavigationTiming`, `PerformancePaintTiming`, `PerformanceResourceTiming`, `PerformanceScriptTiming`, `PerformanceServerTiming`, `PerformanceSoftNavigation`, `PerformanceTiming`, `PerformanceTimingConfidence`, `Profiler`, `ScrollTimeline`, `SharedWorker`, `Subscriber`, `TimelineTrigger`, `TimelineTriggerRange`, `TimelineTriggerRangeList`, `ViewTimeline`, `ViewTransition`, `ViewTransitionTypeSet`, `VisibilityStateEntry`, `webkitCancelAnimationFrame()`, `webkitRequestAnimationFrame()`, `when()`, `Worklet`
+`AnimationTrigger`, `EventCounts`, `InteractionContentfulPaint`, `LargestContentfulPaint`, `LayoutShift`, `LayoutShiftAttribution`, `Observable`, `PerformanceElementTiming`, `PerformanceEventTiming`, `PerformanceLongAnimationFrameTiming`, `PerformanceNavigation`, `PerformanceNavigationTiming`, `PerformancePaintTiming`, `PerformanceResourceTiming`, `PerformanceScriptTiming`, `PerformanceServerTiming`, `PerformanceSoftNavigation`, `PerformanceTiming`, `PerformanceTimingConfidence`, `Profiler`, `SharedWorker`, `Subscriber`, `TimelineTrigger`, `TimelineTriggerRange`, `TimelineTriggerRangeList`, `ViewTransition`, `ViewTransitionTypeSet`, `VisibilityStateEntry`, `webkitCancelAnimationFrame()`, `webkitRequestAnimationFrame()`, `when()`, `Worklet`
 
 </details>
 

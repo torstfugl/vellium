@@ -3,6 +3,7 @@
 import { escapeIdentifier } from "./css-identifier.js";
 import { DOMException } from "./events.js";
 import { Highlight, HighlightRegistry, highlights } from "./highlight.js";
+import { CSSNumericValue, CSSStyleValue, CSSUnitValue, unitFactories } from "./typed-values.js";
 
 type PropertyDefinition = { name: string; syntax?: string; inherits: boolean; initialValue?: string };
 type Host = {
@@ -38,7 +39,8 @@ export function installCSSNamespace(global: Record<PropertyKey, unknown>, host: 
       if (problem !== 0) throw new DOMException(refused + registrationErrors[problem], problem === REGISTERED ? "InvalidModificationError" : "SyntaxError");
     },
     highlights,
+    ...unitFactories,
     [Symbol.toStringTag]: "CSS",
   };
-  Object.assign(global, { Highlight, HighlightRegistry });
+  Object.assign(global, { Highlight, HighlightRegistry, CSSStyleValue, CSSNumericValue, CSSUnitValue });
 }

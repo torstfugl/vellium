@@ -4,10 +4,17 @@ import { Element } from "../document.js";
 import { DOMException, EventTarget } from "../events.js";
 import { reflectedEvent } from "../handlers.js";
 import { Settler } from "../streams/common.js";
-import { AnimationEffect, effectState, isRelevant, KeyframeEffect, propertiesOf } from "./effect.js";
+import { CSSNumericValue, CSSUnitValue } from "../typed-values.js";
+import { AnimationEffect, effectState, fit, isRelevant, KeyframeEffect, propertiesOf, shownTime, TINY, WHOLE } from "./effect.js";
+import { follower, rangeEnd, rangeOn, ScrollTimeline, snapshotOf } from "./scroll-timeline.js";
+import type { RangeEnd } from "./scroll-timeline.js";
 import { AnimationTimeline, clock, documentTimeline } from "./timeline.js";
 
-export type Time = { start: number | null; hold: number | null; rate: number };
+export type Time = {
+  start: number | null; hold: number | null; rate: number;
+  /** Whether an effect that ends at this time still applies. */
+  atEdge?: boolean;
+};
 
 /** Shows an animation's effect in the engine. `natural` tells the passing of time from a change by script. */
 export type Renderer = {
@@ -21,8 +28,19 @@ export type Renderer = {
 
 declare const queueMicrotask: (callback: () => void) => void;
 
-function time(value: unknown, what: string): number | null {
+/** A time from script. A scroll timeline takes percentages, and the clock what is none. */
+function time(value: unknown, what: string, isProgress: boolean): number | null {
   if (value === null) return null;
+  if (isProgress) {
+    if (value instanceof CSSUnitValue && value.unit === "percent") return value.value / 100 * WHOLE;
+    throw new TypeError(`Invalid ${what}. Setting ${what} using absolute time values is not supported for progress based animations.`);
+  }
+  if (value instanceof CSSNumericValue) {
+    if (!(value instanceof CSSUnitValue) || !["number", "ms", "s"].includes(value.unit)) {
+      throw new TypeError(`Invalid ${what}. CSSNumericValue must be either a number or a time value for time based animations.`);
+    }
+    return value.unit === "number" ? value.value : value.to("ms").value;
+  }
   const number = Number(value);
   if (!Number.isFinite(number)) throw new TypeError(`${what} must be a finite number or null`);
   return number;
@@ -41,6 +59,13 @@ export let replaceCovered: (target: Element) => void;
 export class Animation extends EventTarget {
   #effect: AnimationEffect | null = null;
   #timeline: AnimationTimeline | null;
+  readonly #range: [RangeEnd, RangeEnd] = ["normal", "normal"];
+  /** The range on a scroll timeline, in its time. */
+  #bounds: readonly [from: number, to: number] = [0, WHOLE];
+  /** The scroll offsets of the timeline that the times go by. */
+  #whole: readonly [number, number] = [0, 0];
+  /** Whether the start time follows the range, until script sets a time. */
+  #aligned = false;
   #start: number | null = null;
   #hold: number | null = null;
   #rate = 1;
@@ -81,15 +106,56 @@ export class Animation extends EventTarget {
   set timeline(timeline: AnimationTimeline | null) {
     if (timeline !== null && !(timeline instanceof AnimationTimeline)) throw new TypeError("timeline must be an AnimationTimeline or null");
     if (timeline === this.#timeline) return;
+    const state = this.playState, current = this.#time, was = this.#isProgress, end = this.#end;
+    const part = current === null ? null : end === 0 || end === Infinity ? 0 : current / end;
     this.#timeline = timeline;
-    if (this.#start !== null) this.#hold = null;
+    this.#fitRange();
+    if (this.#isProgress) {
+      follower.delete(this);
+      clock.moving.delete(this);
+      if (state !== "idle") {
+        this.#start = null;
+        this.#hold = part === null ? null : part * this.#end;
+        this.#aligned = true;
+        if (state !== "paused") {
+          this.#wait("play");
+          return;
+        }
+      }
+    } else if (was) {
+      this.#aligned = false;
+      if (part !== null) {
+        this.#hold = part * this.#end;
+        const now = this.#now;
+        if (state !== "paused" && this.#pending === null && now !== null && this.#rate !== 0) {
+          this.#start = now - this.#hold / this.#rate;
+          this.#hold = null;
+        }
+      }
+    } else if (this.#start !== null) {
+      this.#hold = null;
+    }
     this.#update(false);
+  }
+  get rangeStart(): RangeEnd { return shownEnd(this.#range[0]); }
+  set rangeStart(value: unknown) { this.#setRange(0, value); }
+  get rangeEnd(): RangeEnd { return shownEnd(this.#range[1]); }
+  set rangeEnd(value: unknown) { this.#setRange(1, value); }
+  #setRange(index: 0 | 1, value: unknown): void {
+    const next = rangeEnd(value, index === 0), same = isSameEnd(next, this.#range[index]);
+    this.#range[index] = next;
+    if (!this.#isProgress || same) return;
+    this.#aligned = true;
+    const starts = this.#start !== null;
+    if (starts) this.#play(true);
+    this.#fitRange();
+    if (!starts) this.#update(false);
   }
   get ready(): Promise<Animation> { return this.#ready.promise; }
   get finished(): Promise<Animation> { return this.#finished.promise; }
   /** How far the animation is through all its iterations, from 0 to 1. */
   get overallProgress(): number | null {
-    const current = this.currentTime, end = this.#end;
+    const current = this.#time, end = this.#end;
     if (this.#effect === null || current === null) return null;
     if (end === 0) return current < 0 ? 0 : 1;
     return end === Infinity ? 0 : Math.min(Math.max(current / end, 0), 1);
@@ -102,30 +168,40 @@ export class Animation extends EventTarget {
     if (effect !== null && !(effect instanceof AnimationEffect)) throw new TypeError("effect must be an AnimationEffect or null");
     if (effect === this.#effect) return;
     if (effect === null) this.#applyRate();
-    if (this.#effect !== null) effectState(this.#effect).owner = undefined;
+    if (this.#effect !== null) {
+      effectState(this.#effect).owner = undefined;
+      fit(this.#effect, null);
+    }
     const previous = effect === null ? undefined : effectState(effect).owner as Owner | undefined;
     if (previous !== undefined) previous.animation.effect = null;
     this.#effect = effect;
-    if (effect !== null) effectState(effect).owner = new Owner(this, () => this.#effectChanged());
+    if (effect !== null) effectState(effect).owner = new Owner(this, () => this.#time, () => this.#atEdge, () => this.#effectChanged());
+    this.#fitRange();
     this.#effectChanged();
   }
 
   get playState(): "idle" | "running" | "paused" | "finished" {
-    const current = this.currentTime;
+    const current = this.#time;
     if (current === null && this.#start === null && this.#pending === null) return "idle";
     if (this.#pending === "pause" || this.#start === null && this.#pending === null) return "paused";
     const rate = this.#nextRate ?? this.#rate;
-    if (current !== null && (rate > 0 && current >= this.#end || rate < 0 && current <= 0)) return "finished";
+    if (current !== null && (rate > 0 && current >= this.#end - this.#slack || rate < 0 && current <= this.#slack)) return "finished";
     return "running";
   }
 
-  get currentTime(): number | null { return this.#hold ?? this.#unheld(); }
-  set currentTime(value: number | null) {
-    value = time(value, "currentTime");
+  get #time(): number | null { return this.#hold ?? this.#unheld(); }
+  get #slack(): number { return this.#isProgress ? TINY : 0; }
+  get #isProgress(): boolean { return this.#timeline instanceof ScrollTimeline; }
+  #shown(value: number | null): number | CSSUnitValue | null { return value === null ? null : shownTime(value, this.#isProgress); }
+  get currentTime(): number | CSSUnitValue | null { return this.#shown(this.#time); }
+  set currentTime(given: number | CSSUnitValue | null) {
+    const value = time(given, "currentTime", this.#isProgress);
     if (value === null) {
-      if (this.currentTime !== null) throw new TypeError("currentTime cannot be cleared");
+      if (this.#time !== null) throw new TypeError("currentTime cannot be cleared");
       return;
     }
+    this.#aligned = false;
+    this.#fitRange();
     this.#seek(value);
     if (this.#pending === "pause") {
       this.#hold = value;
@@ -136,10 +212,12 @@ export class Animation extends EventTarget {
     this.#update(true);
   }
 
-  get startTime(): number | null { return this.#start; }
-  set startTime(value: number | null) {
-    value = time(value, "startTime");
-    const current = this.currentTime;
+  get startTime(): number | CSSUnitValue | null { return this.#shown(this.#start); }
+  set startTime(given: number | CSSUnitValue | null) {
+    const value = time(given, "startTime", this.#isProgress);
+    this.#aligned = false;
+    this.#fitRange();
+    const current = this.#time;
     this.#applyRate();
     this.#start = value;
     if (value === null) this.#hold = current;
@@ -153,9 +231,16 @@ export class Animation extends EventTarget {
     const rate = Number(value);
     if (!Number.isFinite(rate)) throw new TypeError("playbackRate must be a finite number");
     this.#nextRate = null;
-    const current = this.currentTime;
+    const current = this.#time, turns = rate < 0 !== this.#rate < 0;
     this.#rate = rate;
-    if (current !== null) this.currentTime = current;
+    if (this.#isProgress && this.#start !== null) {
+      // The place on the timeline stays, which only another direction swaps for the other end.
+      if (this.#aligned) this.#start = this.#alignment;
+      else if (turns) this.#start = this.#end - this.#start;
+      this.#update(false);
+    } else if (current !== null) {
+      this.currentTime = this.#shown(current);
+    }
   }
   updatePlaybackRate(value: number): void {
     const rate = Number(value), state = this.playState;
@@ -176,7 +261,15 @@ export class Animation extends EventTarget {
 
   play(): void { this.#play(true); }
   #play(rewind: boolean): void {
-    const current = this.currentTime, end = this.#end, rate = this.#nextRate ?? this.#rate;
+    if (this.#isProgress && rewind) {
+      this.#hold = this.#time;
+      this.#start = null;
+      this.#aligned = true;
+      this.#wait("play");
+      return;
+    }
+    this.#aligned = false;
+    const current = this.#time, end = this.#end, rate = this.#nextRate ?? this.#rate;
     let seek: number | null = null;
     if (rewind && rate >= 0 && (current === null || current < 0 || current >= end)) {
       seek = 0;
@@ -193,11 +286,12 @@ export class Animation extends EventTarget {
 
   pause(): void {
     if (this.#pending === "pause" || this.playState === "paused") return;
-    if (this.currentTime === null) {
+    if (this.#time === null) {
       if (this.#rate < 0 && this.#end === Infinity) {
         throw new DOMException("Cannot pause an infinite animation at its end", "InvalidStateError");
       }
-      this.#hold = this.#rate >= 0 ? 0 : this.#end;
+      if (this.#isProgress) this.#aligned = true;
+      else this.#hold = this.#rate >= 0 ? 0 : this.#end;
     }
     this.#wait("pause");
   }
@@ -209,6 +303,7 @@ export class Animation extends EventTarget {
       throw new DOMException("Cannot finish an animation that never ends", "InvalidStateError");
     }
     const limit = this.#rate > 0 ? end : 0;
+    this.#aligned = false;
     this.#seek(limit);
     if (this.#timeline !== null) this.#start ??= this.#now! - limit / this.#rate;
     if (this.#pending === "pause") this.#hold = null;
@@ -263,14 +358,17 @@ export class Animation extends EventTarget {
       throw new DOMException("The animation has no element with a style attribute", "NoModificationAllowedError");
     }
     if (!isRendered(target)) throw new DOMException("The target element is not rendered", "InvalidStateError");
-    const values = this.#renderer?.commit(effect, target, { start: null, hold: this.currentTime, rate: this.#rate }) ?? {};
+    const values = this.#renderer?.commit(effect, target, { start: null, hold: this.#time, rate: this.#rate }) ?? {};
     this.#render();
     for (const [name, value] of Object.entries(values)) (target as unknown as Styled).style.setProperty(name, value);
   }
 
   get [Symbol.toStringTag](): string { return "Animation"; }
 
-  get #now(): number | null { return this.#timeline?.currentTime ?? null; }
+  get #now(): number | null {
+    const timeline = this.#timeline;
+    return timeline instanceof ScrollTimeline ? snapshotOf(timeline).time : timeline?.currentTime as number | undefined ?? null;
+  }
   get #end(): number { return this.#effect === null ? 0 : effectState(this.#effect).resolved.endTime; }
   #unheld(): number | null {
     const now = this.#now;
@@ -287,6 +385,7 @@ export class Animation extends EventTarget {
   #wait(pending: "play" | "pause"): void {
     if (this.#pending === null) this.#ready = new Settler();
     this.#pending = pending;
+    if (this.#isProgress) follower.active = true;
     this.#update(false);
   }
   #applyRate(): void {
@@ -298,14 +397,47 @@ export class Animation extends EventTarget {
     this.#pending = null;
     this.#ready.resolve(this);
   }
+  /** Takes the range of the timeline as it is now, with the effect's times and the start that follow from it. */
+  #fitRange(): void {
+    const timeline = this.#timeline, isProgress = timeline instanceof ScrollTimeline;
+    const end = this.#end, current = this.#previous;
+    if (isProgress) this.#bounds = rangeOn(timeline, this.#range, this.#target);
+    if (this.#effect !== null) fit(this.#effect, isProgress ? this.#bounds[1] - this.#bounds[0] : null);
+    if (!isProgress) return;
+    const { time, whole } = snapshotOf(timeline), was = this.#whole;
+    this.#whole = whole;
+    // As in Chromium one without a place to start says so with 0.
+    if (time === null && this.#aligned && this.playState !== "idle") this.#start = 0;
+    if (this.#start === null || time === null || end === this.#end && was[0] === whole[0] && was[1] === whole[1]) return;
+    if (this.#aligned) {
+      this.#start = this.#alignment;
+      this.#previous = null;
+    } else if (current !== null && this.#rate !== 0 && end > 0) {
+      // A time that script gave stays the same part of the effect in another layout.
+      this.#previous = current / end * this.#end;
+      this.#start = time - this.#previous / this.#rate;
+      this.#hold = null;
+    }
+  }
+  get #atEdge(): boolean {
+    const time = this.#time, unheld = this.#unheld();
+    if (!this.#isProgress || time === null || unheld === null) return false;
+    // Backwards Chromium goes by where the range starts.
+    return this.#rate < 0 ? this.#now! <= WHOLE && Math.abs(this.#bounds[0] + time) < TINY : Math.abs(unheld - time) < TINY;
+  }
+  get #alignment(): number { return this.#bounds[this.#rate >= 0 ? 0 : 1]; }
   #advance(): void {
+    if (this.#isProgress) this.#fitRange();
     const now = this.#now;
     if (this.#pending !== null && now !== null) {
-      const current = this.currentTime;
+      const current = this.#time;
       this.#applyRate();
       if (this.#pending === "pause") {
-        this.#hold = current;
+        this.#hold = current ?? (now - this.#alignment) * this.#rate;
         this.#start = null;
+      } else if (this.#aligned) {
+        this.#start = this.#alignment;
+        this.#hold = this.#previous = null;
       } else if (current !== null) {
         this.#start = this.#rate === 0 ? now : now - current / this.#rate;
         this.#hold = this.#rate === 0 ? current : null;
@@ -317,19 +449,19 @@ export class Animation extends EventTarget {
 
   /** Web Animations' "update an animation's finished state". */
   #update(seeked: boolean, sync = false, natural = false): void {
-    const current = seeked ? this.currentTime : this.#unheld();
+    const current = seeked ? this.#time : this.#unheld();
     if (current !== null && this.#start !== null && this.#pending === null) {
       const end = this.#end;
-      if (this.#rate > 0 && current >= end) {
+      if (this.#rate > 0 && current >= end - this.#slack) {
         this.#hold = seeked ? current : Math.max(this.#previous ?? end, end);
-      } else if (this.#rate < 0 && current <= 0) {
-        this.#hold = seeked ? current : Math.min(this.#previous ?? 0, 0);
+      } else if (this.#rate < 0 && current <= this.#slack) {
+        this.#hold = seeked ? current : Math.min(this.#previous ?? (this.#isProgress ? current : 0), 0);
       } else if (this.#rate !== 0) {
         if (seeked && this.#hold !== null) this.#start = this.#now! - this.#hold / this.#rate;
         this.#hold = null;
       }
     }
-    this.#previous = this.currentTime;
+    this.#previous = this.#time;
     if (this.playState !== "finished") {
       if (this.#notified) {
         this.#finished = new Settler();
@@ -361,11 +493,21 @@ export class Animation extends EventTarget {
   /** Brings the frame clock and the engine up to date with the animation's state. */
   #render(natural = false): void {
     const state = this.playState;
-    if (this.#pending !== null || state === "running" && this.#end !== Infinity && this.#rate !== 0) clock.moving.add(this);
+    const isProgress = this.#isProgress;
+    if (isProgress) {
+      if (state === "idle") follower.delete(this);
+      else follower.add(this);
+    } else if (this.#pending !== null || state === "running" && this.#end !== Infinity && this.#rate !== 0) clock.moving.add(this);
     else clock.moving.delete(this);
     const effect = this.#effect, target = this.#target;
     if (target === null || !(effect instanceof KeyframeEffect)) {
       this.#renderer?.hide(natural, false);
+    } else if (isProgress && state !== "idle") {
+      // It applies again when the timeline goes back.
+      clock.attach(target, this);
+      const hold = this.#time;
+      if (hold === null) this.#renderer?.hide(natural, false);
+      else this.#renderer?.show(effect, target, { start: null, hold, rate: this.#rate, atEdge: this.#atEdge }, natural, false);
     } else if (this.#replaceState === "removed" || !isRelevant(effect)) {
       clock.detach(target, this);
       this.#renderer?.hide(natural, state === "finished");
@@ -381,7 +523,7 @@ export class Animation extends EventTarget {
     const ordered = [...clock.animationsOf(target)].sort((a, b) => b.#order - a.#order);
     for (const animation of ordered) {
       const effect = animation.#effect;
-      if (animation.playState !== "finished" || animation.#replaceState === "removed" || !(effect instanceof KeyframeEffect)) continue;
+      if (animation.playState !== "finished" || animation.#replaceState === "removed" || !(effect instanceof KeyframeEffect) || animation.#isProgress) continue;
       const names = propertiesOf(effect), pseudo = effect.pseudoElement ?? "", later = covered.get(pseudo) ?? new Set();
       if (animation.#replaceState === "active" && later.size !== 0 &&
           Object.getPrototypeOf(animation) === Animation.prototype && [...names].every(name => later.has(name))) {
@@ -394,6 +536,12 @@ export class Animation extends EventTarget {
   }
 }
 for (const type of ["finish", "cancel", "remove"]) reflectedEvent(Animation.prototype, type);
+
+function isSameEnd(a: RangeEnd, b: RangeEnd): boolean {
+  if (a === "normal" || b === "normal") return a === b;
+  return a.rangeName === b.rangeName && a.offset.value === b.offset.value && a.offset.unit === b.offset.unit;
+}
+function shownEnd(end: RangeEnd): RangeEnd { return end === "normal" ? end : { rangeName: end.rangeName, offset: new CSSUnitValue(end.offset.value, end.offset.unit) }; }
 
 type Styled = { style: { setProperty(name: string, value: string): void } };
 type Window = { getComputedStyle(element: Element): { display: string } };
@@ -410,7 +558,8 @@ function isRendered(target: Element): boolean {
 }
 
 class Owner {
-  constructor(readonly animation: Animation, readonly effectChanged: () => void) {}
-  get localTime(): number | null { return this.animation.currentTime; }
+  constructor(readonly animation: Animation, readonly time: () => number | null, readonly edge: () => boolean, readonly effectChanged: () => void) {}
+  get localTime(): number | null { return this.time(); }
+  get atEdge(): boolean { return this.edge(); }
   get playbackRate(): number { return this.animation.playbackRate; }
 }

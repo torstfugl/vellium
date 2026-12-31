@@ -9,6 +9,7 @@ import { CSSAnimation, CSSTransition, runningCssAnimations } from "./css.js";
 import { AnimationEffect, KeyframeEffect, pseudoSelector } from "./effect.js";
 import { ScriptRenderer } from "./engine.js";
 import { setSupports } from "./keyframes.js";
+import { installScrollTimelines, ScrollTimeline, ViewTimeline } from "./scroll-timeline.js";
 import { AnimationPlaybackEvent, AnimationTimeline, clock, DocumentTimeline, documentTimeline } from "./timeline.js";
 
 /** The part of installTiming's result that runs the frame's animation update. */
@@ -29,15 +30,18 @@ function animationsIn(document: Document): Animation[] {
 export function installAnimations(global: Record<PropertyKey, unknown>, document: Document, frames: Frames): void {
   frames.setFrameClock({ get active() { return clock.active; }, frame: time => clock.frame(time, advance, replaceCovered), rendered: () => clock.rendered(advance) });
   setRenderer(() => new ScriptRenderer());
+  installScrollTimelines(document);
   // The CSS namespace is installed after this.
   setSupports((property, value) => (global.CSS as { supports(property: string, value: string): boolean } | undefined)?.supports(property, value) ?? true);
 
   const define = (prototype: object, name: string, value: unknown) =>
     Object.defineProperty(prototype, name, { value, configurable: true, writable: true });
   define(Element.prototype, "animate", function animate(this: Element, keyframes: unknown, options?: unknown) {
-    const settings = typeof options === "object" && options !== null ? options as { id?: string; timeline?: AnimationTimeline | null } : {};
+    const settings = typeof options === "object" && options !== null ? options as { id?: string; timeline?: AnimationTimeline | null; rangeStart?: unknown; rangeEnd?: unknown } : {};
     const effect = new KeyframeEffect(this, keyframes, options as number);
     const animation = new Animation(effect, settings.timeline === undefined ? documentTimeline : settings.timeline);
+    if (settings.rangeStart !== undefined) animation.rangeStart = settings.rangeStart;
+    if (settings.rangeEnd !== undefined) animation.rangeEnd = settings.rangeEnd;
     if (settings.id !== undefined) animation.id = settings.id;
     animation.play();
     return animation;
@@ -59,6 +63,6 @@ export function installAnimations(global: Record<PropertyKey, unknown>, document
   define(ShadowRoot.prototype, "getAnimations", inTree);
   Object.defineProperty(document, "timeline", { value: documentTimeline, configurable: true, enumerable: true });
   Object.assign(global, {
-    Animation, AnimationEffect, KeyframeEffect, AnimationTimeline, DocumentTimeline, AnimationPlaybackEvent, CSSTransition, CSSAnimation,
+    Animation, AnimationEffect, KeyframeEffect, AnimationTimeline, DocumentTimeline, ScrollTimeline, ViewTimeline, AnimationPlaybackEvent, CSSTransition, CSSAnimation,
   });
 }
