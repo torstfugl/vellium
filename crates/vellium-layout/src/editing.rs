@@ -21,8 +21,9 @@ pub(crate) struct Field {
     pub positions: TextPositions,
     pub layout: Arc<Layout<TextBrush>>,
     pub font: Option<LineCaret>,
-    /// How far a textarea has room for its text.
-    pub room: Option<f32>,
+    /// How far the field has room for its text.
+    pub room: f32,
+    pub single_line: bool,
 }
 
 impl Field {
@@ -38,11 +39,14 @@ impl Field {
     pub fn fit(&self, caret: Rect) -> Rect {
         let fitted = self.font.map(|font| fit_caret(&self.layout, caret, font));
         let mut caret = fitted.unwrap_or(caret);
-        if let Some(room) = self.room.filter(|room| caret.max_x() > *room) {
+        if caret.max_x() > self.room {
             // As in Chromium, one at the end of the longest line is in the line,
             // since nothing scrolls past that.
-            let ends = self.layout.lines().map(|line| line_end(&line));
-            let end = ends.fold(room, f32::max);
+            let ends = self.layout.lines().map(|line| match self.single_line {
+                true => line_end(&line).round(),
+                false => line_end(&line),
+            });
+            let end = ends.fold(self.room, f32::max);
             caret.origin.x = caret.origin.x.min(end - caret.size.width);
         }
         place(self.origin, caret)
@@ -179,12 +183,18 @@ pub(crate) fn overflow(
         } else {
             (x, origin.x + line_end(&line))
         };
-        if single_line || line_start < port.origin.x - LEAST {
+        if single_line && !layout.is_rtl() || line_start < port.origin.x - LEAST && !single_line {
             start = start.min(line_start);
         }
         if single_line {
-            // A caret at the end needs room.
-            end = end.max(line_end + 1.0);
+            // Chromium rounds the width. A caret at the end is in it.
+            let width = (line_end - line_start).round();
+            if layout.is_rtl() {
+                start = start.min(line_end - width);
+                end = end.max(line_end);
+            } else {
+                end = end.max(line_start + width);
+            }
         } else if line_end > port.max_x() + LEAST {
             end = end.max(line_end);
         }

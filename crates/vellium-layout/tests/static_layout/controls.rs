@@ -208,6 +208,48 @@ fn paints_preedit_and_selection_and_round_trips_utf16_positions() {
     );
 }
 
+/// The numbers of Chromium, which counts no room for the caret.
+#[test]
+fn a_field_scrolls_as_far_as_its_text() {
+    let mut fixture = Fixture::new(
+        "@font-face { font-family: Sans; src: url(/sans.woff2) }
+         body { margin: 0 }
+         input { width: 100px; padding: 0; border: 0; font: 16px Sans }",
+    );
+    let cases = [
+        ("a long line of text that does not fit in there", 293.0),
+        ("abcdefghijklmnop", 125.0),
+        ("WWWWWWWWWWWW", 181.0),
+        ("iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii", 124.0),
+        ("the quick brown fox jumps", 185.0),
+        ("Hello, wide world! 0123456789", 219.0),
+        ("fits", 100.0),
+    ];
+    let fields = cases.map(|(value, _)| fixture.element(BODY, "input", &[("value", value)]));
+    let pack = fixture.pack_with_assets(&[("/sans.woff2", 5, super::inline_tests::SANS)]);
+    let (send, _updates) = resource_channel();
+    let url = "https://app.test/index.html".parse().unwrap();
+    let mut engine = StaticDocument::from_pack(&pack, url, send).unwrap();
+    let mut journal = decoder(&pack);
+    for (field, (value, width)) in fields.into_iter().zip(cases) {
+        let end = value.len() as u32;
+        let mut writer = BatchWriter::new();
+        (writer.record(Opcode::SetSelection, 0, field, end, end)).unwrap();
+        (writer.record(Opcode::Focus, 0, field, FOCUS_PREVENT_SCROLL, 0)).unwrap();
+        apply(&mut engine, &mut journal, writer);
+        let last = caret(&mut engine, field, end);
+        let input = box_fragment(engine.snapshot().0, field);
+        let scroll = input.scroll.as_deref().unwrap();
+        assert_eq!(scroll.content.size.width, width, "{value}");
+        // It scrolls to its end, where the caret still shows.
+        assert_eq!(scroll.offset.x, width - 100.0, "{value}");
+        assert!(
+            last.max_x() <= scroll.scrollport.max_x() + 0.01,
+            "{value}: {last:?}"
+        );
+    }
+}
+
 #[test]
 fn reveals_the_caret_in_scrolled_inputs_and_wrapped_textareas() {
     let mut fixture = Fixture::new(
