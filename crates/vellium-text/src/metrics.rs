@@ -14,6 +14,7 @@ use parley::{FontContext, FontFamilyName, fontique};
 use skrifa::{
     FontRef, MetadataProvider,
     instance::{LocationRef, NormalizedCoord, Size},
+    metrics::Metrics,
     outline::{DrawSettings, OutlinePen},
     raw::types::Tag,
 };
@@ -143,7 +144,7 @@ impl FontMetricsSource {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn with_primary_font<T>(
         &self,
         font: &Font,
@@ -423,6 +424,24 @@ fn coordinates(
     axes.location(settings).coords().to_vec()
 }
 
+/// The metrics of a font, with the lines that shaped text has too.
+pub(crate) fn font_metrics<'a>(
+    font: &FontRef<'a>,
+    size: Size,
+    location: impl Into<LocationRef<'a>>,
+) -> Metrics {
+    let mut metrics = font.metrics(size, location);
+    let table = |tag: &[u8; 4]| Some(font.table_data(Tag::new(tag))?.as_bytes());
+    if cfg!(windows)
+        && let Some(lines) = parley_engine::FontMetrics::win_lines(table)
+    {
+        let scale = size.linear_scale(metrics.units_per_em);
+        [metrics.ascent, metrics.descent, metrics.leading] = lines.map(|line| line * scale);
+        metrics.descent = -metrics.descent;
+    }
+    metrics
+}
+
 impl Unscaled {
     /// The metrics Chromium reads through Skia: OS/2 `sxHeight` and
     /// `sCapHeight` when nonzero, else the top of the "x" and "H" glyphs'
@@ -434,7 +453,7 @@ impl Unscaled {
         };
         let location = LocationRef::new(&primary.coords);
         let em = Size::new(1.0);
-        let metrics = font.metrics(em, location);
+        let metrics = font_metrics(&font, em, location);
         let glyphs = font.glyph_metrics(em, location);
         let charmap = font.charmap();
         let advance = |ch| glyphs.advance_width(charmap.map(ch)?);
@@ -559,6 +578,31 @@ mod tests {
             assert_eq!(metrics.ic_width, None);
         }
         assert!((read(&naskh[..]).ascent * 13.0 - 13.897).abs() < 0.01);
+    }
+
+    #[test]
+    fn lines_of_directwrite_come_from_the_windows_metrics() {
+        // Those of Consolas.
+        let lines = |selection: u16, win: [u16; 2]| {
+            let mut os2 = vec![0; 78];
+            os2[62..64].copy_from_slice(&selection.to_be_bytes());
+            os2[74..76].copy_from_slice(&win[0].to_be_bytes());
+            os2[76..78].copy_from_slice(&win[1].to_be_bytes());
+            let mut hhea = vec![0; 36];
+            for (at, value) in [(4, 1521_i16), (6, -527), (8, 350)] {
+                hhea[at..at + 2].copy_from_slice(&value.to_be_bytes());
+            }
+            parley_engine::FontMetrics::win_lines(|tag| match tag {
+                b"OS/2" => Some(&os2),
+                b"hhea" => Some(&hhea),
+                _ => None,
+            })
+        };
+        assert_eq!(lines(0x40, [1884, 514]), Some([1884.0, 514.0, 0.0]));
+        assert_eq!(lines(0x40, [1500, 500]), Some([1500.0, 500.0, 398.0]));
+        assert_eq!(lines(0xc0, [1884, 514]), None);
+        assert_eq!(lines(0x40, [0, 0]), None);
+        assert_eq!(parley_engine::FontMetrics::win_lines(|_| None), None);
     }
 
     fn font(families: &[&str]) -> Font {

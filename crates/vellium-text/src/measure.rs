@@ -18,7 +18,7 @@ use vellium_types::{
     render::FontInstanceId,
 };
 
-use crate::{Fonts, TextBrush};
+use crate::{Fonts, TextBrush, metrics::font_metrics};
 
 #[derive(Clone, Copy, Debug)]
 pub struct ControlMetrics {
@@ -75,7 +75,7 @@ struct CanvasFontMetrics {
 
 impl CanvasFontMetrics {
     fn new(font: &FontRef<'_>, px: f32, coords: &[NormalizedCoord], canvas: bool) -> Self {
-        let metrics = font.metrics(Size::new(px), coords);
+        let metrics = font_metrics(font, Size::new(px), coords);
         let ascent = metrics.ascent;
         let descent = metrics.descent.abs();
         // Blink's Canvas font cache requests fractional metrics for tiny
@@ -303,7 +303,7 @@ fn control_metrics_from_font(
         };
         (ascent, descent)
     };
-    let line = font.metrics(font_size, coords);
+    let line = font_metrics(font, font_size, coords);
     let (line_ascent, line_descent) = rounded(&line);
 
     // Chromium lays out in device pixels, so character widths come from the
@@ -318,7 +318,7 @@ fn control_metrics_from_font(
     } else {
         zero_width
     };
-    let metrics = font.metrics(size, coords);
+    let metrics = font_metrics(font, size, coords);
     // Scale the advance from font units: a scaled lookup rounds it to 1/64.
     let glyph_metrics = font.glyph_metrics(Size::unscaled(), coords);
     let x_width = font
@@ -576,7 +576,7 @@ impl Fonts {
             .map(|coord| NormalizedCoord::from_bits(coord.to_bits()))
             .collect();
         let metrics = CanvasFontMetrics::new(&font, run.font_size(), &coords, true);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         let metrics = self
             .primary_canvas_font_metrics(css, run.font_size())
             .unwrap_or(metrics);
@@ -689,7 +689,7 @@ impl Fonts {
             crate::style(NodeId::NONE, css)
         };
         style.word_spacing = request.word_spacing;
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         let primary_metrics = canvas
             .then(|| self.primary_canvas_font_metrics(css, style.font_size))
             .flatten();
@@ -729,7 +729,7 @@ impl Fonts {
             if first {
                 first = false;
                 let metrics = CanvasFontMetrics::new(&font, run.font_size(), coords, canvas);
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", windows))]
                 let metrics = primary_metrics.unwrap_or(metrics);
                 result.font_ascent = f64::from(metrics.ascent);
                 result.font_descent = f64::from(metrics.descent);
@@ -785,7 +785,7 @@ impl Fonts {
 
     // Blink bases Canvas font metrics and alignment on the primary face,
     // even when some or all of the glyphs came from a fallback face.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     fn primary_canvas_font_metrics(
         &self,
         css: &ComputedValues,

@@ -83,11 +83,7 @@ impl FontMetrics {
         let font_ref =
             skrifa::FontRef::from_index(font.font.data.as_ref(), font.font.index).ok()?;
         let location = location(&font_ref, font, variations);
-        let metrics = skrifa::metrics::Metrics::new(
-            &font_ref,
-            skrifa::prelude::Size::new(font_size),
-            &location,
-        );
+        let metrics = face_metrics(&font_ref, font_size, &location);
         Some(Self::from_face_metrics(&font_ref, &metrics, font_size))
     }
 
@@ -99,13 +95,26 @@ impl FontMetrics {
     ) -> (f32, Self) {
         let font_ref =
             skrifa::FontRef::from_index(font.font.data.as_ref(), font.font.index).unwrap();
-        let metrics = skrifa::metrics::Metrics::new(
-            &font_ref,
-            skrifa::prelude::Size::new(font_size),
-            normalized_coords,
-        );
+        let metrics = face_metrics(&font_ref, font_size, normalized_coords);
         let font_metrics = Self::from_face_metrics(&font_ref, &metrics, font_size);
         (metrics.units_per_em as f32, font_metrics)
+    }
+
+    /// The ascent, descent and line gap of a font in its units as `DirectWrite` has them, from
+    /// its `OS/2` and `hhea` tables. `None` for a font that asks for its typographic metrics.
+    pub fn win_lines<'a>(table: impl Fn(&[u8; 4]) -> Option<&'a [u8]>) -> Option<[f32; 3]> {
+        const USE_TYPO_METRICS: u16 = 1 << 7;
+        let (os2, hhea) = (table(b"OS/2")?, table(b"hhea")?);
+        let read = |table: &[u8], at: usize| Some([*table.get(at)?, *table.get(at + 1)?]);
+        let unsigned = |at| read(os2, at).map(u16::from_be_bytes);
+        let signed = |at| read(hhea, at).map(|bytes| f32::from(i16::from_be_bytes(bytes)));
+        let [ascent, descent] = [unsigned(74)?, unsigned(76)?].map(f32::from);
+        if unsigned(62)? & USE_TYPO_METRICS != 0 || ascent + descent == 0. {
+            return None;
+        }
+        // What the line of `hhea` has above the other two.
+        let line = signed(4)? - signed(6)? + signed(8)?;
+        Some([ascent, descent, (line - ascent - descent).max(0.)])
     }
 
     /// The advance of a space in the font at this size.
@@ -659,6 +668,25 @@ impl ShapedText {
             hyphen: hyphen.flatten(),
         });
     }
+}
+
+/// The metrics of a font. Chromium has the height of lines from `DirectWrite` on Windows.
+fn face_metrics<'a>(
+    font: &skrifa::FontRef<'a>,
+    font_size: f32,
+    location: impl Into<skrifa::instance::LocationRef<'a>>,
+) -> skrifa::metrics::Metrics {
+    let size = skrifa::prelude::Size::new(font_size);
+    let mut metrics = skrifa::metrics::Metrics::new(font, size, location);
+    let table = |tag: &[u8; 4]| Some(font.table_data(skrifa::Tag::new(tag))?.as_bytes());
+    if cfg!(windows)
+        && let Some(lines) = FontMetrics::win_lines(table)
+    {
+        let scale = size.linear_scale(metrics.units_per_em);
+        [metrics.ascent, metrics.descent, metrics.leading] = lines.map(|line| line * scale);
+        metrics.descent = -metrics.descent;
+    }
+    metrics
 }
 
 /// Where a font instance is on the axes of its font.

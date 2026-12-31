@@ -120,6 +120,9 @@ mod theme_cost;
 mod transform_overflow_tests;
 #[path = "static_layout/web_animations.rs"]
 mod web_animation_tests;
+#[cfg(windows)]
+#[path = "static_layout/windows_fonts.rs"]
+mod windows_font_tests;
 
 #[cfg(not(target_os = "linux"))]
 #[path = "font_warning.rs"]

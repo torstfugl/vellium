@@ -10,6 +10,9 @@ shaped runs and primary-font metrics for spans with no shaped run.
 The adjustment follows Chromium 159.0.8154.6's `AscentDescentWithHacks`
 in `third_party/blink/renderer/platform/fonts/font_metrics.cc`.
 
+On Windows the ascent, descent and line gap of all fonts are those of DirectWrite, as in
+Chromium: `FontMetrics::win_lines` reads them.
+
 `LineBreakContext` also has the byte offset of the potential break. Vellium
 marks the edges of padded inline boxes with inline objects, and lines may not
 wrap between such an edge and what is in the box. The characters around it do
