@@ -114,7 +114,7 @@ pub struct Document {
     queried: RefCell<QueriedStyles>,
 }
 
-type QueriedStyles = HashMap<(NodeId, Option<PseudoElement>), Arc<ComputedValues>>;
+type QueriedStyles = HashMap<(NodeId, Option<PseudoElement>), Option<Arc<ComputedValues>>>;
 
 /// A range that `::highlight(name)` styles.
 #[derive(Clone, Copy, Debug, PartialEq)]

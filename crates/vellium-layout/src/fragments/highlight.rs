@@ -26,7 +26,7 @@ use super::{Emitter, text_line::Line};
 use crate::{
     paint,
     text_flow::{
-        FlowId, PieceHeight,
+        FlowId, LineStops, PieceHeight,
         selection::{SelectionRange, SelectionSpan},
     },
 };
@@ -467,6 +467,7 @@ impl Emitter<'_, '_> {
         let mut spaces = HashMap::new();
         for (id, spans) in wanted {
             let mut lines = BTreeMap::<FragmentId, Vec<Piece>>::new();
+            let mut stops = LineStops::default();
             for span in &spans {
                 let height = if span.order == SELECTION {
                     PieceHeight::Line
@@ -474,15 +475,15 @@ impl Emitter<'_, '_> {
                     PieceHeight::Font
                 };
                 let bytes = span.bytes.clone();
-                self.out
-                    .flows
-                    .pieces(id, bytes, span.object, height, &mut |line, rect| {
-                        if rect.size.width > 0. {
-                            lines.entry(line).or_default().push(span.piece(rect));
-                        }
-                    });
+                let mut push = |line, rect: Rect| {
+                    if rect.size.width > 0. {
+                        lines.entry(line).or_default().push(span.piece(rect));
+                    }
+                };
+                let flows = &self.out.flows;
+                flows.pieces(id, bytes, span.object, height, &mut stops, &mut push);
             }
-            for (line, piece) in self.selected_breaks(id, &spans, &mut spaces) {
+            for (line, piece) in self.selected_breaks(id, &spans, &mut stops, &mut spaces) {
                 let pieces = lines.entry(line).or_default();
                 // It usually widens the box of the text before it.
                 let beside = pieces.iter_mut().find(|text| text.goes_on_in(&piece));
@@ -512,6 +513,7 @@ impl Emitter<'_, '_> {
         &mut self,
         id: FlowId,
         spans: &[Span],
+        stops: &mut LineStops,
         spaces: &mut HashMap<[usize; 2], f32>,
     ) -> Vec<(FragmentId, Piece)> {
         let mut selected = spans.iter().filter(|span| span.order == SELECTION);
@@ -521,11 +523,9 @@ impl Emitter<'_, '_> {
         let last = selected.next_back().unwrap_or(first);
         let bytes = first.bytes.start..last.bytes.end;
         let mut ends = Vec::new();
-        self.out
-            .flows
-            .selected_breaks(id, bytes, last.goes_on, &mut |line, rect, rtl| {
-                ends.push((line, rect, rtl));
-            });
+        let mut push = |line, rect, rtl| ends.push((line, rect, rtl));
+        let flows = &self.out.flows;
+        flows.selected_breaks(id, bytes, last.goes_on, stops, &mut push);
         if ends.is_empty() {
             return Vec::new();
         }

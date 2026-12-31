@@ -5,7 +5,7 @@ use std::{cmp::Ordering, collections::BTreeSet, ops::Range};
 use vellium_mirror::Document;
 use vellium_types::{NodeId, Rect, fragment::FragmentId};
 
-use super::{Caret, Flow, FlowId, Flows, selectability};
+use super::{Caret, Flow, FlowId, Flows, LineStops, selectability};
 use crate::LayoutEngine;
 
 pub use vellium_types::engine::Affinity;
@@ -41,8 +41,9 @@ impl SelectionSpan<'_> {
 
     pub(crate) fn pieces(&self, push: &mut impl FnMut(FragmentId, Rect)) {
         let bytes = self.bytes.clone();
+        let stops = &mut LineStops::default();
         self.flow
-            .pieces(bytes, self.object, super::PieceHeight::Font, push);
+            .pieces(bytes, self.object, super::PieceHeight::Font, stops, push);
     }
 }
 

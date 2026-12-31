@@ -3177,16 +3177,17 @@ impl Document {
     }
 
     /// The style of `::selection` on an element, if a rule matches. It is kept
-    /// until the next change.
+    /// until the next change, and so is that there is none: each element in a
+    /// selection asks for those of all elements around it.
     pub fn selection_style(&self, id: NodeId, stylist: &Stylist) -> Option<Arc<ComputedValues>> {
         let pseudo = PseudoElement::Selection;
         let key = (id, Some(pseudo));
         if let Some(style) = self.queried.borrow().get(&key) {
-            return Some(style.clone());
+            return style.clone();
         }
-        let style = self.lazy_style(id, &pseudo, stylist)?;
+        let style = self.lazy_style(id, &pseudo, stylist);
         self.queried.borrow_mut().insert(key, style.clone());
-        Some(style)
+        style
     }
 
     /// The style of an element, also in a container that waits for its size.
@@ -3216,7 +3217,7 @@ impl Document {
             return known;
         }
         let key = (id, pseudo.copied());
-        if let Some(style) = self.queried.borrow().get(&key) {
+        if let Some(Some(style)) = self.queried.borrow().get(&key) {
             return Some(style.clone());
         }
         let style = match pseudo {
@@ -3226,7 +3227,7 @@ impl Document {
                 Some(styles.primary().clone())
             }
         }?;
-        self.queried.borrow_mut().insert(key, style.clone());
+        self.queried.borrow_mut().insert(key, Some(style.clone()));
         Some(style)
     }
 

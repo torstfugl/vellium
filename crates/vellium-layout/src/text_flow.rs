@@ -195,10 +195,11 @@ impl Flows {
         bytes: Range<usize>,
         object: bool,
         height: PieceHeight,
+        stops: &mut LineStops,
         push: &mut impl FnMut(FragmentId, Rect),
     ) {
         if let Some(flow) = self.flows.get(id.into()) {
-            flow.pieces(bytes, object, height, push);
+            flow.pieces(bytes, object, height, stops, push);
         }
     }
 
@@ -208,10 +209,11 @@ impl Flows {
         id: FlowId,
         bytes: Range<usize>,
         goes_on: bool,
+        stops: &mut LineStops,
         push: &mut impl FnMut(FragmentId, Rect, bool),
     ) {
         if let Some(flow) = self.flows.get(id.into()) {
-            flow.selected_breaks(bytes, goes_on, push);
+            flow.selected_breaks(bytes, goes_on, stops, push);
         }
     }
 
@@ -339,6 +341,7 @@ impl Flows {
                     start_byte..end_byte,
                     false,
                     PieceHeight::Font,
+                    &mut LineStops::default(),
                     &mut |_, rect| {
                         rects.push((flow.fragment, rect));
                     },
@@ -432,6 +435,27 @@ struct Stop {
     kind: StopKind,
 }
 
+/// The stops of a paragraph's lines, each line worked out when it is first asked
+/// for. A paragraph can have many highlighted parts on one line.
+#[derive(Default)]
+pub(crate) struct LineStops(Vec<Option<(Vec<Stop>, Vertical)>>);
+
+impl LineStops {
+    fn of(
+        &mut self,
+        flow: &Flow,
+        index: usize,
+        line: &Line<'_, TextBrush>,
+    ) -> (&[Stop], &Vertical) {
+        if self.0.len() <= index {
+            self.0.resize_with(index + 1, || None);
+        }
+        let (stops, vertical) =
+            self.0[index].get_or_insert_with(|| (flow.stops(index, line), Vertical::new(line)));
+        (stops, vertical)
+    }
+}
+
 impl Flow {
     /// The nodes its text is from, each once for a run of its sources.
     pub fn texts(&self) -> impl Iterator<Item = NodeId> + '_ {
@@ -523,6 +547,7 @@ impl Flow {
         &self,
         bytes: Range<usize>,
         goes_on: bool,
+        stops: &mut LineStops,
         push: &mut impl FnMut(FragmentId, Rect, bool),
     ) {
         let last = self.lines.len().saturating_sub(1);
@@ -535,15 +560,16 @@ impl Flow {
             }
             let metrics = line.metrics();
             let start = metrics.inline_min_coord + metrics.offset;
-            let stops = self.stops(index, &line).into_iter();
-            let mut shown =
-                stops.filter(|s| !matches!(s.kind, StopKind::Newline | StopKind::Empty));
+            let (stops, vertical) = stops.of(self, index, &line);
+            let mut shown = stops
+                .iter()
+                .filter(|s| !matches!(s.kind, StopKind::Newline | StopKind::Empty));
             let last = if rtl { shown.next() } else { shown.next_back() };
             let (mut top, mut bottom) = (metrics.block_min_coord, metrics.block_max_coord);
             let mut x = start;
             if let Some(stop) = last {
                 x = if rtl { stop.x.start } else { stop.x.end };
-                let (text, height) = Vertical::new(&line).of(&stop);
+                let (text, height) = vertical.of(stop);
                 (top, bottom) = (top.min(text), bottom.max(text + height));
             }
             let rect = Rect::new(x, top, 0.0, bottom - top);
@@ -556,6 +582,7 @@ impl Flow {
         bytes: Range<usize>,
         object: bool,
         height: PieceHeight,
+        stops: &mut LineStops,
         push: &mut impl FnMut(FragmentId, Rect),
     ) {
         for (index, (line, &id)) in self.painted_lines().zip(&self.lines).enumerate() {
@@ -572,9 +599,9 @@ impl Flow {
             if range.end <= bytes.start || range.start >= bytes.end {
                 continue;
             }
-            let vertical = Vertical::new(&line);
+            let (stops, vertical) = stops.of(self, index, &line);
             let mut piece: Option<(Rect, bool, StopKind, Option<FragmentId>)> = None;
-            for stop in self.stops(index, &line) {
+            for stop in stops {
                 let selected = (matches!(
                     stop.kind,
                     StopKind::Text | StopKind::Hanging | StopKind::Removed
@@ -586,7 +613,7 @@ impl Flow {
                     }
                     continue;
                 }
-                let (top, height) = vertical.of(&stop);
+                let (top, height) = vertical.of(stop);
                 match &mut piece {
                     // Chromium keeps one text box per style and bidi run, and
                     // a preserved hanging space in a box of its own.
