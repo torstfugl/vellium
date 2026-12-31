@@ -12,3 +12,10 @@ export function webInterfaces(...types: Function[]): void {
     Object.defineProperty(type.prototype, Symbol.toStringTag, { value: type.name, configurable: true });
   }
 }
+
+/** Constants stand on an interface and on what it makes, and cannot change. */
+export function constants(type: Function, values: Readonly<Record<string, number>>): void {
+  for (const [name, value] of Object.entries(values)) {
+    for (const target of [type, type.prototype]) Object.defineProperty(target, name, { value, enumerable: true, writable: false, configurable: false });
+  }
+}

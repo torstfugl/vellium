@@ -182,6 +182,15 @@ pub struct CanvasRun {
     pub glyphs: Vec<(u32, [f64; 2])>,
 }
 
+/// The place of a UTF-16 unit in a line of text. All units of a letter have that
+/// of the letter, and the first has its advance.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UnitSpan {
+    pub start: f32,
+    pub end: f32,
+    pub advance: f32,
+}
+
 fn canvas_whitespace(text: &[u16]) -> String {
     char::decode_utf16(text.iter().copied())
         .map(|c| match c.unwrap_or(char::REPLACEMENT_CHARACTER) {
@@ -676,6 +685,47 @@ impl Fonts {
 
     pub fn measure(&mut self, request: MeasureText<'_>, css: &ComputedValues) -> TextMetrics {
         self.measure_plain(request, css, false)
+    }
+
+    /// Where each UTF-16 unit of a line of text is.
+    pub fn spans(&mut self, request: MeasureText<'_>, css: &ComputedValues) -> Vec<UnitSpan> {
+        let mut style = crate::style(NodeId::NONE, css);
+        style.word_spacing = request.word_spacing;
+        let text = canvas_whitespace(request.text);
+        let layout = self.shape_plain(&text, style, request.direction, false);
+        let mut units = Vec::with_capacity(request.text.len());
+        for (byte, c) in text.char_indices() {
+            units.extend(std::iter::repeat_n(byte, c.len_utf16()));
+        }
+        let mut spans = vec![UnitSpan::default(); units.len()];
+        let Some(line) = layout.lines().next() else {
+            return spans;
+        };
+        let mut x = 0.0;
+        for run in line.runs() {
+            for cluster in run.visual_clusters() {
+                let bytes = cluster.text_range();
+                let next = x + cluster.advance();
+                let (start, end) = if cluster.is_rtl() {
+                    (next, x)
+                } else {
+                    (x, next)
+                };
+                let first = units.partition_point(|&byte| byte < bytes.start);
+                let last = units.partition_point(|&byte| byte < bytes.end);
+                let advance = 0.0;
+                spans[first..last].fill(UnitSpan {
+                    start,
+                    end,
+                    advance,
+                });
+                if first < last {
+                    spans[first].advance = next - x;
+                }
+                x = next;
+            }
+        }
+        spans
     }
 
     /// The outline of a line of text from its start on the baseline, for an SVG.

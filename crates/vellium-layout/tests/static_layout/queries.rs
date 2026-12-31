@@ -1251,6 +1251,89 @@ fn use_svg_namespace(f: &mut Fixture) {
         .unwrap();
 }
 
+/// The answer for each character of an SVG text: where it starts and ends, the box
+/// around it, how far it is turned, its advance, its ascent and its descent.
+fn characters(engine: &mut StaticDocument<'_>, text: u32) -> Vec<[f32; 12]> {
+    let query = Query::SvgCharacters(id(text));
+    let QueryValue::Numbers(numbers) = engine.query(&input(), query).unwrap() else {
+        unreachable!()
+    };
+    let (each, rest) = numbers.as_chunks();
+    assert!(rest.is_empty());
+    each.to_vec()
+}
+
+#[test]
+fn characters_of_an_svg_text_have_places() {
+    let mut f = Fixture::new("body { margin: 0 } text { font: 20px monospace }");
+    use_svg_namespace(&mut f);
+    let svg = f.element(BODY, "svg", &[("width", "400"), ("height", "100")]);
+    let plain = f.element(svg, "text", &[("x", "10"), ("y", "35")]);
+    f.text(plain, " a  b");
+    let inner = f.element(plain, "tspan", &[("dy", "5")]);
+    f.text(inner, " c ");
+    let turned = f.element(svg, "text", &[("x", "50"), ("y", "60"), ("rotate", "0 90")]);
+    f.text(turned, "ab");
+    let middle = f.element(
+        svg,
+        "text",
+        &[("x", "200"), ("y", "35"), ("dominant-baseline", "middle")],
+    );
+    f.text(middle, "a");
+    let shape = f.element(svg, "path", &[("d", "M10 10H50V50"), ("fill", "none")]);
+    let pack = f.pack();
+    let (send, _updates) = resource_channel();
+    let url = "https://app.test/index.html".parse().unwrap();
+    let mut engine = StaticDocument::from_pack(&pack, url, send).unwrap();
+
+    // "a b" and " c", as spaces collapse and none stays at an end.
+    let all = characters(&mut engine, plain);
+    assert_eq!(all.len(), 5);
+    let advance = all[0][9];
+    for (at, one) in all.iter().enumerate() {
+        let x = 10.0 + advance * at as f32;
+        assert!(
+            (one[0] - x).abs() < 0.01 && (one[2] - x - advance).abs() < 0.01,
+            "{one:?}"
+        );
+        assert_eq!(one[1], if at < 3 { 35.0 } else { 40.0 });
+        assert_eq!(one[4], one[0]);
+    }
+    assert_eq!(characters(&mut engine, inner), all[3..]);
+
+    let all = characters(&mut engine, turned);
+    assert_eq!((all[0][8], all[1][8]), (0.0, 90.0));
+    // The second goes down from where the first ends.
+    assert!((all[1][2] - all[1][0]).abs() < 0.01, "{:?}", all[1]);
+    assert!(
+        (all[1][3] - all[1][1] - advance).abs() < 0.01,
+        "{:?}",
+        all[1]
+    );
+
+    // The place of a character is the one that the text has, whatever part of it stands there.
+    let one = characters(&mut engine, middle)[0];
+    assert_eq!(one[1], 35.0);
+    assert!(
+        one[5] + one[7] > 35.0 + one[11] - 0.01 && one[11] > 5.0,
+        "{one:?}"
+    );
+
+    let mut covers = |x, y, is_stroke| {
+        let shape = id(shape);
+        let point = Point { x, y };
+        let query = Query::SvgCovers {
+            shape,
+            point,
+            is_stroke,
+        };
+        engine.query(&input(), query).unwrap() == QueryValue::Bool(true)
+    };
+    // An open path is filled as if it were closed, and not painting it changes nothing.
+    assert!(covers(45.0, 20.0, false) && !covers(15.0, 40.0, false));
+    assert!(covers(30.0, 10.3, true) && !covers(30.0, 12.0, true) && !covers(30.0, 30.0, true));
+}
+
 #[test]
 fn measures_svg_objects_and_shapes_canvas_text_with_font_environment() {
     let mut f = Fixture::new("body { margin: 0; font-size: 20px } text { font: 20px monospace }");

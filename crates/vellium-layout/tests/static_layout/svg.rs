@@ -322,7 +322,7 @@ fn run(pack: &vellium_assets::Pack, seed: u64) -> Result<(), String> {
             }
         }
         for _ in 0..1 + random.below(4) {
-            let tag = random.pick(&["use", "rect", "path", "g"]);
+            let tag = random.pick(&["use", "rect", "path", "g", "text"]);
             let class = random.pick(&CLASSES);
             let around = random.pick(&groups);
             let shape = edits.element_in(SVG, around, tag, attributes(tag));
@@ -330,6 +330,9 @@ fn run(pack: &vellium_assets::Pack, seed: u64) -> Result<(), String> {
             let name = random.pick(&IDS);
             if tag == "use" {
                 edits.attribute(shape, "href", &format!("#{name}"));
+            }
+            if tag == "text" {
+                edits.text(shape, "a bc d");
             }
             writeln!(
                 log,
@@ -386,6 +389,9 @@ fn run(pack: &vellium_assets::Pack, seed: u64) -> Result<(), String> {
                         ("transform", "scale(.5)"),
                         ("fill", "url(#e)"),
                         ("x", "1"),
+                        ("letter-spacing", "2"),
+                        ("letter-spacing", "normal"),
+                        ("word-spacing", ".5em"),
                     ]);
                     edits.attribute(node, name, value);
                     writeln!(log, "{step}: {node} {name}={value}").unwrap();

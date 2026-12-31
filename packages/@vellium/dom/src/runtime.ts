@@ -3,11 +3,12 @@
 export {
   bootstrapDocument, createDocument, dispatchCanvasLost, dispatchImageResult, dispatchWindowState, finishDocumentStartup, flushDocument, focusedFrameDocument, hasPendingRecords, installCSSOM, installDocumentBindings, installFrames, frameWriter, keepFrameTree, retireFrameDocument, installDOM, releaseNodesWhenIdle, runFocusFixup, Node, Element, CharacterData, Text, Comment,
   Document, XMLDocument, DOMParser, DocumentFragment, DocumentType, HTMLElement, HTMLInputElement, HTMLTextAreaElement, HTMLBRElement,
-  HTMLSelectElement, HTMLOptionElement, HTMLButtonElement, HTMLDialogElement, HTMLFormElement, HTMLLabelElement, HTMLIFrameElement, HTMLAnchorElement, HTMLCanvasElement, HTMLImageElement, HTMLUnknownElement, HTMLScriptElement, HTMLStyleElement, HTMLLinkElement, SVGElement, SVGGraphicsElement, SVGSVGElement, SVGTextContentElement,
+  HTMLSelectElement, HTMLOptionElement, HTMLButtonElement, HTMLDialogElement, HTMLFormElement, HTMLLabelElement, HTMLIFrameElement, HTMLAnchorElement, HTMLCanvasElement, HTMLImageElement, HTMLUnknownElement, HTMLScriptElement, HTMLStyleElement, HTMLLinkElement, SVGElement, SVGGraphicsElement, SVGSVGElement,
   HTMLTemplateElement, HTMLSlotElement, ShadowRoot,
 } from "./document.js";
 // Registers per-tag element interfaces with document.js, so it loads after it.
 export * from "./html-elements.js";
+export * from "./svg-elements.js";
 // Adds the Popover API to the element interfaces, so it loads after them.
 import "./popover.js";
 export * from "./form-elements.js";

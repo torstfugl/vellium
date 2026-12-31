@@ -548,6 +548,15 @@ impl<'pack> StaticDocument<'pack> {
     }
 
     /// The outer SVG around an element, with a map of what is in it.
+    fn svg_sources(&mut self) -> Sources<'_> {
+        Sources {
+            document: &self.document,
+            cascade: &self.cascade,
+            fonts: &mut self.layout.fonts,
+            images: &mut self.layout.images,
+        }
+    }
+
     fn svg_map(&mut self, target: NodeId) -> Option<(NodeId, Rect, &SvgMap)> {
         let root = std::iter::successors(Some(target), |id| self.document.parent(*id))
             .filter(|&id| self.document.is_svg_root(id))
@@ -1819,6 +1828,8 @@ impl DocumentEngine for StaticDocument<'_> {
             | Query::SvgLength(id)
             | Query::SvgPointAt(id, _)
             | Query::SvgComputedTextLength(id)
+            | Query::SvgCharacters(id)
+            | Query::SvgCovers { shape: id, .. }
             | Query::FocusScroll(id)
             | Query::CaretRect(id, _)
             | Query::ResizeGrip(id, _)
@@ -1986,18 +1997,28 @@ impl DocumentEngine for StaticDocument<'_> {
                 let point = point.unwrap_or_default();
                 QueryValue::Rect(Rect::new(point.x, point.y, 0.0, 0.0))
             }
-            Query::SvgComputedTextLength(_) => QueryValue::Number({
-                let sources = Sources {
-                    document: &self.document,
-                    cascade: &self.cascade,
-                    fonts: &mut self.layout.fonts,
-                    images: &mut self.layout.images,
-                };
-                let runs = crate::svg_text::runs(sources, node);
-                crate::svg_text::within(&self.document, &runs, node)
-                    .map(|run| run.length)
-                    .sum()
-            }),
+            Query::SvgCovers {
+                point, is_stroke, ..
+            } => {
+                let css = self.document.computed_style(node);
+                let map = self.svg_map(node).map(|(_, _, map)| map);
+                QueryValue::Bool(
+                    css.zip(map)
+                        .is_some_and(|(css, map)| map.covers(node, &css, point, is_stroke)),
+                )
+            }
+            Query::SvgComputedTextLength(_) => {
+                let runs = crate::svg_text::runs(self.svg_sources(), node);
+                let own = crate::svg_text::within(&self.document, &runs, node);
+                QueryValue::Number(own.map(|run| run.length).sum())
+            }
+            Query::SvgCharacters(_) => {
+                let runs = crate::svg_text::runs(self.svg_sources(), node);
+                let own = crate::svg_text::within(&self.document, &runs, node);
+                let fonts = &mut self.layout.fonts;
+                let each = own.flat_map(|run| run.characters(fonts, &self.document));
+                QueryValue::Numbers(each.flatten().collect())
+            }
             Query::FocusScroll(_) => QueryValue::Void,
             Query::RevealCaret { host, focus } => {
                 let changed = self.reveal_document_caret(host, focus);

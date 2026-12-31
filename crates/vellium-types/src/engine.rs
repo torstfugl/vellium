@@ -667,6 +667,18 @@ pub enum Query<'a> {
     /// The point this far along the outline of a shape, as a rect without size.
     SvgPointAt(NodeId, f64),
     SvgComputedTextLength(NodeId),
+    /// The characters of an SVG text, or of an element in it, as
+    /// `QueryValue::Numbers` with twelve for each UTF-16 unit: where it starts
+    /// and ends on its baseline, the box around it, how far it is turned in
+    /// degrees, its advance, and how far it goes above and below its baseline.
+    SvgCharacters(NodeId),
+    /// Whether a point in the coordinates of a shape is in its fill, or on its
+    /// stroke, painted or not.
+    SvgCovers {
+        shape: NodeId,
+        point: Point,
+        is_stroke: bool,
+    },
     FocusScroll(NodeId),
     /// One-shot reveal after a committed user edit or movement. A stale
     /// request whose host/focus no longer match the projection is ignored.
@@ -813,6 +825,7 @@ pub enum QueryValue {
     Node(Option<NodeId>),
     Nodes(Vec<NodeId>),
     Number(f64),
+    Numbers(Vec<f32>),
     /// A DOM position: a Text node and a UTF-16 offset in its data, or any
     /// other node and a child index. `None` when no position applies.
     Caret(Option<(NodeId, u32)>),

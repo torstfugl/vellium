@@ -5,7 +5,8 @@
 use kurbo::{BezPath, Cap, Join, ParamCurve, ParamCurveArclen, Shape, Stroke, StrokeOpts};
 use rustc_hash::{FxHashMap, FxHashSet};
 use style::properties::ComputedValues;
-use vellium_assets::SvgShape;
+use style_traits::ToCss;
+use vellium_assets::{SvgShape, SvgShapeStroke};
 use vellium_mirror::Document;
 use vellium_types::{
     NodeId, Point, Rect, Size,
@@ -194,6 +195,27 @@ impl SvgMap {
         found
     }
 
+    /// Whether a point in the coordinates of a shape is in its fill or on its
+    /// stroke. Neither has to be painted.
+    pub fn covers(
+        &self,
+        node: NodeId,
+        css: &ComputedValues,
+        point: Point,
+        is_stroke: bool,
+    ) -> bool {
+        let Some(target) = self.targets.iter().find(|target| target.node == node) else {
+            return false;
+        };
+        let point = kurbo::Point::new(point.x.into(), point.y.into());
+        if is_stroke {
+            let stroke = target.shape.stroke;
+            in_stroke(stroke.or_else(|| said_stroke(css)), &target.path, point)
+        } else {
+            in_fill(&closed(&target.path), target.hits.even_odd, point)
+        }
+    }
+
     /// The elements at a point of the SVG, topmost first.
     pub fn hits(&self, point: Point) -> Vec<NodeId> {
         let mut found = Vec::new();
@@ -220,24 +242,8 @@ impl Target {
         let Some(local) = into_shape(&self.shape, point) else {
             return false;
         };
-        // Edges count as inside, whichever side of a shape they are on.
-        let around = [
-            (0.0, 0.0),
-            (-EDGE, -EDGE),
-            (EDGE, EDGE),
-            (-EDGE, EDGE),
-            (EDGE, -EDGE),
-        ];
-        let in_fill = self.hits.fill
-            && around.iter().any(|&offset| {
-                let winding = self.path.winding(local + offset);
-                if self.hits.even_odd {
-                    winding % 2 != 0
-                } else {
-                    winding != 0
-                }
-            });
-        (in_fill || self.hits.stroke && in_stroke(&self.shape, &self.path, local))
+        (self.hits.fill && in_fill(&self.path, self.hits.even_odd, local)
+            || self.hits.stroke && in_stroke(self.shape.stroke, &self.path, local))
             && self.shape.clips.iter().all(|clip| {
                 clip.iter().any(|shape| {
                     into_shape(shape, point)
@@ -253,8 +259,63 @@ fn into_shape(shape: &SvgShape, point: Point) -> Option<kurbo::Point> {
         .then(|| transform.inverse() * kurbo::Point::new(point.x.into(), point.y.into()))
 }
 
-fn in_stroke(shape: &SvgShape, path: &BezPath, point: kurbo::Point) -> bool {
-    let Some(stroke) = &shape.stroke else {
+/// A path whose open parts end where they start, as they do to be filled.
+fn closed(path: &BezPath) -> BezPath {
+    let mut whole = BezPath::new();
+    for element in path {
+        if matches!(element, kurbo::PathEl::MoveTo(_)) && !whole.is_empty() {
+            whole.close_path();
+        }
+        whole.push(element);
+    }
+    if !whole.is_empty() {
+        whole.close_path();
+    }
+    whole
+}
+
+fn in_fill(path: &BezPath, even_odd: bool, point: kurbo::Point) -> bool {
+    // Edges count as inside, whichever side of a shape they are on.
+    let around = [
+        (0.0, 0.0),
+        (-EDGE, -EDGE),
+        (EDGE, EDGE),
+        (-EDGE, EDGE),
+        (EDGE, -EDGE),
+    ];
+    around.iter().any(|&offset| {
+        let winding = path.winding(point + offset);
+        if even_odd {
+            winding % 2 != 0
+        } else {
+            winding != 0
+        }
+    })
+}
+
+/// The stroke that a style asks for, whether it has a paint or not.
+fn said_stroke(css: &ComputedValues) -> Option<SvgShapeStroke> {
+    let own = css.get_inherited_svg();
+    let font_size = css.get_font().font_size.used_size().px();
+    let width = crate::svg_text::length(&own.stroke_width.to_css_string(), font_size, 0.0)?;
+    Some(SvgShapeStroke {
+        width: width.into(),
+        cap: match own.stroke_linecap.to_css_string().as_str() {
+            "round" => LineCap::Round,
+            "square" => LineCap::Square,
+            _ => LineCap::Butt,
+        },
+        join: match own.stroke_linejoin.to_css_string().as_str() {
+            "round" => LineJoin::Round,
+            "bevel" => LineJoin::Bevel,
+            _ => LineJoin::Miter,
+        },
+        miter_limit: own.stroke_miterlimit.0.into(),
+    })
+}
+
+fn in_stroke(stroke: Option<SvgShapeStroke>, path: &BezPath, point: kurbo::Point) -> bool {
+    let Some(stroke) = stroke else {
         return false;
     };
     let reach = stroke.width * stroke.miter_limit.max(1.5);

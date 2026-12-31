@@ -24,6 +24,12 @@ pub(crate) struct Run {
     /// The text node with the text, which is as it is drawn.
     pub source: NodeId,
     text: Vec<u16>,
+    /// It is past an end of its path, so it does not show.
+    is_off: bool,
+    ascent: f32,
+    descent: f32,
+    /// How far `dominant-baseline` moves it down.
+    shift: f32,
     /// Where its baseline starts.
     start: Point,
     /// From its own coordinates, in which it starts at zero, to those of the text
@@ -46,11 +52,13 @@ pub(crate) fn runs(sources: Sources<'_>, target: NodeId) -> Vec<Run> {
         document,
         point: Point::default(),
         whitespace: Whitespace::default(),
+        letters: 0,
         chunk: 0,
         count: 0,
         places: Vec::new(),
         runs: Vec::new(),
     };
+    writer.letters = writer.letters_in(root);
     writer.visit(root);
     let mut runs = writer.runs;
     let mut start = 0;
@@ -84,9 +92,65 @@ impl Run {
     }
 }
 
+impl Run {
+    /// What [`vellium_types::engine::Query::SvgCharacters`] says of each unit.
+    pub fn characters(&self, fonts: &mut Fonts, document: &Document) -> Vec<[f32; 12]> {
+        let Some(css) = document.computed_style(self.node) else {
+            return Vec::new();
+        };
+        let style = vellium_text::style(self.node, &css);
+        let spans = fonts.spans(request(&self.text, &style, &css, self.node), &css);
+        let moved = Affine::translate((f64::from(self.start.x), f64::from(self.start.y)));
+        let transform = self.turned.unwrap_or(moved);
+        let [a, b, ..] = transform.as_coeffs();
+        let (wider, natural) = (a.hypot(b) as f32, spans.iter().map(|span| span.advance));
+        // As wide as the run says, which can have rounded.
+        let natural: f32 = natural.sum();
+        let by = if natural > 0.0 && wider > 0.0 {
+            self.length as f32 / wider / natural
+        } else {
+            1.0
+        };
+        let each = spans.into_iter().map(|span| {
+            let advance = span.advance * by * wider;
+            if self.is_off {
+                let mut nowhere = [0.0; 12];
+                nowhere[9] = advance;
+                return nowhere;
+            }
+            let (from, to) = (span.start * by, span.end * by);
+            let place = |x: f32| transform * kurbo::Point::new(x.into(), (-self.shift).into());
+            let (start, end) = (place(from), place(to));
+            let own = Rect::new(
+                from.min(to),
+                -self.ascent,
+                (to - from).abs(),
+                self.ascent + self.descent,
+            );
+            let around = placed(own, self.start, self.turned);
+            [
+                start.x as f32,
+                start.y as f32,
+                end.x as f32,
+                end.y as f32,
+                around.origin.x,
+                around.origin.y,
+                around.size.width,
+                around.size.height,
+                b.atan2(a).to_degrees() as f32,
+                advance,
+                self.ascent - self.shift,
+                self.descent + self.shift,
+            ]
+        });
+        each.collect()
+    }
+}
+
 /// The glyphs of a run.
 pub(crate) fn draw(fonts: &mut Fonts, document: &Document, run: &Run) -> Vec<PathCommand> {
-    let Some(css) = document.computed_style(run.node) else {
+    let css = document.computed_style(run.node);
+    let Some(css) = css.filter(|_| !run.is_off) else {
         return Vec::new();
     };
     let style = vellium_text::style(run.node, &css);
@@ -193,27 +257,40 @@ fn inherited(document: &Document, node: NodeId, property: &str) -> Option<String
 
 #[derive(Default)]
 struct Whitespace {
-    seen_text: bool,
-    pending_space: bool,
+    /// Something else comes before, so a space counts.
+    counts: bool,
 }
 
 impl Whitespace {
-    fn prepare(&mut self, units: &[u16], preserve: bool) -> Vec<u16> {
+    /// Makes one space of several, with the first of them. `letters` counts those
+    /// that are still to come, as none stays at the end.
+    fn prepare(&mut self, units: &[u16], preserve: bool, letters: &mut usize) -> Vec<u16> {
         let mut text = Vec::new();
         for &unit in units {
-            if matches!(unit, 9..=13 | 32) && !preserve {
-                self.pending_space = self.seen_text;
-            } else {
-                if self.pending_space {
+            if !preserve && is_space(unit) {
+                if self.counts && *letters > 0 {
                     text.push(32);
-                    self.pending_space = false;
                 }
-                self.seen_text = true;
+                self.counts = false;
+            } else {
+                self.counts = true;
+                *letters -= 1;
                 text.push(unit);
             }
         }
         text
     }
+}
+
+fn is_space(unit: u16) -> bool {
+    matches!(unit, 9..=13 | 32)
+}
+
+fn preserves(style: &TextStyle<'_, '_, TextBrush>) -> bool {
+    matches!(
+        style.white_space_collapse,
+        parley::WhiteSpaceCollapse::Preserve | parley::WhiteSpaceCollapse::BreakSpaces
+    )
 }
 
 /// A length in an attribute, with what percentages are of. The axes of charts move
@@ -261,6 +338,8 @@ struct Writer<'a> {
     document: &'a Document,
     point: Point,
     whitespace: Whitespace,
+    /// How many units are still to come, but for spaces that collapse.
+    letters: usize,
     chunk: usize,
     /// The characters so far.
     count: usize,
@@ -349,6 +428,28 @@ impl Writer<'_> {
         }
     }
 
+    /// The units in an element that `visit` finds, but for spaces that collapse.
+    fn letters_in(&self, node: NodeId) -> usize {
+        let document = self.document;
+        let Some(css) = document
+            .computed_style(node)
+            .filter(|css| !css.get_display().is_none())
+        else {
+            return 0;
+        };
+        let preserve = preserves(&vellium_text::style(node, &css));
+        let children = document.children(node).unwrap_or_default().iter();
+        let each = children.map(|&child| match document.text(child) {
+            Some(text) if preserve => text.len(),
+            Some(text) => text.iter().filter(|&&unit| !is_space(unit)).count(),
+            None => match crate::svg::element_name(document, child) {
+                Some("tspan" | "a" | "textPath") => self.letters_in(child),
+                _ => 0,
+            },
+        });
+        each.sum()
+    }
+
     fn visit(&mut self, node: NodeId) {
         let document = self.document;
         let Some(css) = document.computed_style(node) else {
@@ -383,12 +484,10 @@ impl Writer<'_> {
     fn write(&mut self, node: NodeId, source: NodeId, css: &ComputedValues) {
         let document = self.document;
         let style = vellium_text::style(node, css);
-        let preserve = matches!(
-            style.white_space_collapse,
-            parley::WhiteSpaceCollapse::Preserve | parley::WhiteSpaceCollapse::BreakSpaces
-        );
         let text = document.text(source).unwrap_or_default();
-        let text = self.whitespace.prepare(text, preserve);
+        let text = self
+            .whitespace
+            .prepare(text, preserves(&style), &mut self.letters);
         if text.is_empty() {
             return;
         }
@@ -441,6 +540,12 @@ impl Writer<'_> {
                 };
                 upto(end) - if from == 0 { 0.0 } else { upto(from) }
             };
+            // Chromium keeps the widths of single characters in parts of 1/64 px.
+            let width = if is_split {
+                (width * 64.0).ceil() / 64.0
+            } else {
+                width
+            };
             let (ascent, descent) = (metrics.font_ascent as f32, metrics.font_descent as f32);
             let shift = baseline_shift(self.sources.fonts, document, node, css, &metrics);
             let start = Point {
@@ -458,6 +563,10 @@ impl Writer<'_> {
                 length: width,
                 source,
                 text: part,
+                is_off: false,
+                ascent,
+                descent,
+                shift,
                 start,
                 turned,
                 chunk: Some(self.chunk),
@@ -552,7 +661,7 @@ impl Writer<'_> {
             let above = f64::from(run.start.y);
             run.chunk = None;
             let Some((point, angle)) = line.at(offset + middle) else {
-                run.text.clear();
+                run.is_off = true;
                 run.rect = Rect::default();
                 continue;
             };

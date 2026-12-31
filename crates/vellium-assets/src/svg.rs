@@ -808,7 +808,7 @@ pub struct SvgShape {
     pub clips: Vec<Rc<[SvgShape]>>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct SvgShapeStroke {
     pub width: f64,
     pub cap: LineCap,

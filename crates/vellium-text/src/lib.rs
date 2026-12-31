@@ -25,7 +25,7 @@ pub use edge_sides::{EdgeSides, EdgedBox, edge_sides};
 pub use editing::{EditText, LineCaret, LineMove, TextPositions, ValueCaret, fit_caret};
 pub use installed::{LazyFontContext, read_installed_fonts_ahead};
 pub use line_breaks::LineBreaks;
-pub use measure::{CanvasAlign, CanvasBaseline, CanvasRun, CanvasText, ControlMetrics};
+pub use measure::{CanvasAlign, CanvasBaseline, CanvasRun, CanvasText, ControlMetrics, UnitSpan};
 pub use metrics::FontMetricsSource;
 pub use raster::GlyphRasterizer;
 pub use shapers::Shapers;

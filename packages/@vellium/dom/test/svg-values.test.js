@@ -52,3 +52,54 @@ test("inert is a boolean attribute", () => {
   element.inert = false;
   assert.equal(element.hasAttribute("inert"), false);
 });
+
+test("each element that is drawn has its interface, and others have none", () => {
+  const { SVGGElement, SVGCircleElement, SVGGeometryElement, SVGTSpanElement, SVGTextContentElement } = global;
+  assert.ok(svg("g", {}) instanceof SVGGElement);
+  assert.ok(svg("circle", {}) instanceof SVGCircleElement && svg("circle", {}) instanceof SVGGeometryElement);
+  assert.ok(svg("tspan", {}) instanceof SVGTSpanElement && svg("tspan", {}) instanceof SVGTextContentElement);
+  assert.equal(svg("animate", {}).constructor.name, "SVGElement");
+  for (const name of ["SVGAnimateElement", "SVGForeignObjectElement", "SVGFETurbulenceElement"]) assert.equal(name in global, false, name);
+});
+
+test("the points of a shape follow its attribute and write it", () => {
+  const shape = svg("polygon", { points: "0 0 10 0 10 10" });
+  const { points } = shape;
+  assert.equal(points, shape.points);
+  points.getItem(1).x = 5;
+  assert.equal(shape.getAttribute("points"), "0 0 5 0 10 10");
+  const old = points.getItem(0);
+  shape.setAttribute("points", "1 2");
+  old.x = 9;
+  assert.equal(shape.getAttribute("points"), "1 2");
+  assert.deepEqual([points.length, points[0].y, [...points].length], [1, 2, 1]);
+  // A point can be in one place only, so the list takes a copy.
+  points.appendItem(points.getItem(0)).x = 7;
+  assert.equal(shape.getAttribute("points"), "1 2 7 2");
+  assert.throws(() => points.getItem(2), { name: "IndexSizeError" });
+  assert.throws(() => points.appendItem({ x: 1 }), TypeError);
+});
+
+test("transforms are made by an <svg> and put in lists", () => {
+  const drawing = svg("svg", {}), group = svg("g", { transform: "translate(1)" });
+  const turn = drawing.createSVGTransform();
+  turn.setRotate(90, 0, 0);
+  group.transform.baseVal.appendItem(turn);
+  assert.equal(group.getAttribute("transform"), "translate(1 0) rotate(90)");
+  turn.setScale(2, 3);
+  assert.equal(group.getAttribute("transform"), "translate(1 0) scale(2 3)");
+  group.transform.baseVal.removeItem(1);
+  turn.setScale(9, 9);
+  assert.equal(group.getAttribute("transform"), "translate(1 0)");
+});
+
+test("keywords are numbers, and numbers in pairs have a name each", () => {
+  const gradient = svg("linearGradient", { spreadMethod: "repeat" });
+  assert.deepEqual([gradient.spreadMethod.baseVal, gradient.gradientUnits.baseVal], [3, 2]);
+  gradient.gradientUnits.baseVal = 1;
+  assert.equal(gradient.getAttribute("gradientUnits"), "userSpaceOnUse");
+  assert.throws(() => { gradient.gradientUnits.baseVal = 3; }, TypeError);
+  const blur = svg("feGaussianBlur", { stdDeviation: "2" });
+  blur.stdDeviationY.baseVal = 5;
+  assert.deepEqual([blur.getAttribute("stdDeviation"), blur.stdDeviationX.baseVal], ["2 5", 2]);
+});

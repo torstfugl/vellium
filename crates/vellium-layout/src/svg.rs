@@ -69,6 +69,7 @@ const LEFT_OUT: &[&str] = &[
     "font-weight",
     "href",
     "id",
+    "letter-spacing",
     "lighting-color",
     "marker-end",
     "marker-mid",
@@ -94,6 +95,7 @@ const LEFT_OUT: &[&str] = &[
     "transform-origin",
     "vector-effect",
     "visibility",
+    "word-spacing",
     "xmlns",
 ];
 

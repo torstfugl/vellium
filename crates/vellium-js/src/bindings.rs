@@ -670,7 +670,7 @@ fn prepare_query(
             id: unsigned(arg)?,
         },
         24 => return Some(Request::Highlights(id, string(scope, arg)?)),
-        6 | 12 | 20 | 21 | 26 | 27 => {
+        6 | 12 | 20 | 21 | 26 | 27 | 31 | 32 => {
             let arg = Local::<v8::Object>::try_from(arg).ok()?;
             let x = Local::<v8::Number>::try_from(get(scope, arg, "x")?)
                 .ok()?
@@ -691,6 +691,12 @@ fn prepare_query(
                 Query::ResizeGrip(id, point)
             } else if kind == 27 {
                 Query::SvgHits(id, point)
+            } else if matches!(kind, 31 | 32) {
+                Query::SvgCovers {
+                    shape: id,
+                    point,
+                    is_stroke: kind == 32,
+                }
             } else {
                 use vellium_types::engine::PointerUnit;
                 let unit = match unsigned(get(scope, arg, "clickCount")?)? {
@@ -717,6 +723,7 @@ fn prepare_query(
             let length = Local::<v8::Number>::try_from(arg).ok()?.value();
             Query::SvgPointAt(id, length)
         }
+        30 => Query::SvgCharacters(id),
         10 => Query::SheetRules(id),
         11 => Query::CaretRect(id, unsigned(arg)?),
         13 => Query::SheetLoaded(id),
@@ -922,6 +929,10 @@ fn query_value<'s>(scope: &mut PinScope<'s, '_>, response: QueryValue) -> Option
         })?
         .into(),
         QueryValue::Number(value) => v8::Number::new(scope, value).into(),
+        QueryValue::Numbers(values) => array(scope, values, |scope, value| {
+            Some(v8::Number::new(scope, f64::from(value)).into())
+        })?
+        .into(),
         QueryValue::Caret(Some((node, offset))) => {
             let node = v8::Integer::new_from_unsigned(scope, node.raw());
             let offset = v8::Integer::new_from_unsigned(scope, offset);

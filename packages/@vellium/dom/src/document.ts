@@ -71,7 +71,7 @@ import {
 } from "./stylesheet.js";
 import type { Constructed } from "./stylesheet.js";
 import { identity4, translation, type Matrix4 } from "./matrix.js";
-import { ownTransform, svgInterfaces, svgLength, svgMatrix, svgRect, svgString, svgTransforms, viewBoxTransform } from "./svg.js";
+import { ownTransform, svgInterfaces, svgMatrix, svgString, svgTransforms, viewBoxTransform } from "./svg.js";
 import type { SVGAnimatedLength, SVGAnimatedRect, SVGAnimatedString, SVGAnimatedTransformList, SVGSource } from "./svg.js";
 
 const HTML_NAMESPACE = "http://www.w3.org/1999/xhtml";
@@ -1410,7 +1410,7 @@ export class DocumentType extends Node {
   remove(): void { this.parentNode?.removeChild(this); }
 }
 
-function byId(parent: Node, id: string): Element | null {
+export function byId(parent: Node, id: string): Element | null {
   if (id === "") return null;
   // Every id that an element ever had is in there.
   if (!elementNames.has(id)) return null;
@@ -6044,7 +6044,7 @@ export class SVGElement extends Element {
 // The other elements have text there.
 Object.defineProperty(SVGElement.prototype, "className", {
   configurable: true, enumerable: true,
-  get(this: SVGElement): SVGAnimatedString { return svgString(svgSource(this), "class"); },
+  get(this: SVGElement): SVGAnimatedString { return svgValue(this, "class", source => svgString(source, "class")); },
 });
 
 /** Reads a computed length, or 0 where there is none. */
@@ -6052,9 +6052,9 @@ const pixelsOf = (element: SVGElement, property: string) =>
   hasLayout(element) ? parseFloat(nativeRead(element, 4, { property, pseudo: null }) as string) || 0 : 0;
 
 /** The values of an element that its SVG objects read. */
-function svgSource(element: SVGElement): SVGSource {
+export function svgSource(element: SVGElement): SVGSource {
   return {
-    attribute: name => element.getAttributeNS(null, name),
+    attribute: (name, namespace) => element.getAttributeNS(namespace ?? null, name),
     write: (name, value) => element.setAttribute(name, value),
     computed: property => pixelsOf(element, property),
     viewport() {
@@ -6116,7 +6116,7 @@ function svgOnScreen(svg: SVGElement): Matrix4[] {
 const flatMatrix = (m: Matrix4) => new DOMMatrix([m[0], m[1], m[4], m[5], m[12], m[13]]);
 
 export class SVGGraphicsElement extends SVGElement {
-  get transform(): SVGAnimatedTransformList { return svgTransforms(svgSource(this)); }
+  get transform(): SVGAnimatedTransformList { return svgValue(this, "transform", source => svgTransforms(source)); }
   getBBox(): DOMRect {
     return DOMRect.fromRect(nativeRead(this, 7) as Rect);
   }
@@ -6141,41 +6141,36 @@ export class SVGGraphicsElement extends SVGElement {
   }
 }
 
-export class SVGGeometryElement extends SVGGraphicsElement {
-  getTotalLength(): number { return nativeRead(this, 28) as number; }
-
-  getPointAtLength(distance: number): DOMPoint {
-    const { x, y } = nativeRead(this, 29, Number(distance)) as Rect;
-    return new DOMPoint(x, y);
-  }
+const animated = createRecords<SVGElement, Map<string, object>>();
+/** The object that a member of an SVG element gives, the same each time. */
+export function svgValue<T extends object>(element: SVGElement, name: string, make: (source: SVGSource, element: never) => T): T {
+  let values = animated.find(element);
+  if (values === undefined) animated.set(element, values = new Map());
+  let value = values.get(name);
+  if (value === undefined) values.set(name, value = make(svgSource(element), element as never));
+  return value as T;
 }
 
 export class SVGSVGElement extends SVGGraphicsElement {
-  get x(): SVGAnimatedLength { return svgLength(svgSource(this), "x", "0"); }
-  get y(): SVGAnimatedLength { return svgLength(svgSource(this), "y", "0"); }
-  get width(): SVGAnimatedLength { return svgLength(svgSource(this), "width", "100%"); }
-  get height(): SVGAnimatedLength { return svgLength(svgSource(this), "height", "100%"); }
-  get viewBox(): SVGAnimatedRect { return svgRect(svgSource(this)); }
-  createSVGPoint(): DOMPoint { return new DOMPoint(); }
-  createSVGRect(): DOMRect { return new DOMRect(); }
-  createSVGMatrix(): DOMMatrix { return new DOMMatrix(); }
+  declare readonly x: SVGAnimatedLength;
+  declare readonly y: SVGAnimatedLength;
+  declare readonly width: SVGAnimatedLength;
+  declare readonly height: SVGAnimatedLength;
+  declare readonly viewBox: SVGAnimatedRect;
 }
 
-export class SVGTextContentElement extends SVGGraphicsElement {
-  getComputedTextLength(): number {
-    return nativeRead(this, 8) as number;
-  }
+const svgElementTypes = new Map<string, typeof SVGElement>([["svg", SVGSVGElement]]);
+/** Makes `type` the interface of SVG elements with these names and exposes it on windows. */
+export function defineSVGInterface(type: typeof SVGElement, ...localNames: string[]): void {
+  for (const name of localNames) svgElementTypes.set(name, type);
+  elementInterfaces.add(type);
+  Object.defineProperty(type.prototype, Symbol.toStringTag, { value: type.name, configurable: true });
 }
-
-const svgGraphics = new Set("a defs foreignObject g image marker pattern switch symbol use".split(" "));
-const svgGeometry = new Set("circle ellipse line path polygon polyline rect".split(" "));
-const svgText = new Set(["text", "textPath", "tspan"]);
 
 function createElementObject(name: string, namespace: string | null, id: number, owner: Document, prefix: string | null = null,
                              override?: typeof HTMLElement): Element {
   if (namespace === SVG_NAMESPACE) {
-    const type = name === "svg" ? SVGSVGElement : svgText.has(name) ? SVGTextContentElement :
-      svgGeometry.has(name) ? SVGGeometryElement : svgGraphics.has(name) ? SVGGraphicsElement : SVGElement;
+    const type = svgElementTypes.get(name) ?? SVGElement;
     return new type(name, namespace, id, owner, prefix);
   }
   const Type = override ?? (namespace === HTML_NAMESPACE ? (name === "template" ? TemplateElement : htmlElementTypes.get(name) ??
@@ -7778,7 +7773,7 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
     CSSCounterStyleRule, CSSImportRule, CSSKeyframeRule, CSSKeyframesRule, CSSNamespaceRule, CSSNestedDeclarations, CSSPropertyRule,
     CSSScopeRule, CSSStartingStyleRule,
     CSSFontFaceRule, CSSStyleRule, CSSRuleList, StyleSheetList, HTMLStyleElement, HTMLLinkElement,
-    SVGElement, SVGGraphicsElement, SVGGeometryElement, SVGSVGElement, SVGTextContentElement, ...svgInterfaces, NodeFilter, TreeWalker, NodeIterator, DOMImplementation, Selection,
+    SVGElement, SVGGraphicsElement, SVGSVGElement, ...svgInterfaces, SVGMatrix: DOMMatrix, SVGPoint: DOMPoint, SVGRect: DOMRect, NodeFilter, TreeWalker, NodeIterator, DOMImplementation, Selection,
     AbstractRange, NodeRange, StaticRange, Range,
     AbortController, AbortSignal, DOMException, NodeList, HTMLCollection, DOMTokenList, MutationObserver, MutationRecord, CSSStyleDeclaration,
     HTMLElement, HTMLInputElement, HTMLTextAreaElement, HTMLSelectElement, HTMLOptionElement, HTMLBRElement,

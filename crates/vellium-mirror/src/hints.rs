@@ -34,7 +34,7 @@ const CELL_ATTRIBUTES: [&str; 2] = ["border", "cellpadding"];
 const LANGUAGE: &str = "lang";
 
 /// The sizes, and then the others in order for a binary search.
-const SVG_ATTRIBUTES: [&str; 43] = [
+const SVG_ATTRIBUTES: [&str; 45] = [
     "width",
     "height",
     "clip-path",
@@ -53,6 +53,7 @@ const SVG_ATTRIBUTES: [&str; 43] = [
     "font-size",
     "font-style",
     "font-weight",
+    "letter-spacing",
     "lighting-color",
     "marker-end",
     "marker-mid",
@@ -78,6 +79,7 @@ const SVG_ATTRIBUTES: [&str; 43] = [
     "transform-origin",
     "vector-effect",
     "visibility",
+    "word-spacing",
 ];
 const SVG_SIZES: usize = 2;
 

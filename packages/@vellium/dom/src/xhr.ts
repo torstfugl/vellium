@@ -10,7 +10,7 @@ import { dispatchTrustedEvent, DOMException, Event, EventTarget, ProgressEvent, 
 import { extractBody, Headers, networkURL, READ_AHEAD, token } from "./fetch.js";
 import type { BodyInit, FetchHost, NetworkBlob, Receiver, ResponseData } from "./fetch.js";
 import { reflectedEvent } from "./handlers.js";
-import { webInterfaces } from "./interfaces.js";
+import { constants, webInterfaces } from "./interfaces.js";
 
 type Bytes = Uint8Array<ArrayBuffer>;
 export type SyncResult = [response: ResponseData, body: Bytes];
@@ -523,8 +523,6 @@ export function createXMLHttpRequest(
   for (const type of ["loadstart", "progress", "abort", "error", "load", "timeout", "loadend"]) reflectedEvent(XMLHttpRequestEventTarget.prototype, type);
   reflectedEvent(XMLHttpRequest.prototype, "readystatechange");
   webInterfaces(XMLHttpRequestEventTarget, XMLHttpRequestUpload, XMLHttpRequest);
-  for (const [name, value] of Object.entries(STATES)) {
-    for (const target of [XMLHttpRequest, XMLHttpRequest.prototype]) Object.defineProperty(target, name, { value, enumerable: true, writable: false, configurable: false });
-  }
+  constants(XMLHttpRequest, STATES);
   return { XMLHttpRequest, XMLHttpRequestUpload, XMLHttpRequestEventTarget };
 }
