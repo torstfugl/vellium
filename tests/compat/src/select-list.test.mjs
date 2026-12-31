@@ -261,6 +261,36 @@ test("a screen reader follows the list and chooses in it", gated, async () => {
   });
 });
 
+test("suggestions follow what is typed and go to the field", gated, async () => {
+  await inVellium(watched, async driver => {
+    await driver.eval(`place.innerHTML = "<input id=x list=l><datalist id=l><option value=apple><option value=banana label=Yellow><option>cherry<option value=apricot disabled><option value=Pineapple>text</datalist>"; x.focus(); log.length = 0; 1`);
+    const state = async () => {
+      await driver.waitForIdle(3);
+      const { control, marked, nodes } = await heard(driver);
+      return [await driver.eval("x.value"), control.expanded, nodes.filter(node => node.role === "ListBoxOption").map(node => node.name).join(), marked?.name ?? "", await driver.eval("log.splice(0).join()")].join("|");
+    };
+    const steps = [];
+    for (const key of ["ArrowDown", "ArrowUp", "Escape", "a", "p", "ArrowDown", "ArrowDown", "Enter", "Tab"]) {
+      await driver.press(key);
+      steps.push(await state());
+      if (key === "Tab") break;
+    }
+    assert.deepEqual(steps.slice(0, -1), [
+      "|true|apple,banana Yellow,cherry,Pineapple text|apple|",
+      "|true|apple,banana Yellow,cherry,Pineapple text|Pineapple text|",
+      "|false|||",
+      "a|true|apple,banana Yellow,Pineapple text||input x",
+      "ap|true|apple,Pineapple text||input x",
+      "ap|true|apple,Pineapple text|apple|",
+      "ap|true|apple,Pineapple text|Pineapple text|",
+      "Pineapple|false|||input x,change x",
+    ]);
+    // The choice was told already, so the focus goes without another change.
+    assert.match(steps.at(-1), /blur x$/);
+    assert.doesNotMatch(steps.at(-1), /change/);
+  });
+});
+
 /** A page with a script that uses unmodified packages. */
 function bundled(contents) {
   const require = createRequire(import.meta.url);

@@ -16,6 +16,7 @@ import { scrollByKey } from "./keyboard-scroll.js";
 import { closePopup, pointerInPopup, popupIn } from "./control-popup.js";
 import { controlOf } from "./input-controls.js";
 import { openList } from "./select-list.js";
+import { openSuggestions } from "./suggestions.js";
 import { dragSlider, pressSlider, releaseSlider } from "./range-input.js";
 import type { SliderDrag } from "./range-input.js";
 import { dragGrip, pressGrip } from "./resize.js";
@@ -109,6 +110,7 @@ class InputController {
   #lastClick: ClickPress | null = null;
   #pressed: Element | null = null;
   #altGraph = false;
+  #taken: string | null = null;
   #autoscroll: ((time: number) => void) | null = null;
 
   readonly drag: DragController;
@@ -404,6 +406,7 @@ class InputController {
         const focused = focusedElement(this.document, false);
         if (fields.isPrimary && focused !== null && implementsNode(focused, HTMLInputElement) && elementChain(target).includes(focused)) {
           controlOf(focused)?.pressed?.(focused, elementChain(target), time);
+          if (focused.hasAttribute("list")) openSuggestions(focused, time);
         }
         if (fields.isPrimary && focused !== null && implementsNode(focused, HTMLSelectElement) && elementChain(target).includes(focused)) openList(focused, time);
         if (!touch && pointer.slider === null && dragSource(target) === null && carried === null) {
@@ -625,11 +628,18 @@ class InputController {
   keyboard(type: "keydown" | "keyup", fields: KeyFields, time: number): boolean {
     // Escape ends a drag before anything else sees the key, as in Chromium.
     if (type === "keydown" && fields.key === "Escape" && this.drag.cancel()) return true;
+    // The release of a key that went to suggestions is not for the page either.
+    const taken = type === "keyup" && this.#taken !== null && this.#taken === fields.code;
+    this.#taken = null;
+    if (taken) return true;
     const popup = popupIn(this.document);
     if (popup !== undefined) {
       const { key, list } = popup.content;
       const passes = type === "keydown" && !fields.metaKey && (list !== undefined || !fields.ctrlKey && !fields.altKey) ? key(fields, time) === false : list?.takesAll === false;
-      if (!passes) return true;
+      if (!passes) {
+        if (type === "keydown" && list?.takesAll === false) this.#taken = fields.code;
+        return true;
+      }
     }
     if (this.os === "windows" && fields.code === "AltRight") {
       this.#altGraph = type === "keydown" && fields.key === "AltGraph";

@@ -5,7 +5,7 @@
 import { DOMTokenList, HTMLCollection, NodeList } from "./collections.js";
 import {
   defineElementInterface, disabledControl, knownDescendants, formControls, formFor, HTMLButtonElement, HTMLElement, HTMLFormElement, HTMLInputElement,
-  HTMLLabelElement, HTMLOptionElement, HTMLSelectElement, HTMLTextAreaElement, implementsNode, labelable, reflect, resetControl,
+  HTMLLabelElement, HTMLOptionElement, HTMLSelectElement, HTMLTextAreaElement, implementsNode, labelable, reflect, resetControl, textControl,
   selectRange, textOf,
 } from "./document.js";
 import { hasTransientActivation } from "./activation.js";
@@ -16,6 +16,8 @@ import { followAttributes } from "./gauges.js";
 import { constrain, lengthLimit } from "./form-validation.js";
 import { reflectClamped } from "./html-elements.js";
 import { controlOf } from "./input-controls.js";
+import type { HTMLDataListElement } from "./html-elements.js";
+import { dataListOf, openSuggestions } from "./suggestions.js";
 import { around, isDateType, isNumeric, plusSteps, stepsOf, toNumber, toText } from "./input-values.js";
 
 /** Adds the members of `source`, a class that no element has, to the prototype of a type. */
@@ -244,6 +246,8 @@ class InputMembers extends HTMLElement {
     input.value = toText(type, time, inputSteps(input));
   }
 
+  get list(): HTMLDataListElement | null { return dataListOf(this as unknown as HTMLInputElement); }
+
   showPicker(): void {
     const input = this as unknown as HTMLInputElement;
     if (input.disabled || disabledControl(input) || input.readOnly && isDateType(input.type)) {
@@ -252,7 +256,9 @@ class InputMembers extends HTMLElement {
     if (!hasTransientActivation(input.ownerDocument)) {
       throw new DOMException("Failed to execute 'showPicker' on 'HTMLInputElement': HTMLInputElement::showPicker() requires a user gesture.", "NotAllowedError");
     }
-    if (input.isConnected) controlOf(input)?.open?.(input);
+    if (!input.isConnected) return;
+    if (dataListOf(input) !== null && textControl(input)) openSuggestions(input);
+    else controlOf(input)?.open?.(input);
   }
 
   stepUp(count = 1): void { stepBy(this as unknown as HTMLInputElement, Number(count) | 0); }

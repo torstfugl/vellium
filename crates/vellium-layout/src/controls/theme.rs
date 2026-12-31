@@ -180,6 +180,24 @@ pub(crate) fn control_art(
                 ));
             }
         }
+        Kind::Field(_) if control.suggests > 0.0 => {
+            let shown = has(state, State::HOVER) || has(state, State::FOCUS);
+            if shown && !disabled && !has(state, State::READ_ONLY) {
+                // Half of the padding of the arrow is on each side of it.
+                let size = control.suggests * 0.66 / 1.34;
+                let end = content_box.size.width - control.suggests / 2.0;
+                let x = if rtl { control.suggests / 2.0 } else { end };
+                let y = content_box.size.height / 2.0;
+                paths.push(filled(
+                    polyline(&[
+                        (x - size / 2.0, y - size * 0.4),
+                        (x + size / 2.0, y - size * 0.4),
+                        (x, y + size * 0.4),
+                    ]),
+                    color,
+                ));
+            }
+        }
         Kind::List => {
             let row_height = control.row_height();
             let color = if has(state, State::FOCUS) && !disabled {

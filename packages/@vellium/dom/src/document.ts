@@ -42,6 +42,7 @@ import { closePopup } from "./control-popup.js";
 import { controlOf, inputAround, syncControl } from "./input-controls.js";
 import type { HostOS } from "./navigator-identity.js";
 import { openList, selectKey } from "./select-list.js";
+import { openSuggestions, watchSuggestions } from "./suggestions.js";
 import { isDateType, sanitizeDate } from "./input-values.js";
 import { computedStyle, CSSStyleDeclaration, type InlineStyle, type StyleChanges } from "./style.js";
 import { hasNodeIterators, NodeFilter, NodeIterator, nodeIterator, nodeIteratorsBeforeRemove, TreeWalker, treeWalker } from "./tree-walker.js";
@@ -2541,7 +2542,10 @@ function setLocalFocus(document: Document, next: FocusTarget | null, preventScro
     stateOn(next, ElementState.Focus | (state.focusVisible ? ElementState.FocusVisible : 0), true);
     for (const host of focusHosts(next)) stateOn(host, ElementState.Focus, true);
     journalFor(next)?.record(Opcode.Focus, nodeId(next), preventScroll ? FocusFlags.PreventScroll : 0, 0);
-    if (implementsNode(next, HTMLInputElement)) controlOf(next)?.focused?.(next, state.tabBackwards === true);
+    if (implementsNode(next, HTMLInputElement)) {
+      controlOf(next)?.focused?.(next, state.tabBackwards === true);
+      watchSuggestions(next);
+    }
     if (textControl(next)) textControlFocused(next, selectionFor(next));
     else if (isEditingHost(next)) editingHostFocused(next, renderedStyle);
     publishSelection(document);
@@ -4119,6 +4123,14 @@ export function writeByUser(input: HTMLInputElement, text: string, time?: number
   };
 }
 
+/** Has a field take one of the suggestions that the page has for it. */
+export function chooseSuggestion(input: HTMLInputElement, text: string, time?: number): void {
+  const tell = writeByUser(input, text, time);
+  uncommitted.delete(input);
+  editingHistory.delete(input);
+  tell();
+}
+
 /** Gives a file input what was dropped on it. */
 export function dropFiles(input: HTMLInputElement, files: readonly DOMFile[], entries: readonly (() => FileSystemEntry)[], time?: number): void {
   void input[takeFiles](files, entries.map(entry => entry()), time).catch(error => documents.get(input.ownerDocument)!.platform?.report(error));
@@ -4846,6 +4858,8 @@ export function keyboardDefault(document: Document, target: Element, key: Keyboa
       if (editable(target)) stepNumber(target, key.key === "ArrowUp" ? 1 : -1, time);
       return true;
     }
+    if ((key.key === "ArrowUp" || key.key === "ArrowDown") && !key.shiftKey && !key.ctrlKey && !key.metaKey && implementsNode(target, HTMLInputElement) &&
+        openSuggestions(target, time, key.key)) return true;
     if (movementKeys.has(key.key)) {
       moveTextCaret(target, key, word);
       return false;

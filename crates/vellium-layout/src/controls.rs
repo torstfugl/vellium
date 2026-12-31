@@ -66,6 +66,8 @@ pub(crate) struct Control {
     fits_text: bool,
     intrinsic: Size<f32>,
     metrics: Option<ControlMetrics>,
+    /// The room of the arrow of a field that has suggestions.
+    suggests: f32,
     /// How far the rows of a list are apart.
     row_height: f32,
     rows: Vec<Row>,
@@ -184,6 +186,7 @@ pub(crate) fn build(
         fits_text: fits_text && !matches!(kind, Kind::Checkbox | Kind::Radio),
         intrinsic: Size::ZERO,
         metrics: None,
+        suggests: 0.0,
         row_height: 0.0,
         rows: Vec::new(),
     };
@@ -242,6 +245,10 @@ pub(crate) fn build(
                 number("size", 20)
             };
             control.intrinsic.width = metrics.field_width(columns);
+            let list = document.attribute(owner, "list");
+            if native && field != InputKind::Password && list.is_some_and(|id| !id.is_empty()) {
+                control.suggests = css.get_font().font_size.computed_size().px() * 1.34;
+            }
             let value = shown_value(document, owner, field);
             let (state, display) =
                 editing_text(document, owner, &value, field == InputKind::Password);
@@ -738,11 +745,13 @@ pub(crate) fn compute(tree: &mut BoxTree<'_>, id: Id, input: LayoutInput) -> Lay
         unreachable!()
     };
     let rows = control.rows.clone();
+    let suggests = control.suggests;
     let row_step = control.row_height;
     for (line, (child, row)) in labels.into_iter().zip(rows).enumerate() {
         let reserve = match kind {
             Kind::Menu if native => 20.0,
-            Kind::Field(InputKind::Number) if native => 15.0,
+            Kind::Field(InputKind::Number) if native => 15.0 + suggests,
+            Kind::Field(_) if suggests > 0.0 => suggests,
             _ => row.indent,
         };
         let line_width = (width - reserve).max(0.0);

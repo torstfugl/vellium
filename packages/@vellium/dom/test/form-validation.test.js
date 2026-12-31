@@ -22,9 +22,22 @@ function failures(control) {
   return names.join(" ");
 }
 
-test("suggestions are not claimed, since none are shown", () => {
-  assert.equal("HTMLDataListElement" in global, false);
-  assert.equal("list" in document.createElement("input"), false);
+test("an input names its datalist, if its type takes one", () => {
+  const list = document.body.appendChild(element("datalist", { id: "words" }, element("option"), element("div", {}, element("option"))));
+  const field = document.body.appendChild(input({ list: "words" }));
+  assert.equal(list instanceof global.HTMLDataListElement, true);
+  assert.equal(list.options.length, 2);
+  assert.equal(field.list, list);
+  for (const type of ["checkbox", "password", "file", "hidden", "submit"]) {
+    field.type = type;
+    assert.equal(field.list, null, type);
+  }
+  field.type = "color";
+  assert.equal(field.list, list);
+  field.setAttribute("list", "other");
+  assert.equal(field.list, null);
+  list.remove();
+  field.remove();
 });
 
 test("a control tells what is wrong with it", () => {

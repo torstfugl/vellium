@@ -7,6 +7,7 @@ import type { PopupContent, PopupKey, PopupPoint } from "./control-popup.js";
 import { HTMLElement, HTMLInputElement, writeByUser } from "./document.js";
 import type { Element } from "./document.js";
 import { inputControl } from "./input-controls.js";
+import { dataListOf } from "./suggestions.js";
 
 type HSV = { hue: number; saturation: number; value: number };
 type RGB = [red: number, green: number, blue: number];
@@ -37,10 +38,7 @@ function fromHSL([hue, saturation, light]: number[]): HSV {
 
 /** The colors that the page suggests. */
 function suggestions(input: HTMLInputElement): string[] {
-  const id = input.getAttribute("list");
-  const list = id === null ? null : input.ownerDocument.getElementById(id);
-  if (list?.localName !== "datalist") return [];
-  return [...list.getElementsByTagName("option")].map(option => (option as HTMLElement & { value: string }).value.toLowerCase()).filter(color => /^#[0-9a-f]{6}$/.test(color));
+  return [...dataListOf(input)?.options ?? []].map(option => (option as HTMLElement & { value: string }).value.toLowerCase()).filter(color => /^#[0-9a-f]{6}$/.test(color));
 }
 
 function openColors(input: HTMLInputElement, time?: number): void {

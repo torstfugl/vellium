@@ -204,6 +204,16 @@ reflect(HTMLOptGroupElement.prototype, { disabled: "disabled" }, true);
 reflect(HTMLOptGroupElement.prototype, { label: "label" });
 defineElementInterface(HTMLOptGroupElement, "optgroup");
 
+const listed = new WeakMap<Element, HTMLCollection<Element>>();
+export class HTMLDataListElement extends HTMLElement {
+  get options(): HTMLCollection<Element> {
+    let options = listed.get(this);
+    if (options === undefined) listed.set(this, options = new HTMLCollection(() => [...this.getElementsByTagName("option")].filter(option => isHTML(option, "option"))));
+    return options;
+  }
+}
+defineElementInterface(HTMLDataListElement, "datalist");
+
 export class HTMLLegendElement extends HTMLElement {
   get form(): HTMLFormElement | null {
     const parent = this.parentElement;

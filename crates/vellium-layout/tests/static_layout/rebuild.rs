@@ -2839,7 +2839,7 @@ struct Author<'a> {
     controls: bool,
     /// Whether it has subgrids, anchors, masks and a top layer as well.
     seams: bool,
-    /// Whether the page has selects.
+    /// Whether the page has selects, and fields with suggestions.
     selects: bool,
 }
 
@@ -3377,8 +3377,13 @@ impl Author<'_> {
         }
     }
 
-    /// A select with options, some of them in a group.
+    /// A select with options, some of them in a group, or a field with suggestions.
     fn select(&mut self) -> u32 {
+        if self.random.below(4) == 0 {
+            let input = self.element_in(0, "input");
+            self.push(Op::Attribute(input, "list", Some("words".into())));
+            return input;
+        }
         let select = self.element_in(0, "select");
         if self.random.below(3) == 0 {
             self.push(Op::Attribute(select, "size", Some("3".into())));
@@ -3406,7 +3411,7 @@ impl Author<'_> {
             let is = |name: &&u32| matches!(author.model.nodes[name].kind, Kind::Element(tag) if tags.contains(&tag));
             all.iter().filter(is).copied().collect()
         };
-        let selects = of(self, &["select"]);
+        let selects = of(self, &["select", "input"]);
         let options = of(self, &["option", "optgroup"]);
         if selects.is_empty() || options.is_empty() || self.random.below(8) == 0 {
             let (select, parent) = (self.select(), self.parent());
@@ -3431,7 +3436,12 @@ impl Author<'_> {
                 let size = self.random.pick(&["1", "2", "5"]);
                 self.push(Op::Attribute(select, "size", on.then(|| size.to_owned())));
             }
-            4 | 5 => {
+            4 => self.push(Op::Attribute(
+                select,
+                "list",
+                on.then(|| "words".to_owned()),
+            )),
+            5 => {
                 let open = self.random.pick(&[select, option]);
                 self.push(Op::State(open, on, ElementState::OPEN));
             }
@@ -4243,7 +4253,7 @@ fn control_edits_give_what_a_new_document_gives() {
     run_seeds("VELLIUM_CONTROL_SEEDS", "0..6", Most::Controls, false);
 }
 
-/// Selects with their options.
+/// Selects with their options, and fields that have suggestions.
 #[test]
 fn select_edits_give_what_a_new_document_gives() {
     run_seeds("VELLIUM_SELECT_SEEDS", "0..6", Most::Selects, false);

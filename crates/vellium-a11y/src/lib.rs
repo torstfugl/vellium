@@ -145,7 +145,9 @@ fn properties(
     if let Some(v @ ("true" | "false")) = attr("aria-expanded") {
         node.set_expanded(v == "true");
     }
-    if tag == Some("select") && role == Role::ComboBox {
+    if tag == Some("select") && role == Role::ComboBox
+        || tag == Some("input") && attr("list").is_some() && roles::is_text_input(role)
+    {
         node.set_expanded(has(ElementState::OPEN));
     }
     if matches!(role, Role::Dialog | Role::AlertDialog)
@@ -383,11 +385,20 @@ fn relate(
     }
 }
 
-/// The option that is marked in the open list of a select.
-fn marked(doc: &Document, select: NodeId) -> Option<NodeId> {
-    let mut pending = vec![select];
+/// The option that is marked in the open list of a select, or in that of an
+/// input, which is in the tree over the page.
+fn marked(doc: &Document, control: NodeId) -> Option<NodeId> {
+    let list = if doc.html_element(control) == Some("select") {
+        control
+    } else {
+        let page = doc.children(doc.root())?.iter();
+        let page = page.rev().find(|&&id| doc.html_element(id).is_some())?;
+        let host = doc.children(*page)?.last()?;
+        doc.shadow_root(*host)?
+    };
+    let mut pending = vec![list];
     while let Some(id) = pending.pop() {
-        if id != select && doc.control_state(id).bits() & ElementState::OPEN.bits() != 0 {
+        if id != control && doc.control_state(id).bits() & ElementState::OPEN.bits() != 0 {
             return Some(id);
         }
         pending.extend(doc.children(id).unwrap_or_default());

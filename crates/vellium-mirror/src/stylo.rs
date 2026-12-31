@@ -444,7 +444,10 @@ fn element_state(element: &Element, inherited_disabled: bool) -> ElementState {
                 "details" | "dialog" => element
                     .attr(&ns!(), &markup5ever::local_name!("open"))
                     .is_some(),
-                "select" | "input" => bits & JournalState::OPEN.bits() != 0,
+                // As in Chromium, the suggestions for a text field do not count.
+                "select" | "input" => {
+                    bits & JournalState::OPEN.bits() != 0 && !element.is_text_control()
+                }
                 _ => false,
             },
         );

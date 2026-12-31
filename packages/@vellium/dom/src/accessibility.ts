@@ -12,6 +12,7 @@ import { scrollAccessibility } from "./scroll.js";
 import { isEditingHost } from "./editing/host.js";
 import { typeText } from "./editing/typing.js";
 import { chooseInList, openList } from "./select-list.js";
+import { openSuggestions } from "./suggestions.js";
 
 const pointerEvents = { bubbles: true, cancelable: true, composed: true };
 const arrowCodes = { ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40 };
@@ -81,7 +82,7 @@ function applyAction(document: Document, id: number, action: string, time: numbe
   }
   if (action === "expand" || action === "collapse") {
     const expand = action === "expand";
-    if (implementsNode(target, HTMLSelectElement)) {
+    if (implementsNode(target, HTMLSelectElement) || implementsNode(target, HTMLInputElement)) {
       const open = popupIn(document)?.owner === target;
       if (open === expand) return;
       if (open) closePopup(target, time);
@@ -89,7 +90,8 @@ function applyAction(document: Document, id: number, action: string, time: numbe
         noteUserActivation(document);
         HTMLElement.prototype.focus.call(target);
         if (focusedElement(document, false) !== target) return;
-        openList(target, time);
+        if (implementsNode(target, HTMLSelectElement)) openList(target, time);
+        else openSuggestions(target, time);
       }
       return;
     }
