@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 import type { NodeTracker } from "./document.js";
+import { shared } from "./related-realms.js";
 
 const HEADER_BYTES = 16;
 export const RECORD_BYTES = 16;
@@ -115,7 +116,12 @@ function isWireOperand(value: Operand): boolean {
   return typeof value !== "number" || (value >>> 0) === value;
 }
 
+const serials = shared("journal.serials", () => ({ last: 0 }));
+function nextSerial(): number { return ++serials.last; }
+
 export class Journal {
+  /** Tells journals apart for names that remember their atoms. */
+  readonly serial = nextSerial();
   /** The nodes that the engine behind this journal knows. */
   nodes: NodeTracker | undefined;
   #view = new DataView(new ArrayBuffer(256));

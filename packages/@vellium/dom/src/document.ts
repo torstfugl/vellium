@@ -77,17 +77,33 @@ type QuirksMode = 0 | 1 | 2;
 type NamedProperty = (node: Node, name: string) => unknown;
 type ReadyState = "loading" | "interactive" | "complete";
 type BootstrapBatch = readonly [records: ArrayBuffer, strings: readonly string[]];
-/** Never changed, so an element and its clones can share it. */
-type Attribute = {
+/** The atoms that the last journal with a name gave it. The journal is told by its serial, which keeps nothing alive. */
+type Interned = { journal: number; atom: number };
+
+/** What attributes are called. All of one name share it. */
+type AttributeName = Interned & {
   readonly name: string;
   readonly localName: string;
   readonly prefix: string | null;
   readonly namespaceURI: string | null;
-  readonly value: string;
+  /** The key in an `AttributeList`. */
+  readonly key: string;
 };
 
+/** Never changed, so an element and its clones can share it. */
+class Attribute {
+  constructor(readonly of: AttributeName, readonly value: string) {}
+  get name(): string { return this.of.name; }
+  get localName(): string { return this.of.localName; }
+  get prefix(): string | null { return this.of.prefix; }
+  get namespaceURI(): string | null { return this.of.namespaceURI; }
+}
+
 /** What an element is called. All elements of one name share it. */
-type ElementName = { readonly localName: string; readonly namespaceURI: string | null; readonly prefix: string | null };
+type ElementName = Interned & {
+  readonly localName: string; readonly namespaceURI: string | null; readonly prefix: string | null;
+  namespaceAtom: number;
+};
 const htmlNames = new Map<string, ElementName>();
 const svgNames = new Map<string, ElementName>();
 
@@ -95,7 +111,7 @@ function elementName(localName: string, namespaceURI: string | null, prefix: str
   const known = prefix !== null ? undefined : namespaceURI === HTML_NAMESPACE ? htmlNames : namespaceURI === SVG_NAMESPACE ? svgNames : undefined;
   let name = known?.get(localName);
   if (name === undefined) {
-    name = { localName, namespaceURI, prefix };
+    name = { localName, namespaceURI, prefix, journal: 0, atom: 0, namespaceAtom: 0 };
     // Script can make up names without end.
     if (known !== undefined && known.size < 512) known.set(localName, name);
   }
@@ -518,16 +534,42 @@ function lowerAscii(text: string): string {
 const MAX_KNOWN_NAMES = 1024;
 /** Lowercase names by those that script passed and that are valid. A page uses few, thousands of times. */
 const elementNamesKnown = new Map<string, string>();
-const attributeNamesKnown = new Map<string, string>();
+const attributeNamesKnown = new Map<string, AttributeName>();
 
-function htmlName(name: string, element: boolean): string {
-  const known = element ? elementNamesKnown : attributeNamesKnown;
-  let lower = known.get(name);
+function htmlName(name: string): string {
+  let lower = elementNamesKnown.get(name);
   if (lower === undefined) {
-    lower = validateLocalName(lowerAscii(name), element);
-    if (known.size < MAX_KNOWN_NAMES) known.set(name, lower);
+    lower = validateLocalName(lowerAscii(name), true);
+    if (elementNamesKnown.size < MAX_KNOWN_NAMES) elementNamesKnown.set(name, lower);
   }
   return lower;
+}
+
+/** The name of an attribute that `setAttribute` of an HTML element gets. */
+function htmlAttributeName(name: string): AttributeName {
+  let known = attributeNamesKnown.get(name);
+  if (known === undefined) {
+    known = plainName(validateLocalName(lowerAscii(name), false));
+    if (attributeNamesKnown.size < MAX_KNOWN_NAMES) attributeNamesKnown.set(name, known);
+  }
+  return known;
+}
+
+/** Names of attributes without a namespace. */
+const plainNames = new Map<string, AttributeName>();
+
+function plainName(name: string): AttributeName {
+  let known = plainNames.get(name);
+  if (known === undefined) {
+    known = { name, localName: name, prefix: null, namespaceURI: null, key: `\0${name}`, journal: 0, atom: 0 };
+    if (plainNames.size < MAX_KNOWN_NAMES) plainNames.set(name, known);
+  }
+  return known;
+}
+
+function attributeName(name: string, localName: string, prefix: string | null, namespaceURI: string | null): AttributeName {
+  return namespaceURI === null && name === localName ? plainName(name) :
+    { name, localName, prefix, namespaceURI, key: attributeKey(namespaceURI, localName), journal: 0, atom: 0 };
 }
 
 const upperNamesKnown = new Map<string, string>();
@@ -1424,7 +1466,7 @@ class ElementStyle implements InlineStyle {
   commit(text: string, changes: StyleChanges): void {
     const element = this.#element;
     const oldValue = this.read();
-    storeAttribute(element, { name: "style", localName: "style", prefix: null, namespaceURI: null, value: text }, STYLE_KEY);
+    storeAttribute(element, new Attribute(STYLE, text));
     if (oldValue === null) viewsOf(element).unsyncedStyle = true;
     const journal = journalFor(element);
     if (journal !== null) {
@@ -1479,7 +1521,7 @@ export class Element extends ParentNode {
   #html(): boolean { return this.namespaceURI === HTML_NAMESPACE && documents.get(this.ownerDocument)!.html; }
   #normalName(name: string): string {
     name = String(name);
-    return this.#html() ? attributeNamesKnown.get(name) ?? lowerAscii(name) : name;
+    return this.#html() ? attributeNamesKnown.get(name)?.name ?? lowerAscii(name) : name;
   }
 
   override get nodeName(): string { return this.tagName; }
@@ -1607,10 +1649,9 @@ export class Element extends ParentNode {
 
   setAttribute(name: string, value: string): void {
     if (arguments.length < 2) throw new TypeError("setAttribute requires name and value");
-    name = this.#html() ? htmlName(String(name), false) : validateLocalName(String(name), false);
-    const previous = this.#normalAttribute(name);
-    writeAttribute(this, previous === undefined ? { name, localName: name, prefix: null, namespaceURI: null, value: String(value) } :
-      { ...previous, value: String(value) });
+    const plain = this.#html() ? htmlAttributeName(String(name)) : plainName(validateLocalName(String(name), false));
+    const previous = this.#normalAttribute(plain.name);
+    writeAttribute(this, new Attribute(previous?.of ?? plain, String(value)));
   }
 
   setAttributeNS(namespace: string | null, name: string, value: string): void {
@@ -1621,7 +1662,7 @@ export class Element extends ParentNode {
     const { localName, prefix } = qualifiedName(namespace, name);
     const key = attributeKey(namespace, localName);
     const previous = attributesFor(this, key)?.get(key);
-    writeAttribute(this, previous === undefined ? { name, localName, prefix, namespaceURI: namespace, value } : { ...previous, value });
+    writeAttribute(this, new Attribute(previous?.of ?? attributeName(name, localName, prefix, namespace), value));
   }
 
   removeAttribute(name: string): void {
@@ -1652,8 +1693,8 @@ export class Element extends ParentNode {
     const state = attrStates.get(attr)!;
     if (state.element === this) return attr;
     if (state.element !== null) fail("InUseAttributeError", "The attribute is in use by another element");
-    const attribute = { ...state.detached };
-    const key = attributeKey(attribute.namespaceURI, attribute.localName);
+    const attribute = state.detached;
+    const { key } = attribute.of;
     const previous = nodeState(this).attributes?.get(key);
     const replaced = previous === undefined ? null : attrNode(this, previous);
     if (previous !== undefined) {
@@ -1739,7 +1780,7 @@ function attrCache(element: Element): Map<string, Attr> {
 }
 
 function attrNode(element: Element, attribute: Attribute): Attr {
-  const key = attributeKey(attribute.namespaceURI, attribute.localName);
+  const { key } = attribute.of;
   const cache = attrCache(element);
   let attr = cache.get(key);
   if (attr === undefined) cache.set(key, attr = new Attr(attrToken, element.ownerDocument, attribute, element));
@@ -1753,7 +1794,7 @@ function detachAttr(element: Element, key: string, attribute: Attribute): void {
   cache!.delete(key);
   const state = attrStates.get(attr)!;
   state.element = null;
-  state.detached = { ...attribute };
+  state.detached = attribute;
   nodeState(attr).owner = element.ownerDocument;
 }
 
@@ -1763,7 +1804,7 @@ export class Attr extends Node {
     // Attr nodes stay out of the journal, so the node starts without an owner.
     super(0, ATTRIBUTE, null);
     nodeState(this).owner = owner;
-    attrStates.set(this, { element, key: attributeKey(attribute.namespaceURI, attribute.localName), detached: { ...attribute } });
+    attrStates.set(this, { element, key: attribute.of.key, detached: attribute });
   }
 
   #attribute(): Attribute {
@@ -1790,8 +1831,8 @@ export class Attr extends Node {
   set value(value: string) {
     const state = attrStates.get(this)!;
     value = String(value);
-    if (state.element === null) state.detached = { ...state.detached, value };
-    else writeAttribute(state.element, { ...this.#attribute(), value });
+    if (state.element === null) state.detached = new Attribute(state.detached.of, value);
+    else writeAttribute(state.element, new Attribute(this.#attribute().of, value));
   }
 }
 
@@ -2667,7 +2708,7 @@ function reflectAttribute(element: Element, name: string, value: string | boolea
   if (value === false) {
     if (previous !== undefined) eraseAttribute(element, previous);
   } else if (value !== true || previous === undefined) {
-    writeAttribute(element, { name, localName: name, namespaceURI: null, prefix: null, value: value === true ? "" : value });
+    writeAttribute(element, new Attribute(plainName(name), value === true ? "" : value));
   }
 }
 
@@ -5681,9 +5722,14 @@ function createElementObject(name: string, namespace: string | null, id: number,
 function recordElement(document: Document, id: number, name: string, namespace: string | null): void {
   const { journal } = documents.get(document)!;
   if (journal === null) return;
-  const tag = journal.intern(AtomKind.Tag, name);
-  const ns = namespace === null ? 0 : journal.intern(AtomKind.Namespace, namespace);
-  journal.record(Opcode.CreateElement, id, tag, ns);
+  // The prefix is not for the engine.
+  const known = elementName(name, namespace, null);
+  if (known.journal !== journal.serial) {
+    known.atom = journal.intern(AtomKind.Tag, name);
+    known.namespaceAtom = namespace === null ? 0 : journal.intern(AtomKind.Namespace, namespace);
+    known.journal = journal.serial;
+  }
+  journal.record(Opcode.CreateElement, id, known.atom, known.namespaceAtom);
 }
 
 /** Sets an attribute that only the engine sees, or removes it with null. */
@@ -5866,7 +5912,7 @@ export class Document extends ParentNode {
   createElement(name: string, _options?: unknown): Element {
     if (arguments.length === 0) throw new TypeError("createElement requires a name");
     const { html } = documents.get(this)!;
-    const localName = html ? htmlName(String(name), true) : validateLocalName(String(name), true);
+    const localName = html ? htmlName(String(name)) : validateLocalName(String(name), true);
     const namespace = html ? HTML_NAMESPACE : null;
     const definition = lookupDefinition(this, namespace, localName);
     if (definition !== null) return constructCustomElement(this, definition, localName, null);
@@ -5903,7 +5949,7 @@ export class Document extends ParentNode {
     if (arguments.length === 0) throw new TypeError("createAttribute requires a name");
     const { html } = documents.get(this)!;
     const name = validateLocalName(html ? lowerAscii(String(localName)) : String(localName), false);
-    return createAttr(this, { name, localName: name, prefix: null, namespaceURI: null, value: "" });
+    return createAttr(this, new Attribute(plainName(name), ""));
   }
 
   createAttributeNS(namespace: string | null, qualified: string): Attr {
@@ -5911,7 +5957,7 @@ export class Document extends ParentNode {
     namespace = namespace == null || namespace === "" ? null : String(namespace);
     const name = String(qualified);
     const { prefix, localName } = qualifiedName(namespace, name);
-    return createAttr(this, { name, localName, prefix, namespaceURI: namespace, value: "" });
+    return createAttr(this, new Attribute(attributeName(name, localName, prefix, namespace), ""));
   }
 
   createComment(data: string): Comment {
@@ -6386,24 +6432,21 @@ ceReactions(Attr.prototype, ["value", "nodeValue"]);
 ceReactions(NamedNodeMap.prototype, ["setNamedItem", "setNamedItemNS", "removeNamedItem", "removeNamedItemNS"]);
 ceReactions(Range.prototype, ["deleteContents", "extractContents", "cloneContents", "insertNode", "surroundContents", "createContextualFragment"]);
 
-const plainKeys = new Map<string, string>();
-
 function attributeKey(namespace: string | null, localName: string): string {
-  if (namespace) return `${namespace}\0${localName}`;
-  let key = plainKeys.get(localName);
-  if (key === undefined) {
-    key = `\0${localName}`;
-    if (plainKeys.size < MAX_KNOWN_NAMES) plainKeys.set(localName, key);
+  return namespace ? `${namespace}\0${localName}` : plainName(localName).key;
+}
+
+function attributeAtomFor(journal: Journal, { of }: Attribute): number {
+  if (of.journal !== journal.serial) {
+    of.atom = of.namespaceURI === null ? journal.intern(AtomKind.Attribute, of.name) :
+      journal.intern(AtomKind.QualifiedAttribute, attributeKey(of.namespaceURI, of.name));
+    of.journal = journal.serial;
   }
-  return key;
+  return of.atom;
 }
 
-function attributeAtomFor(journal: Journal, attribute: Attribute): number {
-  return attribute.namespaceURI === null ? journal.intern(AtomKind.Attribute, attribute.name) :
-    journal.intern(AtomKind.QualifiedAttribute, attributeKey(attribute.namespaceURI, attribute.name));
-}
-
-const STYLE_KEY = attributeKey(null, "style");
+const STYLE = plainName("style");
+const STYLE_KEY = STYLE.key;
 
 // Chromium keeps a style attribute that the CSSOM created out of the element's
 // attribute list until something reads the attribute or the whole list, so
@@ -6421,7 +6464,8 @@ function attributesFor(element: Element, key: string): AttributeList<Attribute> 
   return nodeState(element).attributes;
 }
 
-function storeAttribute(element: Element, attribute: Attribute, key: string): void {
+function storeAttribute(element: Element, attribute: Attribute): void {
+  const { key } = attribute.of;
   matchVersion++;
   if (namesElement(attribute)) elementNames.add(attribute.value);
   const attributes = nodeState(element).attributes ??= new AttributeList();
@@ -6443,9 +6487,9 @@ function invalidateWindowName(element: Element, attribute: Attribute): void {
 }
 
 function writeAttribute(element: Element, attribute: Attribute, initial = false): void {
-  const key = attributeKey(attribute.namespaceURI, attribute.localName);
+  const { key } = attribute.of;
   const oldValue = initial ? null : attributesFor(element, key)?.get(key)?.value ?? null;
-  storeAttribute(element, attribute, key);
+  storeAttribute(element, attribute);
   invalidateWindowName(element, attribute);
   const journal = journalFor(element);
   if (journal !== null) {
@@ -6460,7 +6504,7 @@ function writeAttribute(element: Element, attribute: Attribute, initial = false)
 }
 
 function eraseAttribute(element: Element, attribute: Attribute): void {
-  const key = attributeKey(attribute.namespaceURI, attribute.localName);
+  const { key } = attribute.of;
   detachAttr(element, key, attribute);
   nodeState(element).attributes!.delete(key);
   matchVersion++;
@@ -6494,7 +6538,7 @@ function cloneNodeInto(source: Node, targetDoc: Document, deep: boolean, upgrade
   if (type === TEXT) return targetDoc.createTextNode(nodeState(source).value!);
   if (type === ATTRIBUTE && implementsNode(source, Attr)) {
     const { name, localName, prefix, namespaceURI, value } = source;
-    return createAttr(targetDoc, { name, localName, prefix, namespaceURI, value });
+    return createAttr(targetDoc, new Attribute(attributeName(name, localName, prefix, namespaceURI), value));
   }
   if (type === ELEMENT && implementsNode(source, Element)) {
     clone = targetDoc[createElementInternal](source.localName, source.namespaceURI, source.prefix);
@@ -7026,7 +7070,7 @@ function applyAttribute(node: Node, atom: JournalAtom, value: string | null): vo
     matchVersion++;
   } else {
     const prefix = namespace !== "" && name.includes(":") ? name.slice(0, name.indexOf(":")) : null;
-    storeAttribute(node, { name, localName, value, namespaceURI: namespace || null, prefix }, attributeKey(namespace, localName));
+    storeAttribute(node, new Attribute(attributeName(name, localName, prefix, namespace || null), value));
   }
   if (implementsNode(node, HTMLImageElement) && namespace === "" && localName === "src") node[imageSourceChanged]();
 }
@@ -7438,7 +7482,7 @@ function readFragment(document: Document, journal: Journal | null, list: readonl
     for (let count = next<number>(); count > 0; count--) {
       const name = next<string | null>();
       if (name !== null) {
-        writeAttribute(element, { name, localName: name, prefix: null, namespaceURI: null, value: next() }, true);
+        writeAttribute(element, new Attribute(plainName(name), next()), true);
         continue;
       }
       const attribute = { namespace: next<string | null>(), localName: next<string>(), prefix: next<string | null>() };
@@ -7453,7 +7497,7 @@ function readFragment(document: Document, journal: Journal | null, list: readonl
 
 function writeParsedAttribute(element: Element, name: ParsedName, value: string): void {
   const { localName, namespace, prefix } = name;
-  writeAttribute(element, { name: qualified(name), localName, namespaceURI: namespace, prefix, value }, true);
+  writeAttribute(element, new Attribute(attributeName(qualified(name), localName, prefix, namespace), value), true);
 }
 
 /** Puts parsed children, which `child` makes one by one, into their new parent. */
@@ -7564,20 +7608,16 @@ function materializeDocument(document: Document, parsed: readonly ParsedNode[], 
 
 function buildParserErrorDocument(doc: Document, message: string, line: number, column: number): void {
   const html = doc[createElementInternal]("html", HTML_NAMESPACE, null);
-  writeAttribute(html, { name: "xmlns", localName: "xmlns", prefix: null, namespaceURI: XMLNS_NAMESPACE, value: HTML_NAMESPACE }, true);
+  writeAttribute(html, new Attribute(attributeName("xmlns", "xmlns", null, XMLNS_NAMESPACE), HTML_NAMESPACE), true);
   const body = doc[createElementInternal]("body", HTML_NAMESPACE, null);
   const error = doc[createElementInternal]("parsererror", HTML_NAMESPACE, null);
-  writeAttribute(error, {
-    name: "style", localName: "style", prefix: null, namespaceURI: null,
-    value: "display: block; white-space: pre; border: 2px solid #c77; padding: 0 1em 0 1em; margin: 1em; background-color: #fdd; color: black",
-  }, true);
+  writeAttribute(error, new Attribute(STYLE,
+    "display: block; white-space: pre; border: 2px solid #c77; padding: 0 1em 0 1em; margin: 1em; background-color: #fdd; color: black"), true);
   const heading = doc[createElementInternal]("h3", HTML_NAMESPACE, null);
   linkFreshChild(heading, nodeState(heading), new Text("This page contains the following errors:", doc));
   const detail = doc[createElementInternal]("div", HTML_NAMESPACE, null);
-  writeAttribute(detail, {
-    name: "style", localName: "style", prefix: null, namespaceURI: null,
-    value: "font-family:monospace;font-size:12px",
-  }, true);
+  writeAttribute(detail, new Attribute(STYLE,
+    "font-family:monospace;font-size:12px"), true);
   linkFreshChild(detail, nodeState(detail), new Text(`error on line ${line} at column ${column}: ${message}`, doc));
   const footer = doc[createElementInternal]("h3", HTML_NAMESPACE, null);
   linkFreshChild(footer, nodeState(footer), new Text("Below is a rendering of the page up to the first error.", doc));
