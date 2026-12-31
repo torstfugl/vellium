@@ -198,15 +198,16 @@ pub(crate) struct LayoutData<B: Brush> {
     /// The length of the text in the layout
     pub(crate) text_len: usize,
 
+    // Vellium: clones share the outputs that line breaking only reads.
     // Output of style resolution (input to line breaking)
-    pub(crate) styles: Vec<Style<B>>,
-    pub(crate) style_metrics: Vec<StyleMetrics>,
+    pub(crate) styles: Arc<Vec<Style<B>>>,
+    pub(crate) style_metrics: Arc<Vec<StyleMetrics>>,
     pub(crate) inline_boxes: Vec<LayoutInlineBox>,
 
     // Output of shaping (input to line breaking)
     pub(crate) shaped_text: ShapedText,
-    pub(crate) runs: Vec<RunData>,
-    pub(crate) items: Vec<LayoutItem>,
+    pub(crate) runs: Arc<Vec<RunData>>,
+    pub(crate) items: Arc<Vec<LayoutItem>>,
 
     // Settings for line breaking and alignment
     pub(crate) alignment_setting: super::Alignment,
@@ -258,12 +259,12 @@ impl<B: Brush> Default for LayoutData<B> {
             width: 0.,
             full_width: 0.,
             height: 0.,
-            styles: Vec::new(),
-            style_metrics: Vec::new(),
+            styles: Arc::default(),
+            style_metrics: Arc::default(),
             inline_boxes: Vec::new(),
             shaped_text: ShapedText::new(),
-            runs: Vec::new(),
-            items: Vec::new(),
+            runs: Arc::default(),
+            items: Arc::default(),
             lines: Vec::new(),
             line_items: Vec::new(),
             aligned_subtree_offsets: Vec::new(),
@@ -297,12 +298,12 @@ impl<B: Brush> LayoutData<B> {
         self.justify = TextJustify::default();
         self.breaks_words = false;
         self.aligned_groups = Arc::default();
-        self.styles.clear();
-        self.style_metrics.clear();
+        self.styles = Arc::default();
+        self.style_metrics = Arc::default();
         self.inline_boxes.clear();
         self.shaped_text.clear();
-        self.runs.clear();
-        self.items.clear();
+        self.runs = Arc::default();
+        self.items = Arc::default();
         self.lines.clear();
         self.line_items.clear();
         self.aligned_subtree_offsets.clear();
@@ -333,7 +334,7 @@ impl<B: Brush> LayoutData<B> {
 
     /// Push an out-of-flow box to the list of items
     pub(crate) fn push_out_of_flow_box(&mut self, index: usize, bidi_level: BidiLevel) {
-        self.items.push(LayoutItem {
+        Arc::make_mut(&mut self.items).push(LayoutItem {
             kind: LayoutItemKind::OutOfFlowBox,
             index,
             bidi_level,
@@ -411,8 +412,8 @@ impl<B: Brush> LayoutData<B> {
             has_mixed_style_atoms,
         };
 
-        self.runs.push(run);
-        self.items.push(LayoutItem {
+        Arc::make_mut(&mut self.runs).push(run);
+        Arc::make_mut(&mut self.items).push(LayoutItem {
             kind: LayoutItemKind::TextRun,
             index: self.runs.len() - 1,
             bidi_level: shaped_run.bidi_level,
@@ -539,7 +540,7 @@ impl ContentWidthsMeasurer {
     #[inline(always)]
     fn measure<B: Brush>(mut self, layout_data: &LayoutData<B>) -> ContentWidths {
         self.breaks_words = layout_data.breaks_words;
-        for item in &layout_data.items {
+        for item in layout_data.items.iter() {
             match item.kind {
                 LayoutItemKind::TextRun => {
                     let slice = layout_data.shaped_text.run_slice(item.index as u32);

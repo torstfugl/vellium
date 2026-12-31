@@ -4,6 +4,7 @@
 //! Text shaping implementation using `harfrust`for shaping
 //! and `icu` for text analysis.
 
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use parley_engine::installed_face::stands_for_another;
 use parley_engine::shape::{CharCluster, Coverage};
@@ -202,9 +203,9 @@ pub(crate) fn shape_text<'a, B: Brush>(
         .peekable();
     // Vellium: layouts are kept, so their lists have the size they need.
     let run_count = layout.data.shaped_text.runs().len();
-    layout.data.runs.reserve_exact(run_count);
+    Arc::make_mut(&mut layout.data.runs).reserve_exact(run_count);
     let boxes = inline_boxes.iter().filter(|b| !b.is_inline_object());
-    layout.data.items.reserve_exact(run_count + boxes.count());
+    Arc::make_mut(&mut layout.data.items).reserve_exact(run_count + boxes.count());
     for shaped_run_idx in 0..run_count {
         let shaped_run = &layout.data.shaped_text.runs()[shaped_run_idx];
         let run_text_byte_start = shaped_run.range.byte_range.start;

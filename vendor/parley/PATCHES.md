@@ -55,3 +55,6 @@ The source is from the crates.io release at Parley commit
   of text in the other direction than the paragraph either.
 - `font.rs`: `FontContext::find_family` finds the family for a name and the attributes of a
   style in place of the collection. Vellium sets it on Windows.
+- `builder.rs`, `data.rs`, `shape/mod.rs`: copies of a layout share its styles, their
+  metrics, runs and items, and `line_break.rs` keeps the few style indices of a line in
+  place.

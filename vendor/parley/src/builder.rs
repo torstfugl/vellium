@@ -10,6 +10,7 @@ use super::style::{Brush, StyleProperty, TextStyle};
 use super::layout::Layout;
 
 use alloc::string::String;
+use alloc::sync::Arc;
 use core::ops::RangeBounds;
 use parlance::BaseDirection;
 use parley_engine::break_overrides::LineBreakOverrideFn;
@@ -488,9 +489,7 @@ fn build_into_layout<B: Brush>(
     }
 
     // Copy the visual styles into the layout
-    layout
-        .data
-        .styles
+    Arc::make_mut(&mut layout.data.styles)
         .extend(lcx.style_table.iter().map(|s| s.as_layout_style()));
 
     {
@@ -515,7 +514,7 @@ fn build_into_layout<B: Brush>(
         &lcx.style_table,
         &layout.data.shaped_text,
         options.quantize,
-        &mut layout.data.style_metrics,
+        Arc::make_mut(&mut layout.data.style_metrics),
     );
 
     // Vellium: only such text needs a look at each letter.
