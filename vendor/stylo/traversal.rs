@@ -550,7 +550,7 @@ where
                     let dom_depth = context.thread_local.current_dom_depth;
                     context.thread_local.sharing_cache.insert_if_possible(
                         &element,
-                        &new_styles.primary,
+                        &new_styles,
                         Some(&mut target),
                         dom_depth,
                         context.shared,
@@ -607,7 +607,7 @@ where
             if !new_styles.primary.reused_via_rule_node {
                 context.thread_local.sharing_cache.insert_if_possible(
                     &element,
-                    &new_styles.primary,
+                    &new_styles,
                     None,
                     context.thread_local.current_dom_depth,
                     context.shared,

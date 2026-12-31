@@ -260,6 +260,8 @@ to style again when one changes:
 - In `matching.rs`, all descendants are matched again when an element gets another
   `container-type` or `container-name`, or a container another writing mode, or
   comes to or from `display: contents`. Gecko leaves a part of that to its layout.
+- In `sharing/mod.rs`, a container whose pseudo-elements go by its size does not
+  share its styles. One just like it can have another size.
 
 ## Cascade the same rules once for all that inherit the same
 

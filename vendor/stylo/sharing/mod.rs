@@ -72,7 +72,7 @@ use crate::dom::{SendElement, TElement, TNode};
 use crate::properties::ComputedValues;
 use crate::rule_tree::StyleSource;
 use crate::selector_map::RelevantAttributes;
-use crate::style_resolver::{PrimaryStyle, ResolvedElementStyles};
+use crate::style_resolver::ResolvedElementStyles;
 use crate::stylist::Stylist;
 use crate::values::AtomIdent;
 use atomic_refcell::{AtomicRefCell, AtomicRefMut};
@@ -621,7 +621,7 @@ impl<E: TElement> StyleSharingCache<E> {
     pub fn insert_if_possible(
         &mut self,
         element: &E,
-        style: &PrimaryStyle,
+        styles: &ResolvedElementStyles,
         validation_data_holder: Option<&mut StyleSharingTarget<E>>,
         dom_depth: usize,
         shared_context: &SharedStyleContext,
@@ -662,6 +662,20 @@ impl<E: TElement> StyleSharingCache<E> {
             return;
         }
 
+        // The pseudo-elements of a container go by its own size, and one just like
+        // it can have another.
+        let style = styles.primary.style();
+        if !style.get_box().get_container_type().is_normal() {
+            let pseudos = styles.pseudos.as_array().iter().flatten();
+            let flags = pseudos.fold(style.flags, |flags, pseudo| flags | pseudo.flags);
+            let by_size = ComputedValueFlags::USES_CONTAINER_UNITS
+                | ComputedValueFlags::DEPENDS_ON_CONTAINER_SIZE_QUERY;
+            if flags.intersects(by_size) {
+                debug!("Failing to insert to the cache: goes by its own size");
+                return;
+            }
+        }
+
         debug!(
             "Inserting into cache: {:?} with parent {:?}",
             element, parent
@@ -681,7 +695,6 @@ impl<E: TElement> StyleSharingCache<E> {
             *element,
             validation_data_holder,
             style
-                .style()
                 .flags
                 .intersects(ComputedValueFlags::CONSIDERED_NONTRIVIAL_SCOPED_STYLE),
         );

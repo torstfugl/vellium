@@ -2038,7 +2038,8 @@ impl Document {
     }
 
     /// Has the next restyle look at the elements whose styles use units of the
-    /// viewport.
+    /// viewport, and at those with pseudo-elements that can use them without the
+    /// styles of the element showing it.
     pub fn restyle_viewport_units(&mut self) {
         let _tree = TraversalTree::new(self);
         for slot in self.slots.values() {
@@ -2047,8 +2048,10 @@ impl Document {
             };
             let uses_them = node.has_data.get() && {
                 let data = node.style.borrow();
-                data.styles.get_primary().is_some()
-                    && data.styles.viewport_unit_usage() != ViewportUnitUsage::None
+                data.styles.get_primary().is_some_and(|css| {
+                    data.styles.viewport_unit_usage() != ViewportUnitUsage::None
+                        || self.reads_lazy_pseudos(node.id, css)
+                })
             };
             if uses_them {
                 node.style
@@ -2447,9 +2450,15 @@ impl Document {
             {
                 let old = std::mem::replace(known, size);
                 resized.push((id, old, size));
-                if let Some(update) = &mut self.containers.update {
-                    update.resized(id, old, size);
-                }
+            }
+        }
+        if let Some(update) = &mut self.containers.update {
+            // What the others have around a new one is not final.
+            if !resumed.is_empty() {
+                update.forget_sizes();
+            }
+            for &(id, old, size) in &resized {
+                update.resized(id, old, size);
             }
         }
         if resumed.is_empty() && resized.is_empty() {

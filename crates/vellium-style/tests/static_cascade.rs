@@ -6,7 +6,7 @@ use style::servo_arc::Arc;
 use url::Url;
 use vellium_assets::Pack;
 use vellium_journal::BatchDecoder;
-use vellium_mirror::Document;
+use vellium_mirror::{Document, container_size};
 use vellium_style::{Cascade, screen};
 use vellium_types::NodeId;
 use vellium_types::journal::{Opcode, Record, STYLE_IMPORTANT};
@@ -3448,4 +3448,31 @@ fn the_style_of_a_selection_is_only_made_when_asked_for() {
         look(".card::selection { color: red }"),
         [Some(red), None, None]
     );
+}
+
+/// Sizes that go back and forth keep a scrollbar, but not while containers in
+/// them still get their first size.
+#[test]
+fn a_size_comes_back_only_once_all_containers_have_theirs() {
+    let pack = fixture();
+    let (mut doc, mut decoder, mut cascade) = load(&pack);
+    let sheet = "body, .card, .card > span { container-type: inline-size }";
+    let sheet = batch_bytes(&[record(Opcode::SetText, CSS, 0, 0)], &[sheet]);
+    doc.apply_journal(&mut decoder, &sheet).unwrap();
+    doc.measure_containers();
+    cascade.update(&mut doc, screen(800.0, 600.0, 1.0)).unwrap();
+    let mut comes_back = |sizes: &[(u32, f32)]| {
+        let sizes = sizes
+            .iter()
+            .map(|&(node, width)| (id(node), container_size(width, None)));
+        cascade.resize_containers(&mut doc, sizes);
+        doc.follow_containers(true);
+        let repeats = doc.containers_repeat();
+        cascade.restyle(&mut doc).unwrap();
+        repeats
+    };
+    assert!(!comes_back(&[(BODY, 640.0)]));
+    assert!(!comes_back(&[(BODY, 625.0), (CARD, 100.0)]));
+    assert!(!comes_back(&[(BODY, 640.0), (CHILD, 100.0)]));
+    assert!(comes_back(&[(BODY, 625.0)]));
 }

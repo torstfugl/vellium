@@ -84,6 +84,11 @@ impl Update {
         self.repeats |= sizes.contains(&new);
         sizes.push(old);
     }
+
+    /// Has the sizes so far not count for whether one comes back.
+    pub fn forget_sizes(&mut self) {
+        self.sizes.clear();
+    }
 }
 
 struct Before {

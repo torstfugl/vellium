@@ -904,6 +904,32 @@ const KEPT: &[Case] = &[
         &[(625, 380), (625, 380), (625, 480)],
     ),
     (
+        "a horizontal bar makes the content low enough",
+        false,
+        &[
+            &[
+                ("s", "height", "calc(max(0px, 100% - 90px) * 100 + 10px)"),
+                ("s", "width", "10px"),
+                ("row", "display", "none"),
+            ],
+            &[("s", "width", "195px")],
+        ],
+        &[(185, 100), (200, 85)],
+    ),
+    (
+        "page: a vertical bar makes the content narrow enough",
+        true,
+        &[
+            &[
+                ("s", "height", "100px"),
+                ("s", "width", "calc(max(0px, 100% - 380px) * 100 + 10px)"),
+                ("row", "display", "none"),
+            ],
+            &[("s", "height", "470px"), ("window", "size", "394x480")],
+        ],
+        &[(640, 465), (379, 480)],
+    ),
+    (
         "page: two bars that need each other",
         true,
         &[

@@ -766,10 +766,10 @@ pub(crate) fn layout(
         }
         bars.0.insert(id, bar);
     }
-    // Boxes that got a scrollbar since the space around them last changed.
-    // They keep it, or content that only overflows without one would never
+    // The scrollbars that boxes got since the space around them last changed.
+    // They keep those, or content that only overflows without one would never
     // settle.
-    let mut grown: FxHashSet<Id> = FxHashSet::default();
+    let mut grown: FxHashMap<Id, Axes> = FxHashMap::default();
     // Boxes whose scrollbars were made narrower since then, when the
     // containing block first supplied a percentage basis. A second time only
     // follows from the first: the box around shrinks with its scrollbars.
@@ -817,8 +817,10 @@ pub(crate) fn layout(
             let full = bar.edges(tree, viewport, false, had);
             let edges = if started.insert(id) && full != current {
                 full
-            } else if keep || grown.contains(&id) {
+            } else if keep {
                 bar.edges(tree, viewport, true, had)
+            } else if let Some(&kept) = grown.get(&id) {
+                bar.edges(tree, viewport, true, kept)
             } else {
                 // As in Chromium, a transform alone does not make both go.
                 let measure = !tree[id].emission.stale || !bar.fits_without_both(tree);
@@ -832,8 +834,9 @@ pub(crate) fn layout(
                     edges
                 }
             };
-            let grows = axes(edges).iter().zip(had).any(|(&has, had)| has && !had);
-            let narrows = axes(edges) == had && edges != full;
+            let now = axes(edges);
+            let new = [0, 1].map(|axis| now[axis] && !had[axis]);
+            let narrows = now == had && edges != full;
             if current == edges || narrows && !narrowed.insert(id) {
                 continue;
             }
@@ -842,10 +845,11 @@ pub(crate) fn layout(
                 !std::iter::successors(tree[*inner].parent, |&above| tree[above].parent)
                     .any(|above| above == id)
             };
-            grown.retain(outside);
+            grown.retain(|inner, _| outside(inner));
             narrowed.retain(outside);
-            if grows {
-                grown.insert(id);
+            if new != [false; 2] {
+                let kept = grown.entry(id).or_default();
+                *kept = [0, 1].map(|axis| kept[axis] || new[axis]);
             }
             dirty.extend(std::iter::successors(Some(id), |&id| {
                 tree.boxes.layout_parent(id)

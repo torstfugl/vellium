@@ -4540,3 +4540,21 @@ fn a_limit_by_content_leaves_out_the_tracks_of_a_subgrid() {
     ]);
     check_edits(&ops);
 }
+
+#[test]
+fn placeholders_and_backdrops_follow_the_width_of_the_window() {
+    let rule = |selector: &str, declaration| Op::Rule(0, 0, "", selector.into(), vec![declaration]);
+    check_edits(&[
+        rule("::placeholder", ("font-size", "4vw")),
+        rule("::backdrop", ("width", "50vw")),
+        Op::Element(101, "textarea"),
+        Op::Attribute(101, "placeholder", Some("every block".into())),
+        Op::Insert(super::BODY, 101, 0),
+        Op::Element(102, "div"),
+        Op::Insert(super::BODY, 102, 0),
+        Op::State(102, true, ElementState::POPOVER_OPEN),
+        Op::Frame(true, true),
+        Op::Resize(400.0, 480.0),
+        Op::Frame(true, true),
+    ]);
+}

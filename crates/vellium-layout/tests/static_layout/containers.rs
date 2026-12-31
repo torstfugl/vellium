@@ -865,3 +865,42 @@ fn a_fixed_box_has_its_insets_from_the_viewport() {
         assert_eq!(right, format!("{}px", super::VIEWPORT.width - 32.0));
     });
 }
+
+/// They can have the same rules and still not the same style.
+#[test]
+fn containers_that_are_alike_have_styles_for_their_own_sizes() {
+    let css = "#g { display: grid; grid-template-columns: 100px 400px 300px }
+        .c { container-type: inline-size }
+        .c::before { content: 'a'; display: block; width: 50cqw }
+        .d { width: 50cqw }
+        @container (width > 200px) { .c::after { content: 'b' } .d { color: red } }";
+    let container = |id| {
+        format!(
+            r#"<div class="c" id="{id}"><section id="s{id}"><p class="d" id="d{id}">a</p></section></div>"#
+        )
+    };
+    let markup = ["a", "b", "c"].map(container).concat();
+    let markup = format!(r#"<div id="g">{markup}</div>"#);
+    with_page(css, &markup, |mut page| {
+        let mut check = |widths: [u32; 3]| {
+            let columns = widths.map(|width| format!("{width}px")).join(" ");
+            page.set("g", "grid-template-columns", &columns);
+            for (id, width) in ["a", "b", "c"].into_iter().zip(widths) {
+                let half = format!("{}px", width / 2);
+                let (after, color) = if width > 200 {
+                    ("\"b\"", RED)
+                } else {
+                    ("none", BLACK)
+                };
+                assert_eq!(page.style_of(id, Some(Pseudo::Before), "width"), half);
+                assert_eq!(page.style_of(id, Some(Pseudo::After), "content"), after);
+                let inner = format!("d{id}");
+                assert_eq!(page.style(&inner, "width"), half);
+                assert_eq!(page.style(&inner, "color"), color);
+            }
+        };
+        check([100, 400, 300]);
+        check([400, 100, 300]);
+        check([300, 300, 100]);
+    });
+}
