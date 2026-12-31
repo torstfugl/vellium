@@ -35,7 +35,7 @@ struct Marks {
 /// `images` holds. With `clipped` nothing outside of its size shows.
 pub fn svg_geometry(xml: &str, clipped: bool, images: &mut ImageCatalog) -> Option<SvgGeometry> {
     let (xml, marks) = mark(xml);
-    let tree = usvg::Tree::from_str(&xml, &crate::images::svg_options()).ok()?;
+    let tree = crate::svg_limits::parse(&xml, &crate::images::svg_options())?;
     let tree = Arc::new(tree);
     let (width, height) = (tree.size().width(), tree.size().height());
     let around = if clipped { 0.0 } else { UNCLIPPED };
@@ -63,7 +63,7 @@ pub fn svg_geometry(xml: &str, clipped: bool, images: &mut ImageCatalog) -> Opti
 
 /// All of an SVG as one image, which `images` holds.
 pub fn svg_picture(xml: &str, images: &mut ImageCatalog) -> Option<SvgPicture> {
-    let tree = usvg::Tree::from_str(xml, &crate::images::svg_options()).ok()?;
+    let tree = crate::svg_limits::parse(xml, &crate::images::svg_options())?;
     let area = Rect::new(
         0.0,
         0.0,
@@ -194,6 +194,10 @@ pub(crate) struct Part {
 
 impl Part {
     pub fn draw(&self, size: [u32; 2], scale: [f64; 2]) -> Option<Pixmap> {
+        crate::svg_limits::or_nothing(|| self.draw_in(size, scale))
+    }
+
+    fn draw_in(&self, size: [u32; 2], scale: [f64; 2]) -> Option<Pixmap> {
         let Some((last, around)) = self.place.split_last() else {
             let mut image = Pixmap::new(size[0], size[1])?;
             let transform = Transform::from_scale(scale[0] as f32, scale[1] as f32);
@@ -824,7 +828,7 @@ pub fn svg_map(
     is_use: &dyn Fn(&str) -> bool,
     is_empty: &dyn Fn(&str) -> bool,
 ) -> Option<SvgMap> {
-    let tree = usvg::Tree::from_str(xml, &crate::images::svg_options()).ok()?;
+    let tree = crate::svg_limits::parse(xml, &crate::images::svg_options())?;
     let mut reader = MapReader {
         is_use,
         is_empty,

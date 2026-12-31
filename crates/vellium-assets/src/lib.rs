@@ -65,6 +65,7 @@ mod images;
 mod remote_images;
 mod svg;
 mod svg_fonts;
+mod svg_limits;
 pub use images::{
     BlobResolver, DecodedImage, ElementImage, Image, ImageCatalog, IntrinsicSize, PageImage,
     Resource, Resources, SizedImage, premultiply_rgba, svg_intrinsic,

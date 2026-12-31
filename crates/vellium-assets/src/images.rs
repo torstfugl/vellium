@@ -147,7 +147,11 @@ fn rasterize_svg(bytes: &[u8], natural: [u32; 2], scale: [f64; 2]) -> Option<Bit
         fontdb: crate::svg_fonts::for_image(bytes),
         ..svg_options()
     };
-    let tree = resvg::usvg::Tree::from_data(bytes, &options).ok()?;
+    let tree = match std::str::from_utf8(bytes) {
+        Ok(xml) => crate::svg_limits::parse(xml, &options)?,
+        // It is compressed.
+        Err(_) => resvg::usvg::Tree::from_data(bytes, &options).ok()?,
+    };
     let side = |i: usize| (f64::from(natural[i]) * scale[i]).round() as u32;
     let [width, height] = [side(0), side(1)];
     // Match the default image decoder's allocation limit.
@@ -164,7 +168,10 @@ fn rasterize_svg(bytes: &[u8], natural: [u32; 2], scale: [f64; 2]) -> Option<Bit
     };
     let transform = resvg::tiny_skia::Transform::from_scale(fill(0), fill(1));
     let mut image = resvg::tiny_skia::Pixmap::new(width, height)?;
-    resvg::render(&tree, transform, &mut image.as_mut());
+    crate::svg_limits::or_nothing(|| {
+        resvg::render(&tree, transform, &mut image.as_mut());
+        Some(())
+    })?;
     Some(Bitmap {
         size: [width, height],
         stride: width.checked_mul(4)?,
