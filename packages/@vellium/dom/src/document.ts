@@ -3531,7 +3531,10 @@ export class HTMLOptionElement extends HTMLElement {
   declare disabled: boolean;
 
   get form(): HTMLFormElement | null { return selectFor(this)?.form ?? null; }
-  get index(): number { return Math.max(0, [...selectFor(this)?.options ?? []].indexOf(this)); }
+  get index(): number {
+    const select = selectFor(this);
+    return select === null ? 0 : optionsIn(select).indexOf(this);
+  }
   get value(): string { return this.getAttribute("value") ?? this.text; }
   set value(value: string) { this.setAttribute("value", value); }
   get text(): string { return (this.textContent ?? "").replace(/[\t\n\f\r ]+/g, " ").trim(); }
@@ -3577,15 +3580,29 @@ export class HTMLOptionElement extends HTMLElement {
 }
 reflect(HTMLOptionElement.prototype, { disabled: "disabled" }, true);
 
+const optionLists = new WeakMap<HTMLSelectElement, { version: number; options: HTMLOptionElement[] }>();
+/** The options of a select. Each step through its collection asks for all of them. */
+function optionsIn(select: HTMLSelectElement): readonly HTMLOptionElement[] {
+  const known = optionLists.get(select);
+  if (known?.version === matchVersion) return known.options;
+  const options: HTMLOptionElement[] = [];
+  for (const child of childrenOf(select)) {
+    if (implementsNode(child, HTMLOptionElement)) options.push(child);
+    else if (implementsNode(child, Element) && child.localName === "optgroup") {
+      for (const option of childrenOf(child)) if (implementsNode(option, HTMLOptionElement)) options.push(option);
+    }
+  }
+  optionLists.set(select, { version: matchVersion, options });
+  return options;
+}
+
 const optionsToken = Symbol("HTMLOptionsCollection constructor");
 const selectOf = new WeakMap<object, HTMLSelectElement>();
 
 export class HTMLOptionsCollection extends HTMLCollection<HTMLOptionElement> {
   constructor(token: symbol, select: HTMLSelectElement) {
     if (token !== optionsToken) throw new TypeError("Illegal constructor");
-    super(() => [...knownDescendants(select)].filter(
-      (option): option is HTMLOptionElement => implementsNode(option, HTMLOptionElement) && selectFor(option) === select,
-    ), undefined, (index, value) => {
+    super(() => optionsIn(select), undefined, (index, value) => {
       if (value === null || value === undefined) { this.remove(index); return; }
       if (!implementsNode(value, HTMLOptionElement)) throw new TypeError("parameter 2 is not of type 'HTMLOptionElement'.");
       const old = this.item(index);
@@ -3625,6 +3642,8 @@ export class HTMLOptionsCollection extends HTMLCollection<HTMLOptionElement> {
 export class HTMLSelectElement extends HTMLElement {
   #options?: HTMLOptionsCollection;
   #selected?: HTMLCollection<HTMLOptionElement>;
+  /** The option that was selected when the options were last looked through. */
+  #chosen?: HTMLOptionElement;
   declare name: string;
   declare disabled: boolean;
   declare multiple: boolean;
@@ -3632,7 +3651,7 @@ export class HTMLSelectElement extends HTMLElement {
   get form(): HTMLFormElement | null { return formFor(this); }
   get options(): HTMLOptionsCollection { return this.#options ??= new HTMLOptionsCollection(optionsToken, this); }
   get selectedOptions(): HTMLCollection<HTMLOptionElement> {
-    return this.#selected ??= new HTMLCollection(() => [...this.options].filter(option => option.selected));
+    return this.#selected ??= new HTMLCollection(() => optionsIn(this).filter(option => option.selected));
   }
   get length(): number { return this.options.length; }
   set length(value: number) { this.options.length = value; }
@@ -3648,25 +3667,33 @@ export class HTMLSelectElement extends HTMLElement {
   get size(): number { return Math.max(0, Number.parseInt(this.getAttribute("size") ?? "", 10) | 0); }
   set size(value: number) { this.setAttribute("size", String(value >>> 0)); }
 
-  get selectedIndex(): number { return [...this.options].findIndex(option => option.selected); }
+  get selectedIndex(): number { return optionsIn(this).findIndex(option => option.selected); }
   set selectedIndex(value: number) {
-    const target = this.options.item(value | 0);
-    for (const option of this.options) option[selectionState](option === target, option === target);
+    const target = optionsIn(this)[value | 0] ?? null;
+    for (const option of optionsIn(this)) option[selectionState](option === target, option === target);
     writeValue(this, target?.value ?? "");
   }
 
-  get value(): string { return this.options.item(this.selectedIndex)?.value ?? ""; }
+  get value(): string { return optionsIn(this).find(option => option.selected)?.value ?? ""; }
   set value(value: string) {
     value = String(value);
-    this.selectedIndex = [...this.options].findIndex(option => option.value === value);
+    this.selectedIndex = optionsIn(this).findIndex(option => option.value === value);
+  }
+
+  /** An option, or something in one, came or went. As long as the one that is selected stays, no other becomes it. */
+  childChanged(child: Node): void {
+    const stays = this.#chosen?.selected === true && selectFor(this.#chosen) === this;
+    if (stays && nodeState(child).type !== TEXT && !(implementsNode(child, HTMLOptionElement) && (!child.selected || child === this.#chosen)) || !stays) this.updateSelection();
+    else formHooks.changed(this);
   }
 
   updateSelection(preferred?: HTMLOptionElement): void {
     formHooks.changed(this);
     if (this.multiple) return;
-    const options = [...this.options];
+    const options = optionsIn(this);
     const selected = preferred ?? options.findLast(option => option.selected);
     const target = selected ?? (this.size <= 1 ? options.find(option => !option.disabled && !(option.parentElement !== this && option.parentElement!.hasAttribute("disabled"))) : undefined);
+    this.#chosen = target;
     for (const option of options) if (option.selected !== (option === target)) option[selectionState](option === target);
   }
 
@@ -3677,7 +3704,7 @@ export class HTMLSelectElement extends HTMLElement {
   }
 
   [resetControl](): void {
-    for (const option of this.options) option[resetOption]();
+    for (const option of optionsIn(this)) option[resetOption]();
     this.updateSelection();
     writeValue(this, this.value);
     formHooks.changed(this);
@@ -5639,7 +5666,7 @@ function treeChanged(parent: Node, child: Node, inserted: boolean): void {
   if (made.selects) {
     for (let node: Node | null = parent; node !== null; node = node.parentNode) {
       if (implementsNode(node, HTMLSelectElement)) {
-        node.updateSelection();
+        node.childChanged(child);
         break;
       }
     }
