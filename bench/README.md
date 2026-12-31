@@ -35,3 +35,12 @@ submitted. It runs headless on any system, and says at its top how to start it.
 their HTML to the frame that shows them, and a new width for the window. It takes
 several runtimes, and Chromium to compare with, and has them take turns. It runs
 headless on any system, and says at its top what each number is.
+
+## Editing a long note
+
+`editing/` puts an app around the editor page of `key-latency/`: it measures the
+blocks, checks the spelling and saves the whole note while someone types. In a
+note of 10,000 blocks `editing/run.mjs` times the keys right after opening, and
+then one click, key, selection, format, undo, copy and paste at a time. It takes
+several runtimes, and Chromium to compare with, and has them take turns. It runs
+headless on any system, and says at its top how to start it.

@@ -169,7 +169,7 @@ function Editor() {
     const state = EditorState.create({
       doc: note(count),
       plugins: [history(), keymap({ "Mod-z": undo, "Mod-y": redo, "Mod-b": toggleMark(marks.strong), "Shift-Enter": lineBreak, Enter: splitListItem(nodes.list_item) }),
-        keymap(baseKeymap), placeholder, focus, blockIds, bubble],
+        keymap(baseKeymap), placeholder, focus, blockIds, bubble, ...globalThis.editorPlugins ?? []],
     });
     const view = new EditorView(mount.current, {
       state,

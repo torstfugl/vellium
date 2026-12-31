@@ -99,6 +99,7 @@ export class ChromiumDriver extends AppDriver {
     dpr = 1,
     timeoutMs = 30_000,
     executablePath = findChromiumPath(),
+    args = [],
   }) {
     if (!fs.existsSync(path.join(distDir, "index.html"))) {
       throw new Error(`Built app index.html not found in ${distDir}`);
@@ -107,9 +108,11 @@ export class ChromiumDriver extends AppDriver {
     let browser = null;
     let context = null;
     try {
+      const options = chromiumRenderOptions();
       browser = await chromium.launch({
         executablePath,
-        ...chromiumRenderOptions(),
+        ...options,
+        args: [...options.args, ...args],
         timeout: timeoutMs,
       });
       context = await browser.newContext({
