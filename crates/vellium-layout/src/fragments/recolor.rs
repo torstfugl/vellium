@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Gives fragments that stay in place the paint values of a style with another
-//! color or cursor, without making them again.
+//! color or cursor, or that the pointer finds or not, without making them again.
 use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
@@ -53,6 +53,11 @@ impl Emitter<'_, '_> {
         origin: Point,
         context: Context,
     ) {
+        // The pointer finds one marker and not another of the same style.
+        if self.tree[node].kind == FragmentKind::Marker {
+            self.emit_box(node, id, origin, context, true);
+            return;
+        }
         let css = self.tree[node].css.clone().expect("a styled box");
         let old = Arc::clone(&self.fragments.nodes[&id].style);
         if let Some(new) = self.recolored.get(&old, &css) {

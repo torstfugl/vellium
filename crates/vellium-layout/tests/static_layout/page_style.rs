@@ -119,6 +119,7 @@ fn inherited_colors_lay_out_nothing() {
     for (name, value, paints) in [
         ("color", "red", true),
         ("cursor", "wait", true),
+        ("pointer-events", "none", true),
         ("--unused", "1px", false),
     ] {
         let mut updated = engine(&pack);

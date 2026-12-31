@@ -1055,7 +1055,7 @@ const SEAMS: [Declaration; 56] = [
 const TEXT_TAGS: [&str; 7] = ["div", "div", "span", "span", "span", "p", "br"];
 
 /// What boxes take without another layout, with what paints by it.
-const COLORS: [Declaration; 36] = [
+const COLORS: [Declaration; 40] = [
     ("color", "green"),
     ("color", "rgb(9 8 200 / 50%)"),
     ("color", "transparent"),
@@ -1063,6 +1063,8 @@ const COLORS: [Declaration; 36] = [
     ("color", "inherit"),
     ("cursor", "pointer"),
     ("cursor", "wait"),
+    ("pointer-events", "none"),
+    ("pointer-events", "auto"),
     ("caret-color", "red"),
     ("--x", "purple"),
     ("--x", "orange"),
@@ -1095,6 +1097,8 @@ const COLORS: [Declaration; 36] = [
     ("mask-clip", "content-box"),
     ("overflow", "auto"),
     ("display", "table-cell"),
+    ("pointer-events", "inherit"),
+    ("user-select", "none"),
 ];
 
 const MIXED_TAGS: [&str; 8] = [
@@ -3619,8 +3623,13 @@ impl Author<'_> {
         let at = if self.random.below(4) == 0 {
             COLORS.len()
         } else {
-            12
+            14
         };
+        if self.random.below(12) == 0 {
+            let inert = (self.random.below(2) == 0).then(String::new);
+            self.push(Op::Attribute(node, "inert", inert));
+            return;
+        }
         let (name, value) = COLORS[self.random.below(at)];
         let value = if self.random.below(4) == 0 { "" } else { value };
         self.push(Op::Style(node, name, value));

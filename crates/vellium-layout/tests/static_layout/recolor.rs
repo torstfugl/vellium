@@ -40,12 +40,13 @@ const CLASSES: [&str; 17] = [
     "gen", "item", "paint", "own line", "veil",
 ];
 
-const VALUES: [(&str, &[&str]); 7] = [
+const VALUES: [(&str, &[&str]); 8] = [
     (
         "color",
         &["red", "blue", "rgb(1 2 3 / 40%)", "var(--ink)", "inherit"],
     ),
     ("cursor", &["wait", "pointer"]),
+    ("pointer-events", &["none", "auto", "inherit"]),
     ("caret-color", &["red", "currentcolor", "auto"]),
     ("--ink", &["purple", "orange"]),
     ("--mark", &["pink", "currentcolor"]),
@@ -149,6 +150,16 @@ fn run(pack: &vellium_assets::Pack, seed: u64) -> Result<(), String> {
         }
         for _ in 0..=random.below(2) {
             let node = random.pick(&elements);
+            if random.below(12) == 0 {
+                let inert = random.below(2) == 0;
+                if inert {
+                    edits.attribute(node, "inert", "");
+                } else {
+                    edits.remove_attribute(node, "inert");
+                }
+                writeln!(log, "{step}: {node} inert {inert}").unwrap();
+                continue;
+            }
             if random.below(8) == 0 {
                 let class = random.pick(&CLASSES);
                 edits.attribute(node, "class", class);

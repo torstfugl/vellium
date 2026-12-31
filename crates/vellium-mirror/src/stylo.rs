@@ -1432,9 +1432,9 @@ enum Difference {
     /// Only custom properties, or rules that come to the same. What takes a
     /// value from one differs itself.
     Unseen,
-    /// The cursor, a gradient, the place of a mask, or the color of the text, its
-    /// lines, the background, the borders or the outline, which no size or place
-    /// depends on.
+    /// The cursor, whether the pointer or a selection finds the element, a
+    /// gradient, the place of a mask, or the color of the text, its lines, the
+    /// background, the borders or the outline, which no size or place depends on.
     Paint,
     Boxes,
 }
@@ -1502,6 +1502,8 @@ impl Difference {
         };
         let ui = InheritedUI {
             cursor: new_ui.cursor.clone(),
+            pointer_events: new_ui.pointer_events,
+            _moz_inert: new_ui._moz_inert,
             ..ui
         };
         if text == *new_text && same_but_caret(&ui, new_ui) {

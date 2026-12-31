@@ -725,8 +725,11 @@ impl Element {
     /// Attributes other than those that only select or declare styles.
     fn layout_attributes(&self) -> impl Iterator<Item = &Attribute> {
         self.attrs.iter().filter(|attr| {
-            !matches!(&*attr.name, "class" | "style" | "id" | "role" | "tabindex")
-                && !attr.name.starts_with("data-")
+            let name = &*attr.name;
+            !matches!(
+                name,
+                "class" | "style" | "id" | "role" | "tabindex" | "inert"
+            ) && !attr.name.starts_with("data-")
                 && !attr.name.starts_with("aria-")
         })
     }
