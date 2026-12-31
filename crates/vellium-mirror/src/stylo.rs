@@ -2128,8 +2128,14 @@ impl Document {
         let quirks = self.quirks;
         let structural_edits = std::mem::take(&mut self.structural_edits);
         let relocated = std::mem::take(&mut self.relocated);
-        let selector_dirty = std::mem::take(&mut self.selector_dirty);
-        self.selector_pending.clear();
+        self.selector_pending.take(&mut self.slots, |_| {});
+        let slots = &mut self.slots;
+        self.selector_dirty.take(slots, |node| {
+            // A reset does it for all.
+            if !reset {
+                refresh_selector_data(node, &lock, url, quirks);
+            }
+        });
         if reset {
             self.snapshots.clear();
             for node in self.live_nodes_mut() {
@@ -2142,14 +2148,6 @@ impl Document {
                 }
                 node.selector_flags.set(0);
                 refresh_selector_data(node, &lock, url, quirks);
-            }
-        } else {
-            for id in selector_dirty {
-                if let Some(super::Slot::Live(node)) = self.slots.get_mut(&id.slot())
-                    && node.id == id
-                {
-                    refresh_selector_data(node, &lock, url, quirks);
-                }
             }
         }
 
@@ -2922,11 +2920,8 @@ impl Document {
     /// elements, which a restyle does not reach. The next restyle still
     /// refreshes their other selector data.
     pub fn refresh_selectors(&mut self) {
-        for id in std::mem::take(&mut self.selector_pending) {
-            if let Some(super::Slot::Live(node)) = self.slots.get_mut(&id.slot())
-                && node.id == id
-                && let Some(element) = node.dom.element()
-            {
+        self.selector_pending.take(&mut self.slots, |node| {
+            if let Some(element) = node.dom.element() {
                 let (id, classes) = names(element);
                 let old = node.selectors.0.take();
                 let (inline_style, hints) =
@@ -2939,7 +2934,7 @@ impl Document {
                 }
                 .into();
             }
-        }
+        });
     }
 
     pub fn select(

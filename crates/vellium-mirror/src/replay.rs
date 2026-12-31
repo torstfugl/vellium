@@ -422,8 +422,8 @@ impl Document {
                         if let (Some(old), Some(new)) = (node.element(), dom.element())
                             && (old.attrs != new.attrs || old.inline != new.inline)
                         {
-                            self.selector_dirty.insert(node.id);
-                            self.selector_pending.insert(node.id);
+                            self.selector_dirty.add(node);
+                            self.selector_pending.add(node);
                             self.layout_changes.attributes.insert(node.id);
                             // No restyle tells of one that is not displayed, but
                             // a drawing elsewhere can show it.
@@ -450,25 +450,25 @@ impl Document {
                         node.dom = dom;
                         continue;
                     }
-                    if dom.element().is_some() {
-                        self.selector_dirty.insert(dom.id);
-                        self.selector_pending.insert(dom.id);
-                    }
                     self.has_shadow_roots |= matches!(dom.kind, NodeKind::ShadowRoot { .. });
-                    Slot::Live(Node::new(dom))
+                    let node = Node::new(dom);
+                    if node.dom.element().is_some() {
+                        self.selector_dirty.add(&node);
+                        self.selector_pending.add(&node);
+                    }
+                    Slot::Live(node)
                 }
                 Slot::Vacant(generation) => Slot::Vacant(generation),
                 Slot::Retired => Slot::Retired,
             };
             self.slots.insert(slot, entry);
         }
+        self.forget_released();
         for id in &released {
             if let Some(tracking) = &mut self.accessibility {
                 tracking.names.remove(id);
             }
             self.snapshots.remove(id);
-            self.selector_dirty.remove(id);
-            self.selector_pending.remove(id);
             self.containers.forget(*id);
             self.sheets.remove(&id.raw());
         }
@@ -1294,7 +1294,9 @@ impl Changes<'_> {
             self.node_mut(next)?.prev = Some(child);
         }
         self.record_child_list_change(parent, child, next)?;
-        if self.takes_part_in_layout(child)? {
+        // Layout reads the whole list of a new parent, and only accessibility its changes.
+        let is_read = !self.is_new(parent) || self.document.accessibility.is_some();
+        if is_read && self.takes_part_in_layout(child)? {
             self.children.entry(parent).or_default().insert(child);
         }
         self.mark_dirty(child)
@@ -1880,6 +1882,50 @@ mod tests {
         )
         .unwrap();
         assert!(direct(&mut doc, &[Record { b: ROOT, ..set }], collapsed).is_err());
+    }
+
+    #[test]
+    fn elements_that_come_and_go_without_a_restyle_do_not_pile_up() {
+        let mut document = Document::new(NodeId::from_raw(1), QuirksMode::NoQuirks).unwrap();
+        let name: Vec<u16> = "p".encode_utf16().collect();
+        let mut apply = |records: &[(Opcode, u32, u32, u32)]| {
+            let records: Vec<_> = (records.iter())
+                .map(|&(op, a, b, c)| Record {
+                    op,
+                    flags: 0,
+                    a,
+                    b,
+                    c,
+                })
+                .collect();
+            let batch = vellium_types::engine::DecodedBatch {
+                records: &records,
+                strings: &[&name],
+                staged_bytes: &[],
+            };
+            document.apply_decoded(batch).unwrap();
+            document
+                .selector_dirty
+                .0
+                .len()
+                .max(document.selector_pending.0.len())
+        };
+        apply(&[
+            (Opcode::DefineAtom, 1, 0, 1),
+            (Opcode::CreateElement, 9, 1, 0),
+        ]);
+        let mut most = 0;
+        for round in 0..100 {
+            for slot in 10..30 {
+                let id = NodeId::new(slot, round).unwrap().raw();
+                apply(&[(Opcode::CreateElement, id, 1, 0)]);
+                most = most.max(apply(&[(Opcode::Release, id, 0, 0)]));
+            }
+        }
+        assert!(most <= 2 * document.slots.capacity(), "{most} are waiting");
+        // The one that stayed is among them once.
+        let waits = document.selector_dirty.0.iter();
+        assert_eq!(waits.filter(|id| id.raw() == 9).count(), 1);
     }
 
     #[test]

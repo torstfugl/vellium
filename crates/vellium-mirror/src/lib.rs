@@ -67,11 +67,11 @@ pub struct Document {
     relocated: BTreeSet<NodeId>,
     /// Elements whose attributes changed since the last restyle, which
     /// refreshes their selector and inline style data.
-    selector_dirty: BTreeSet<NodeId>,
+    selector_dirty: Awaiting,
     /// The elements of `selector_dirty` whose `id` and `class` atoms a
     /// selector query has not refreshed yet. A query between restyles reads
     /// them, and the restyle still refreshes the rest of their data.
-    selector_pending: BTreeSet<NodeId>,
+    selector_pending: Awaiting,
     /// Whether there ever was a shadow root.
     has_shadow_roots: bool,
     restyled_elements: usize,
@@ -311,6 +311,35 @@ enum Slot<T> {
     Retired,
 }
 
+/// Elements that wait for something, each once. A mark in the node says so.
+/// Released ones can be among them.
+#[derive(Debug)]
+struct Awaiting(Vec<NodeId>, u8);
+
+const DIRTY: u8 = 1;
+const PENDING: u8 = 2;
+
+impl Awaiting {
+    fn add(&mut self, node: &Node) {
+        if node.awaits.get() & self.1 == 0 {
+            node.awaits.set(node.awaits.get() | self.1);
+            self.0.push(node.id);
+        }
+    }
+
+    /// Hands the elements to `refresh` and forgets them.
+    fn take(&mut self, slots: &mut Arena<Slot<Box<Node>>>, mut refresh: impl FnMut(&mut Node)) {
+        for id in std::mem::take(&mut self.0) {
+            if let Some(Slot::Live(node)) = slots.get_mut(&id.slot())
+                && node.id == id
+            {
+                node.awaits.set(node.awaits.get() & !self.1);
+                refresh(node);
+            }
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Node {
     dom: DomNode,
@@ -320,6 +349,8 @@ struct Node {
     dirty_descendants: Cell<bool>,
     handled_snapshot: Cell<bool>,
     selector_flags: Cell<usize>,
+    /// The lists of `Awaiting` that it is in.
+    awaits: Cell<u8>,
 }
 
 /// What the attributes of an element give its style. Texts and many elements
@@ -617,6 +648,7 @@ impl Node {
             dirty_descendants: Cell::default(),
             handled_snapshot: Cell::default(),
             selector_flags: Cell::default(),
+            awaits: Cell::default(),
         })
     }
 
@@ -656,6 +688,19 @@ impl Element {
 }
 
 impl Document {
+    /// Keeps the lists of `Awaiting` short while nodes that nothing restyles
+    /// come and go.
+    fn forget_released(&mut self) {
+        for awaiting in [&mut self.selector_dirty, &mut self.selector_pending] {
+            if awaiting.0.len() > 2 * self.slots.capacity() {
+                awaiting.0.retain(|id| {
+                    let slot = self.slots.get(&id.slot());
+                    matches!(slot, Some(Slot::Live(node)) if node.id == *id)
+                });
+            }
+        }
+    }
+
     pub fn new(root: NodeId, quirks: QuirksMode) -> Result<Self, ReplayError> {
         Self::new_with_mode(root, quirks, true)
     }
@@ -693,8 +738,8 @@ impl Document {
             snapshots: BTreeMap::new(),
             structural_edits: BTreeMap::new(),
             relocated: BTreeSet::new(),
-            selector_dirty: BTreeSet::new(),
-            selector_pending: BTreeSet::new(),
+            selector_dirty: Awaiting(Vec::new(), DIRTY),
+            selector_pending: Awaiting(Vec::new(), PENDING),
             has_shadow_roots: false,
             restyled_elements: 0,
             parsed_values: 0,
