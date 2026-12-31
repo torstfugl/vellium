@@ -9,12 +9,15 @@ export type FileHandle = object;
 type Range = [file: FileHandle, start: number, end: number];
 /** Bytes, or several pieces when some of them are on disk. */
 export type BlobData = Bytes | (Bytes | Range)[];
-/** A file or folder as the host tells of it. */
-export type FileInfo = [name: string, type: string, modified: number, size: number, file: FileHandle];
+/** A file or folder as the host tells of it. The path goes from the folder that the user chose. */
+export type FileInfo = [name: string, type: string, modified: number, size: number, file: FileHandle, folder: boolean, path: string];
 
 export type DiskHost = {
-  /** Answers through the listener of `id`. */
+  /** Asks a listing for its next batch. */
+  fetchCredit(id: number, amount: number): void;
+  /** Each of these answers through the listener of `id`. */
   fileRead?(id: number, file: FileHandle, start: number, end: number): void;
+  folderList?(id: number, folder: FileHandle): void;
   fileSame?(a: FileHandle, b: FileHandle): boolean;
 };
 type Subscribe = (listener: (kind: string, payload: unknown) => void) => number;
@@ -42,19 +45,38 @@ export function installDisk(disk: DiskHost, listen: Subscribe, forget: (id: numb
   release = forget;
 }
 
-async function readRange([file, start, end]: Range): Promise<Bytes> {
+function request(send: (id: number) => void, receive: (kind: string, payload: unknown) => boolean): Promise<void> {
   return new Promise((resolve, reject) => {
     const id = subscribe((kind, payload) => {
+      if (kind !== "unreadable" && !receive(kind, payload)) return;
       release(id);
-      if (kind === "read") resolve(payload as Bytes);
-      else reject(new DOMException(messages[payload as string], payload as string));
+      if (kind === "unreadable") reject(new DOMException(messages[payload as string], payload as string));
+      else resolve();
     });
-    host.fileRead(id, file, start, end);
+    send(id);
+  });
+}
+
+async function readRange([file, start, end]: Range): Promise<Bytes> {
+  let bytes: Bytes;
+  await request(id => host.fileRead(id, file, start, end), (_, payload) => { bytes = payload as Bytes; return true; });
+  return bytes!;
+}
+
+/** Every file below a folder, given in batches. */
+export function listFolder(folder: FileHandle, each: (files: FileInfo[]) => void): Promise<void> {
+  let id: number;
+  return request(request => host.folderList(id = request, folder), (kind, payload) => {
+    if (kind === "listed") {
+      each(payload as FileInfo[]);
+      host.fetchCredit(id, 1);
+    }
+    return kind === "end";
   });
 }
 
 /** The file that data is the whole of, if it is just one. */
-function fileOf(data: BlobData | undefined): FileHandle | undefined {
+export function fileOf(data: BlobData | undefined): FileHandle | undefined {
   const part = data instanceof Uint8Array || data?.length !== 1 ? undefined : data[0];
   return part instanceof Uint8Array ? undefined : part?.[0];
 }

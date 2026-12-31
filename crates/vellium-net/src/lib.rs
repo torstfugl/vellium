@@ -20,6 +20,7 @@ pub use backend::{
     Backend, BackendGuard, BackendRequest, Exchange, ExchangeError, Listener, serve,
 };
 pub use blocking::fetch_blocking;
+pub use files::Listed;
 pub use reqwest::{Method, header::HeaderMap};
 
 use reqwest::{
@@ -170,6 +171,8 @@ pub enum Event {
     End,
     /// The bytes that [`Transport::read_file`] asked for.
     Read(Vec<u8>),
+    /// Some of the files that a folder holds.
+    Listed(Vec<Listed>),
     Unreadable(FileError),
     Open(String),
     Message(Data),

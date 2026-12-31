@@ -370,6 +370,8 @@ pub enum HostRequest {
         id: u32,
         accept: Box<[String]>,
         multiple: bool,
+        /// Asks for a folder instead of files.
+        folder: bool,
     },
     FileSave {
         id: u32,

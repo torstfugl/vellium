@@ -374,6 +374,7 @@ fn file_activation_opens_owned_data_and_links_follow_their_scheme() {
         id,
         accept,
         multiple,
+        folder: false,
     } = h.request()
     else {
         panic!("open request");

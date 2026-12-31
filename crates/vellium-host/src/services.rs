@@ -189,7 +189,12 @@ impl FileDialogMode {
 }
 
 trait FileDialogBackend {
-    fn open(&mut self, accept: &[String], multiple: bool) -> Result<HostValue, HostError>;
+    fn open(
+        &mut self,
+        accept: &[String],
+        multiple: bool,
+        folder: bool,
+    ) -> Result<HostValue, HostError>;
     fn save(
         &mut self,
         suggested_name: &str,
@@ -201,7 +206,7 @@ trait FileDialogBackend {
 struct QueuedFileDialogs(FileDialogQueue);
 
 impl FileDialogBackend for QueuedFileDialogs {
-    fn open(&mut self, _accept: &[String], _multiple: bool) -> Result<HostValue, HostError> {
+    fn open(&mut self, _: &[String], _: bool, _: bool) -> Result<HostValue, HostError> {
         let Some(path) = self.0.pop(FileDialogKind::Open) else {
             return Ok(HostValue::Cancelled);
         };
@@ -225,12 +230,21 @@ impl FileDialogBackend for QueuedFileDialogs {
 struct SystemFileDialogs;
 
 impl FileDialogBackend for SystemFileDialogs {
-    fn open(&mut self, accept: &[String], multiple: bool) -> Result<HostValue, HostError> {
+    fn open(
+        &mut self,
+        accept: &[String],
+        multiple: bool,
+        folder: bool,
+    ) -> Result<HostValue, HostError> {
         let mut dialog = rfd::FileDialog::new();
-        for (name, extensions) in accept_filters(accept) {
-            dialog = dialog.add_filter(name, &extensions);
+        if !folder {
+            for (name, extensions) in accept_filters(accept) {
+                dialog = dialog.add_filter(name, &extensions);
+            }
         }
-        let paths = if multiple {
+        let paths = if folder {
+            dialog.pick_folder().into_iter().collect()
+        } else if multiple {
             dialog.pick_files().unwrap_or_default()
         } else {
             dialog.pick_file().into_iter().collect()
@@ -597,7 +611,8 @@ fn handle(
             id,
             accept,
             multiple,
-        } => (id, file_dialogs.open(&accept, multiple)),
+            folder,
+        } => (id, file_dialogs.open(&accept, multiple, folder)),
         HostRequest::FileSave {
             id,
             suggested_name,
@@ -846,6 +861,7 @@ mod tests {
                 id: 1,
                 accept: Box::default(),
                 multiple: false,
+                folder: true,
             },
             HostRequest::FileSave {
                 id: 2,

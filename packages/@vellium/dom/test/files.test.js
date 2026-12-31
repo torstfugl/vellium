@@ -13,7 +13,7 @@ function page() {
   const document = installDOM(global);
   const disk = installDisk(global, document);
   const controller = new DragController(document, { postTask: callback => setTimeout(callback) });
-  const file = (name, contents) => diskFile(global, disk.info({ name, contents }));
+  const file = (name, contents, path = "") => diskFile(global, [...disk.info({ name, contents }).slice(0, 6), path]);
   return { global, document, disk, controller, file };
 }
 const failing = name => Object.assign(new Error(), { name, length: 5 });
@@ -56,7 +56,7 @@ test("random slices of data on disk and in memory read what the same slices of a
 
 test("streams, bodies and readers get the contents of a file", async () => {
   const { global: { Response, Request, FileReader, FormData, Blob, URL, fetch }, disk, file } = page();
-  const long = "x".repeat(600_000), big = file("big.txt", long);
+  const long = "x".repeat(600_000), big = file("big.txt", long, "folder/big.txt");
   const chunks = [];
   for await (const chunk of big.stream()) chunks.push(chunk.length);
   assert.deepEqual(chunks, [262144, 262144, 75712]);
@@ -74,7 +74,7 @@ test("streams, bodies and readers get the contents of a file", async () => {
   await drained();
   assert.deepEqual(disk.reads, [], "the host reads what it sends");
   const [[, multipart], [, body, type], [, registered]] = disk.sent;
-  assert.match(new TextDecoder().decode(multipart[0]), /name="file"; filename="big.txt"\r\nContent-Type: text\/plain\r\n\r\n$/);
+  assert.match(new TextDecoder().decode(multipart[0]), /name="file"; filename="folder\/big.txt"\r\nContent-Type: text\/plain\r\n\r\n$/);
   assert.deepEqual([multipart[1], body, type, registered].map(value => value.slice?.(1, 3) ?? value)[0], [0, 600_000]);
   assert.match(new TextDecoder().decode(multipart[2]), /filename="blob"\r\nContent-Type: application\/octet-stream/);
   assert.deepEqual([body.length, body[0][2], type, registered[0][2]], [1, 600_000, "text/plain", 600_000]);
@@ -111,7 +111,7 @@ test("a file that changed or is gone cannot be read", async () => {
   }
 });
 
-const tree = { "a.txt": "a", sub: { "one.js": "one" } };
+const tree = { "a.txt": "a", sub: { "one.js": "one", deep: { "x.txt": "x" } }, empty: {}, other: { k: "k" } };
 
 function picker({ document }, attributes) {
   const input = document.body.appendChild(document.createElement("input"));
@@ -121,8 +121,33 @@ function picker({ document }, attributes) {
   for (const type of ["input", "change", "cancel"]) {
     input.addEventListener(type, event => events.push([type, event.bubbles, event.composed, input.files.length].join(" ")));
   }
-  return { input, events, paths: () => [...input.files].map(file => file.name) };
+  return { input, events, paths: () => [...input.files].map(file => file.webkitRelativePath || file.name) };
 }
+
+test("a file input with webkitdirectory asks for a folder and gets the files below it", async () => {
+  const scope = page();
+  const { input, events, paths } = picker(scope, ["webkitdirectory"]);
+  assert.deepEqual([input.webkitdirectory, "webkitdirectory" in scope.document.createElement("div")], [true, false]);
+  const open = async nodes => {
+    scope.disk.choose(nodes);
+    input.click();
+    await drained();
+  };
+  input.accept = ".js";
+  await open([{ name: "tree", contents: tree }]);
+  assert.deepEqual(scope.disk.sent, [["open", [".js"], false, true]]);
+  assert.deepEqual(paths(), ["tree/a.txt", "tree/other/k", "tree/sub/one.js", "tree/sub/deep/x.txt"]);
+  assert.deepEqual(events.splice(0), ["input true true 4", "change true false 4"]);
+  assert.equal(input.value, "C:\\fakepath\\a.txt");
+  assert.equal(await input.files[3].text(), "x");
+  assert.deepEqual(scope.disk.reads, [["x.txt", 0, 1]]);
+  await open(null);
+  assert.deepEqual(events.splice(0), ["cancel true false 4"]);
+  await open([{ name: "empty", contents: {} }]);
+  assert.deepEqual(events, ["input true true 0", "change true false 0"]);
+  input.webkitdirectory = false;
+  assert.equal(input.hasAttribute("webkitdirectory"), false);
+});
 
 test("choosing the same file again is a cancel", async () => {
   const scope = page();
@@ -144,7 +169,12 @@ test("folders and files dropped on file inputs", async () => {
     return taken;
   };
   const folder = { name: "tree", contents: tree }, file = { name: "f.txt", contents: "f" };
-  const one = picker(scope, []), many = picker(scope, ["multiple"]);
+  const one = picker(scope, []), many = picker(scope, ["multiple"]), directory = picker(scope, ["webkitdirectory", "multiple"]);
+
+  assert.equal(await drop(directory.input, folder, file), true);
+  assert.equal(directory.paths().length, 4);
+  await drop(directory.input, file, folder);
+  assert.deepEqual(directory.events, ["input true true 4", "change true false 4", "cancel true false 4"]);
 
   assert.equal(await drop(one.input, file, folder), false, "one input takes one file");
   assert.deepEqual(one.events, []);

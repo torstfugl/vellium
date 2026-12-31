@@ -509,7 +509,10 @@ type PlatformActions = {
   mac?: boolean;
   windows?: boolean;
   clipboard?: (target: Element, key: string, time: number) => void;
-  open?: (accept: string[], multiple: boolean) => Promise<DOMFile[] | null>;
+  /** Asks for files, or with `folder` for one folder. */
+  open?: (accept: string[], multiple: boolean, folder: boolean) => Promise<DOMFile[] | null>;
+  /** Every file below a folder, or null for something else. */
+  filesBelow?: (folder: DOMFile) => Promise<DOMFile[] | null>;
   save?: (url: string, name: string) => void;
   openExternal?: (url: string) => void;
   report: (error: unknown) => void;
@@ -3228,6 +3231,7 @@ export class HTMLInputElement extends HTMLElement {
   declare readOnly: boolean;
   declare accept: string;
   declare multiple: boolean;
+  declare webkitdirectory: boolean;
 
   get form(): HTMLFormElement | null { return formFor(this); }
 
@@ -3287,19 +3291,22 @@ export class HTMLInputElement extends HTMLElement {
     try {
       const accept = this.accept.split(",").map(type => type.trim()).filter(Boolean);
       const multiple = this.multiple;
-      const result = await open(accept, multiple);
-      if (this.type === "file") this[takeFiles](result ?? []);
+      const result = await open(accept, multiple, this.webkitdirectory);
+      if (this.type === "file") await this[takeFiles](result ?? []);
     } finally {
       this.#fileDialogPending = false;
     }
   }
 
-  [takeFiles](chosen: readonly DOMFile[], time?: number): void {
-    const files = this.multiple ? [...chosen] : chosen.slice(0, 1);
-    if (files.length === 0 || files.length === this.files!.length && files.every((file, i) => sameFile(blobData(file), blobData(this.files![i])))) {
-      // As in Chromium, choosing the same files again counts as choosing none.
-      dispatchTrustedEvent(this, new Event("cancel", { bubbles: true }), time);
-      return;
+  async [takeFiles](chosen: readonly DOMFile[], time?: number): Promise<void> {
+    let files = this.multiple ? [...chosen] : chosen.slice(0, 1);
+    if (this.webkitdirectory && chosen.length !== 0) {
+      const below = await documents.get(this.ownerDocument)!.platform?.filesBelow?.(chosen[0]) ?? null;
+      if (this.type !== "file") return;
+      [files, time] = [below ?? [], undefined];
+      if (below === null) return this.#cancelled();
+    } else if (files.length === 0 || files.length === this.files!.length && files.every((file, i) => sameFile(blobData(file), blobData(this.files![i])))) {
+      return this.#cancelled(time);
     }
     this.#files = fileList(files);
     syncControl(this, "set");
@@ -3308,6 +3315,9 @@ export class HTMLInputElement extends HTMLElement {
     dispatchTrustedEvent(this, new Event("input", { bubbles: true, composed: true }), time);
     dispatchTrustedEvent(this, new Event("change", { bubbles: true }), time);
   }
+
+  /** As in Chromium, choosing the same files again counts as choosing none. */
+  #cancelled(time?: number): void { dispatchTrustedEvent(this, new Event("cancel", { bubbles: true }), time); }
 
   [userValue](value: string, preview = false): boolean {
     const previous = this[shownText];
@@ -3442,7 +3452,7 @@ export class HTMLInputElement extends HTMLElement {
 reflect(HTMLInputElement.prototype, {
   name: "name", placeholder: "placeholder", min: "min", max: "max", step: "step", accept: "accept", autocomplete: "autocomplete", pattern: "pattern",
 });
-reflect(HTMLInputElement.prototype, { disabled: "disabled", readOnly: "readonly", required: "required", multiple: "multiple", autofocus: "autofocus" }, true);
+reflect(HTMLInputElement.prototype, { disabled: "disabled", readOnly: "readonly", required: "required", multiple: "multiple", webkitdirectory: "webkitdirectory", autofocus: "autofocus" }, true);
 
 export class HTMLTextAreaElement extends HTMLElement {
   #value: string | null = null;
@@ -4021,7 +4031,9 @@ export function writeByUser(input: HTMLInputElement, text: string, time?: number
 }
 
 /** Gives a file input what was dropped on it. */
-export function dropFiles(input: HTMLInputElement, files: readonly DOMFile[], time?: number): void { input[takeFiles](files, time); }
+export function dropFiles(input: HTMLInputElement, files: readonly DOMFile[], time?: number): void {
+  void input[takeFiles](files, time).catch(error => documents.get(input.ownerDocument)!.platform?.report(error));
+}
 
 function keyClick(element: HTMLElement, time: number): void {
   dispatchTrustedEvent(element, new PointerEvent("click", {

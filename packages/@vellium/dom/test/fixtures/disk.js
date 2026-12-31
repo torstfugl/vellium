@@ -15,12 +15,18 @@ export function installDisk(global, document) {
   const answer = (id, ...events) => queueMicrotask(() => {
     for (const [kind, payload = null] of events) listeners.get(id)?.(kind, payload);
   });
-  const info = node => {
+  const info = (node, path = "") => {
     const folder = typeof node.contents !== "string" && !(node.contents instanceof Error);
     const extension = /\.(\w+)$/.exec(node.name)?.[1];
     const type = { txt: "text/plain", png: "image/png", js: "text/javascript" }[extension] ?? "";
-    return [node.name, type, 1000, folder ? 4096 : node.size ?? node.contents.length, node];
+    return [node.name, type, 1000, folder ? 4096 : node.size ?? node.contents.length, node, folder, path];
   };
+  const children = node => Object.entries(node.contents).map(([name, contents]) => ({ name, contents }));
+  function walk(node, path) {
+    const all = children(node), folder = child => info(child)[5];
+    return [...all.filter(child => !folder(child)).map(child => info(child, `${path}/${child.name}`)),
+      ...all.filter(folder).reverse().flatMap(child => walk(child, `${path}/${child.name}`))];
+  }
   const host = {
     parseURL(input, base) {
       try {
@@ -43,9 +49,16 @@ export function installDisk(global, document) {
       else if (typeof file.contents !== "string") answer(id, ["unreadable", "NotFoundError"]);
       else answer(id, ["read", new TextEncoder().encode(file.contents.slice(start, end))]);
     },
+    folderList(id, node) {
+      if (!info(node)[5]) return answer(id, ["unreadable", "NotFoundError"]);
+      const files = walk(node, node.name);
+      const batches = [];
+      for (let i = 0; i < files.length; i += 60) batches.push(["listed", files.slice(i, i + 60)]);
+      answer(id, ...batches, ["end"]);
+    },
     fileSame: (a, b) => a.name === b.name && a.contents === b.contents,
-    fileOpen(id, accept, multiple) {
-      sent.push(["open", accept, multiple]);
+    fileOpen(id, accept, multiple, folder) {
+      sent.push(["open", accept, multiple, folder]);
       const chosen = dialog;
       queueMicrotask(() => reply(id, true, chosen?.map(node => info(node)) ?? null));
     },

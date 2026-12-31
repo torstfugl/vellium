@@ -55,7 +55,7 @@ pub fn mime_type(path: &Path) -> &'static str {
 }
 
 /// A file or folder that the user gave to a page, with the size and time it
-/// had then.
+/// had then. One that a page only saw in a listing has neither yet.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiskFile {
     dir: Arc<Path>,
@@ -160,6 +160,126 @@ impl DiskFile {
         } else {
             Err(FileError::NotReadable)
         }
+    }
+
+    /// What a folder holds, in the order of the file system and without links,
+    /// which could lead out of what the user gave.
+    pub fn entries(&self) -> Result<Vec<Self>, FileError> {
+        let mut entries = Vec::new();
+        self.each_entry(|entry, link| {
+            if !link {
+                entries.push(entry);
+            }
+            true
+        })?;
+        Ok(entries)
+    }
+
+    /// Gives `each` what a folder holds and whether it is a link, until it
+    /// is false.
+    fn each_entry(&self, mut each: impl FnMut(Self, bool) -> bool) -> Result<(), FileError> {
+        let dir: Arc<Path> = self.path().into();
+        for entry in fs::read_dir(&dir)?.flatten() {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let link = kind.is_symlink();
+            let folder = kind.is_dir() || link && entry.path().is_dir();
+            if !folder && !link && !kind.is_file() {
+                continue;
+            }
+            let entry = Self {
+                dir: dir.clone(),
+                name: entry.file_name(),
+                folder,
+                size: 0,
+                modified: None,
+            };
+            if !each(entry, link) {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Gives `found` every file below a folder with its path from there, in
+    /// Chromium's order: the files of a folder come before those of its
+    /// folders, and the last folder comes first. Stops when `found` is false.
+    pub fn walk(&self, mut found: impl FnMut(Self, String) -> bool) -> Result<(), FileError> {
+        let path = self.path();
+        if !fs::metadata(&path)?.is_dir() {
+            return Err(FileError::NotFound);
+        }
+        // Chromium finds nothing in a folder that is itself a link.
+        if fs::symlink_metadata(&path)?.is_symlink() {
+            return Ok(());
+        }
+        let mut seen = Seen::new(&path);
+        let mut folders = vec![(self.clone(), Some(self.name().into_owned()))];
+        let mut wanted = true;
+        while wanted && let Some((folder, prefix)) = folders.pop() {
+            // One that may not be read is left out.
+            let _ = folder.each_entry(|entry, link| {
+                if entry.folder {
+                    // Chromium goes through a folder once, and gives nothing
+                    // that it finds by a link.
+                    if seen.first(&entry, link) {
+                        let prefix = prefix.as_ref().filter(|_| !link);
+                        let path = prefix.map(|prefix| format!("{prefix}/{}", entry.name()));
+                        folders.push((entry, path));
+                    }
+                } else if let Some(prefix) = prefix.as_ref().filter(|_| !link)
+                    && let Ok(file) = entry.again()
+                {
+                    let path = format!("{prefix}/{}", file.name());
+                    wanted = found(file, path);
+                }
+                wanted
+            });
+        }
+        Ok(())
+    }
+}
+
+/// The folders that a walk came upon.
+#[cfg(unix)]
+struct Seen {
+    root: Option<PathBuf>,
+    folders: std::collections::HashSet<(u64, u64)>,
+}
+#[cfg(not(unix))]
+struct Seen;
+
+impl Seen {
+    #[cfg(unix)]
+    fn new(root: &Path) -> Self {
+        Self {
+            root: root.canonicalize().ok(),
+            folders: std::collections::HashSet::new(),
+        }
+    }
+
+    #[cfg(not(unix))]
+    fn new(_: &Path) -> Self {
+        Self
+    }
+
+    /// Whether to go through a folder. A link is followed only to a folder in
+    /// the one that the user chose.
+    #[cfg(unix)]
+    fn first(&mut self, folder: &DiskFile, link: bool) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let path = folder.path();
+        let inside = |root: &PathBuf| path.canonicalize().is_ok_and(|path| path.starts_with(root));
+        if link && !self.root.as_ref().is_some_and(inside) {
+            return false;
+        }
+        fs::metadata(&path).is_ok_and(|folder| self.folders.insert((folder.dev(), folder.ino())))
+    }
+
+    #[cfg(not(unix))]
+    fn first(&mut self, _: &DiskFile, link: bool) -> bool {
+        !link
     }
 }
 
@@ -329,6 +449,73 @@ mod tests {
         assert!(whole.is_folder());
         assert_eq!(whole.read(0, 5), Err(FileError::NotFound));
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_walk_gives_the_files_of_a_folder_before_those_below_it_and_no_links() {
+        let root = folder("walk");
+        fs::create_dir_all(root.join("sub/deep")).unwrap();
+        fs::create_dir_all(root.join("empty")).unwrap();
+        for name in ["a.txt", ".hidden", "sub/b.txt", "sub/deep/c.txt"] {
+            fs::write(root.join(name), name).unwrap();
+        }
+        let outside = folder("walk-outside");
+        fs::write(outside.join("secret.txt"), "secret").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(&outside, root.join("sub/out")).unwrap();
+            symlink(outside.join("secret.txt"), root.join("out.txt")).unwrap();
+            symlink("..", root.join("sub/loop")).unwrap();
+        }
+        let given = DiskFile::new(&root).unwrap();
+        let mut found = Vec::new();
+        given
+            .walk(|file, path| {
+                assert_eq!(
+                    file.read(0, 99).unwrap(),
+                    path.split_once('/').unwrap().1.as_bytes()
+                );
+                found.push(path);
+                true
+            })
+            .unwrap();
+        let name = given.name().into_owned();
+        found[..2].sort();
+        assert_eq!(
+            found,
+            [".hidden", "a.txt", "sub/b.txt", "sub/deep/c.txt"]
+                .map(|path| format!("{name}/{path}"))
+        );
+        let mut entries: Vec<_> = given
+            .entries()
+            .unwrap()
+            .iter()
+            .map(|entry| (entry.name().into_owned(), entry.is_folder()))
+            .collect();
+        entries.sort();
+        assert_eq!(
+            entries,
+            [
+                (".hidden", false),
+                ("a.txt", false),
+                ("empty", true),
+                ("sub", true)
+            ]
+            .map(|(name, folder)| (name.to_owned(), folder))
+        );
+        let mut count = 0;
+        given
+            .walk(|_, _| {
+                count += 1;
+                false
+            })
+            .unwrap();
+        assert_eq!(count, 1);
+        let file = DiskFile::new(&root.join("a.txt")).unwrap();
+        assert_eq!(file.walk(|_, _| true), Err(FileError::NotFound));
+        fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(outside).unwrap();
     }
 
     #[test]

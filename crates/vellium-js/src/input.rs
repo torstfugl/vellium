@@ -506,7 +506,7 @@ fn encode<'s>(
                     position(scope, fields, *css)?;
                     let items = files
                         .iter()
-                        .map(|file| crate::files::value(scope, file.clone()))
+                        .map(|file| crate::files::value(scope, file.clone(), ""))
                         .collect::<Option<Vec<_>>>()?;
                     let files = v8::Array::new_with_elements(scope, &items);
                     set(scope, fields, "files", files.into())?;

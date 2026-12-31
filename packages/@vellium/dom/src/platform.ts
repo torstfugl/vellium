@@ -23,7 +23,7 @@ import { navigatorIdentity } from "./navigator-identity.js";
 import type { HostArch, HostOS } from "./navigator-identity.js";
 import { shared } from "./related-realms.js";
 import type { DOMFile } from "./file-list.js";
-import { readData } from "./disk.js";
+import { fileOf, listFolder, readData } from "./disk.js";
 import type { FileInfo } from "./disk.js";
 import { blobBytes, blobData, diskFile } from "./fetch.js";
 import type { BodyInit, NetworkBlob } from "./fetch.js";
@@ -36,7 +36,7 @@ type Host = {
   /** With `forPaste`, input waits for the reply. */
   clipboardRead?(request: number, forPaste: boolean): void;
   clipboardWrite?(request: number, data: ClipboardData): void;
-  fileOpen?(request: number, accept: string[], multiple: boolean): void;
+  fileOpen?(request: number, accept: string[], multiple: boolean, folder: boolean): void;
   fileSave?(request: number, url: string, suggestedName: string): void;
   openExternal?(request: number, url: string): void;
   fullscreen?(request: number, enter: boolean): void;
@@ -283,9 +283,21 @@ export function installPlatform(global: Record<PropertyKey, unknown>, document: 
       else if (key === "x") copyOrCut(target, "cut", time);
       else if (key === "v" || key === "plain") void paste(time, key === "plain").catch(report);
     },
-    open: host.fileOpen === undefined ? undefined : async (accept, multiple) => {
-      const files = await request<FileInfo[] | null>(id => host.fileOpen!(id, accept, multiple));
+    open: host.fileOpen === undefined ? undefined : async (accept, multiple, folder) => {
+      const files = await request<FileInfo[] | null>(id => host.fileOpen!(id, accept, multiple, folder));
       return files?.map(info => diskFile(global, info)) ?? null;
+    },
+    filesBelow: async folder => {
+      const files: DOMFile[] = [];
+      try {
+        // Batches keep a folder with very many files from holding up the page.
+        await listFolder(fileOf(blobData(folder))!, batch => {
+          for (const info of batch) files.push(diskFile(global, info));
+        });
+      } catch {
+        return null;
+      }
+      return files;
     },
     save: host.fileSave === undefined ? undefined : (url, name) => {
       void request(id => host.fileSave!(id, url, name)).catch(report);

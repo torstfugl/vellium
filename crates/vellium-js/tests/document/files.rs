@@ -21,8 +21,9 @@ impl Harness {
         support::initialize_v8();
         let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("files-{name}"));
         let _ = fs::remove_dir_all(&folder);
-        fs::create_dir_all(&folder).unwrap();
+        fs::create_dir_all(folder.join("sub")).unwrap();
         fs::write(folder.join("digits.txt"), "0123456789").unwrap();
+        fs::write(folder.join("sub/note.md"), "note").unwrap();
         let (sender, host) = mpsc::channel();
         let trace = Trace::default();
         let engine = Engine::new(trace.clone());
@@ -55,14 +56,16 @@ impl Harness {
 
     /// Chooses `path` in the dialog of the input.
     fn choose(&mut self, path: &str) {
-        self.eval(
-            "globalThis.result = null; input.value = '';
-             input.onchange = () => { result = input.files.length; }; input.click()",
-        );
+        let wants_folder = path.is_empty();
+        self.eval(&format!(
+            "globalThis.result = null; input.webkitdirectory = {wants_folder}; input.value = '';
+             input.onchange = () => {{ result = input.files.length; }}; input.click()"
+        ));
         self.runner.run_ready().unwrap();
-        let HostRequest::FileOpen { id, .. } = self.host.try_recv().unwrap() else {
+        let HostRequest::FileOpen { id, folder, .. } = self.host.try_recv().unwrap() else {
             panic!("open request");
         };
+        assert_eq!(folder, wants_folder);
         let file = DiskFile::new(&self.folder.join(path)).unwrap();
         let value = HostValue::Files(Box::new([file.into()]));
         self.runner.host_reply(id, Ok(value)).unwrap();
@@ -89,9 +92,13 @@ impl Harness {
 }
 
 #[test]
-fn a_chosen_file_is_read_when_a_script_asks() {
-    let mut page = Harness::new("later");
-    page.choose("digits.txt");
+fn a_chosen_folder_gives_files_that_are_read_later() {
+    let mut page = Harness::new("folder");
+    page.choose("");
+    assert_eq!(
+        page.outcome("return [...input.files].map(f => [f.webkitRelativePath, f.type, f.size])"),
+        r#"[["files-folder/digits.txt","text/plain",10],["files-folder/sub/note.md","text/markdown",4]]"#
+    );
     // Written after the choice, with the same size and time, so a read then would show.
     let path = page.folder.join("digits.txt");
     let modified = fs::metadata(&path).unwrap().modified().unwrap();
@@ -99,8 +106,10 @@ fn a_chosen_file_is_read_when_a_script_asks() {
     let file = File::options().write(true).open(&path).unwrap();
     file.set_modified(modified).unwrap();
     assert_eq!(
-        page.outcome("return await input.files[0].slice(1, 4).text()"),
-        r#""876""#
+        page.outcome(
+            "return [await input.files[0].slice(1, 4).text(), await input.files[1].text()]"
+        ),
+        r#"["876","note"]"#
     );
 }
 

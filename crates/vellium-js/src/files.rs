@@ -61,15 +61,19 @@ pub(crate) fn file(
     (*object == handle).then(|| file.clone())
 }
 
-/// What scripts get for a file: its name, type, time, size and handle.
+/// What scripts get for a file: its name, type, time, size, handle, whether
+/// it is a folder, and its path from the folder that the user chose.
 pub(crate) fn value<'s>(
     scope: &mut PinScope<'s, '_>,
     file: Arc<DiskFile>,
+    path: &str,
 ) -> Option<Local<'s, Value>> {
     let name = v8::String::new(scope, &file.name())?;
     let mime = v8::String::new(scope, file.mime())?;
     let modified = v8::Number::new(scope, file.last_modified_ms());
     let size = v8::Number::new(scope, file.size() as f64);
+    let folder = v8::Boolean::new(scope, file.is_folder());
+    let path = v8::String::new(scope, path)?;
     let handle = handle(scope, file)?;
     let fields = [
         name.into(),
@@ -77,6 +81,8 @@ pub(crate) fn value<'s>(
         modified.into(),
         size.into(),
         handle.into(),
+        folder.into(),
+        path.into(),
     ];
     Some(Array::new_with_elements(scope, &fields).into())
 }

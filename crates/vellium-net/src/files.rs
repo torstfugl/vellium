@@ -16,8 +16,18 @@ use crate::{Command, Event, Response, Transport};
 
 /// How much of a file an upload holds in memory at once, twice.
 const UPLOAD_CHUNK: u64 = 256 * 1024;
+/// How many files of a folder come in one event.
+const LISTED: usize = 512;
 /// How many reads run at once. A page may ask for thousands of files.
 const READS: usize = 8;
+
+/// A file in a folder.
+#[derive(Debug)]
+pub struct Listed {
+    pub file: Arc<DiskFile>,
+    /// Its path from the folder that the user chose.
+    pub path: String,
+}
 
 /// Runs work that waits for the disk.
 async fn on_disk<T: Send + 'static>(
@@ -102,6 +112,35 @@ impl Transport {
         });
     }
 
+    /// Sends every file below a folder in several events, as there can be very
+    /// many. Each further one waits until the page asks for it with a credit,
+    /// so it can do other things between.
+    pub fn list_folder(&mut self, id: u32, folder: Arc<DiskFile>) {
+        self.start(id, move |events, mut commands| async move {
+            let sender = events.clone();
+            let listed = on_disk(move || {
+                let mut batch = Vec::new();
+                folder.walk(|file, path| {
+                    batch.push(Listed {
+                        file: file.into(),
+                        path,
+                    });
+                    batch.len() < LISTED || {
+                        let files = std::mem::take(&mut batch);
+                        sender.send((id, Event::Listed(files))).is_ok()
+                            && commands.blocking_recv().is_some()
+                    }
+                })?;
+                if !batch.is_empty() {
+                    let _ = sender.send((id, Event::Listed(batch)));
+                }
+                Ok(())
+            });
+            let end = listed.await.map_or_else(Event::Unreadable, |()| Event::End);
+            let _ = events.send((id, end));
+        });
+    }
+
     /// Answers a request with data that has to be read from disk.
     pub fn answer(&mut self, id: u32, response: Response, data: BlobData) {
         self.start(id, move |events, mut commands| async move {
@@ -156,10 +195,32 @@ mod tests {
     }
 
     #[test]
-    fn files_are_read_on_workers() {
-        let root = folder("read");
+    fn files_are_read_and_folders_listed_on_workers() {
+        let root = folder("list");
+        for index in 0..LISTED + 3 {
+            fs::write(root.join(format!("{index}.txt")), index.to_string()).unwrap();
+        }
         let (sender, events) = mpsc::channel();
         let mut transport = Transport::new(Allowlist::default(), sender);
+        let given = Arc::new(DiskFile::new(&root).unwrap());
+        transport.list_folder(1, given);
+        let mut sizes = Vec::new();
+        loop {
+            match next(&events) {
+                Event::Listed(files) => {
+                    sizes.push(files.len());
+                    if files.len() == LISTED {
+                        let next = events.recv_timeout(Duration::from_millis(20));
+                        assert!(next.is_err(), "the next batch waits");
+                        transport.credit(1, 1);
+                    }
+                }
+                Event::End => break,
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(sizes, [LISTED, 3]);
+
         let path = root.join("2.txt");
         fs::write(&path, "0123456789").unwrap();
         let file = Arc::new(DiskFile::new(&path).unwrap());

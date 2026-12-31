@@ -149,6 +149,7 @@ pub(crate) fn install(
     binding!("fetchCancel", cancel);
     binding!("fileRead", file_read);
     binding!("fileSame", file_same);
+    binding!("folderList", folder_list);
     binding!("socketOpen", socket_open);
     binding!("socketSend", socket_send);
     binding!("socketClose", socket_close);
@@ -256,6 +257,12 @@ pub(crate) fn next<'s>(scope: &mut PinScope<'s, '_>) -> Option<Local<'s, Value>>
             ("close", value.into())
         }
         Event::Read(bytes) => ("read", bytes_value(scope, bytes)?),
+        Event::Listed(files) => {
+            let files = array(scope, files, |scope, listed| {
+                crate::files::value(scope, listed.file, &listed.path)
+            })?;
+            ("listed", files.into())
+        }
         Event::Unreadable(error) => ("unreadable", v8::String::new(scope, error.name())?.into()),
         Event::End => ("end", v8::null(scope).into()),
         Event::Error => ("error", v8::null(scope).into()),
@@ -556,6 +563,19 @@ fn file_read(
     {
         let (start, end) = (start as u64, end as u64);
         network(scope).transport.read_file(id, file, start, end);
+    }
+}
+
+/// `(id, handle)`: answers with every file below a folder.
+fn folder_list(
+    scope: &mut PinScope<'_, '_>,
+    args: FunctionCallbackArguments<'_>,
+    _: ReturnValue<'_>,
+) {
+    if let Some(id) = unsigned(args.get(0))
+        && let Some(folder) = crate::files::file(scope, args.get(1))
+    {
+        network(scope).transport.list_folder(id, folder);
     }
 }
 

@@ -29,7 +29,7 @@ export type NetworkBlob = {
   arrayBuffer(): Promise<ArrayBuffer>;
   text(): Promise<string>;
 };
-type BlobMetadata = [data: BlobData, mime: string, name?: string, modified?: number];
+type BlobMetadata = [data: BlobData, mime: string, name?: string, modified?: number, path?: string];
 const blobs = new WeakMap<object, BlobMetadata>();
 let nativeBlobs: Pick<FetchHost, "markBlob" | "blobMetadata"> = {};
 
@@ -57,9 +57,9 @@ export async function blobBytes(value: unknown): Promise<Bytes | undefined> {
 }
 
 /** A File that is read from disk when a script asks for its contents. */
-export function diskFile(global: { File?: unknown }, [name, type, modified, size, handle]: FileInfo): DOMFile {
+export function diskFile(global: { File?: unknown }, [name, type, modified, size, handle, , path]: FileInfo): DOMFile {
   const file = Object.create((global.File as { prototype: DOMFile }).prototype) as DOMFile;
-  setBlobInfo(file, [[[handle, 0, size]], type, name, modified]);
+  setBlobInfo(file, [[[handle, 0, size]], type, name, modified, path]);
   return file;
 }
 
@@ -274,7 +274,7 @@ function createBlob(host: FetchHost) {
     }
     get name(): string { return blobInfo(this)![2]!; }
     get lastModified(): number { return blobInfo(this)![3]!; }
-    get webkitRelativePath(): string { return ""; }
+    get webkitRelativePath(): string { return blobInfo(this)![4] ?? ""; }
     override get [Symbol.toStringTag](): string { return "File"; }
   }
   return { Blob, File };
@@ -304,7 +304,9 @@ function multipart(host: FetchHost, entries: Iterable<[string, FormDataValue]>):
       parts.push(host.utf8Encode(`${header}\r\n\r\n${crlf(String(value))}\r\n`));
       continue;
     }
-    header += `; filename="${escape(String((value as NetworkBlob & { name?: string }).name ?? "blob"))}"\r\nContent-Type: ${info[1] || "application/octet-stream"}`;
+    // As in Chromium, a file from a folder goes by its path in there.
+    const filename = info[4] || String((value as NetworkBlob & { name?: string }).name ?? "blob");
+    header += `; filename="${escape(filename)}"\r\nContent-Type: ${info[1] || "application/octet-stream"}`;
     parts.push(host.utf8Encode(`${header}\r\n\r\n`), info[0], host.utf8Encode("\r\n"));
   }
   parts.push(host.utf8Encode(`--${boundary}--\r\n`));

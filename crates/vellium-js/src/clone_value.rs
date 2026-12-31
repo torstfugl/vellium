@@ -74,9 +74,10 @@ fn clone_error(scope: &mut PinScope<'_, '_>, message: &str) {
     scope.throw_exception(error);
 }
 
-/// The bits that lead a `Blob` in the wire data. The data of a blob without
-/// parts is as in older versions, which IndexedDB files hold.
+/// The bits that lead a `Blob` in the wire data. The data of a blob that has
+/// neither path nor parts is as in older versions, which IndexedDB files hold.
 const NAMED: u32 = 1;
+const WITH_PATH: u32 = 2;
 const IN_PARTS: u32 = 4;
 
 struct Serializer {
@@ -175,9 +176,13 @@ impl v8::ValueSerializerImpl for Serializer {
             .get_index(scope, 3)?
             .number_value(scope)
             .unwrap_or(0.0);
+        let path = metadata.get_index(scope, 4)?;
+        let path = string(scope, path).unwrap_or_default();
         let in_parts = self.files.is_some() && !data.in_memory();
         writer.write_uint32(
-            if name.is_some() { NAMED } else { 0 } | if in_parts { IN_PARTS } else { 0 },
+            if name.is_some() { NAMED } else { 0 }
+                | if path.is_empty() { 0 } else { WITH_PATH }
+                | if in_parts { IN_PARTS } else { 0 },
         );
         if in_parts {
             self.write_parts(writer, data.0)?;
@@ -193,6 +198,9 @@ impl v8::ValueSerializerImpl for Serializer {
         write_field(writer, mime.as_bytes())?;
         write_field(writer, name.as_deref().unwrap_or_default().as_bytes())?;
         writer.write_double(modified);
+        if !path.is_empty() {
+            write_field(writer, path.as_bytes())?;
+        }
         Some(true)
     }
 }
@@ -244,7 +252,7 @@ impl v8::ValueDeserializerImpl for Deserializer {
         reader: &dyn ValueDeserializerHelper,
     ) -> Option<Local<'s, Object>> {
         let tag = read_number(reader)?;
-        if tag & !(NAMED | IN_PARTS) != 0 {
+        if tag > NAMED | WITH_PATH | IN_PARTS {
             return None;
         }
         let data = if tag & IN_PARTS == 0 {
@@ -256,6 +264,8 @@ impl v8::ValueDeserializerImpl for Deserializer {
         let mime = text()?;
         let name = text()?;
         let modified = read_double(reader)?;
+        let path = if tag & WITH_PATH == 0 { "" } else { text()? };
+        let path = v8::String::new(scope, path)?;
         let mime = v8::String::new(scope, mime)?;
         let name = if tag & NAMED != 0 {
             v8::String::new(scope, name)?.into()
@@ -263,8 +273,10 @@ impl v8::ValueDeserializerImpl for Deserializer {
             v8::undefined(scope).into()
         };
         let modified = v8::Number::new(scope, modified);
-        let metadata =
-            v8::Array::new_with_elements(scope, &[data, mime.into(), name, modified.into()]);
+        let metadata = v8::Array::new_with_elements(
+            scope,
+            &[data, mime.into(), name, modified.into(), path.into()],
+        );
         let prototypes = scope.context_slot::<Prototypes>()?;
         let prototype = Local::new(
             scope,
@@ -432,7 +444,13 @@ fn mark_blob(
         let marker = marker(scope);
         let metadata = v8::Array::new_with_elements(
             scope,
-            &[args.get(1), args.get(2), args.get(3), args.get(4)],
+            &[
+                args.get(1),
+                args.get(2),
+                args.get(3),
+                args.get(4),
+                args.get(5),
+            ],
         );
         object.set_private(scope, marker, metadata.into());
     }

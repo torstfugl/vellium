@@ -159,6 +159,7 @@ fn file_open(scope: &mut PinScope<'_, '_>, args: FunctionCallbackArguments<'_>, 
         let id = unsigned(args.get(0))?;
         let accept = Local::<v8::Array>::try_from(args.get(1)).ok()?;
         let multiple = Local::<v8::Boolean>::try_from(args.get(2)).ok()?.is_true();
+        let folder = Local::<v8::Boolean>::try_from(args.get(3)).ok()?.is_true();
         let accept = (0..accept.length())
             .map(|index| {
                 let entry = accept.get_index(scope, index)?;
@@ -169,6 +170,7 @@ fn file_open(scope: &mut PinScope<'_, '_>, args: FunctionCallbackArguments<'_>, 
             id,
             accept,
             multiple,
+            folder,
         })
     })();
     send(scope, request);
@@ -417,7 +419,10 @@ pub(crate) fn reply<'s>(
             Some(v8::Array::new_with_elements(scope, &[mime.into(), bytes]).into())
         })?
         .into(),
-        Ok(HostValue::Files(files)) => array(scope, files.into_vec(), files::value)?.into(),
+        Ok(HostValue::Files(files)) => array(scope, files.into_vec(), |scope, file| {
+            files::value(scope, file, "")
+        })?
+        .into(),
         Ok(HostValue::Done) => v8::undefined(scope).into(),
         Ok(HostValue::Cancelled) => v8::null(scope).into(),
         Ok(HostValue::Updater(UpdaterValue::Available(Some(info)))) => update_info(scope, &info)?,
