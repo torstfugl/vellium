@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use rustc_hash::FxHashSet;
 
-use crate::fragment::{FragmentTree, MirrorRead};
+use crate::fragment::{FragmentId, FragmentTree, MirrorRead};
 use crate::journal::{AtomKind, Record};
 use crate::render::{FrameTick, Viewport};
 use crate::{DocumentNode, NodeId, Point, Rect};
@@ -70,7 +70,24 @@ pub trait DocumentEngine {
     ) -> Vec<IntersectionEntry> {
         self.intersection_entries(now)
     }
+    /// The last layout. With [`Self::has_late_fragments`] a part of the fragments
+    /// is still missing.
     fn snapshot(&self) -> (&FragmentTree, &dyn MirrorRead);
+    /// Whether the last layout left groups of fragments for later. All that the
+    /// engine answers itself is as if it had not.
+    fn has_late_fragments(&self) -> bool {
+        false
+    }
+    /// Makes the fragments right in these groups, or everywhere. A group can hold
+    /// others that are left for later in turn.
+    fn make_late_fragments(&mut self, _groups: Option<&[FragmentId]>) -> Result<(), EngineError> {
+        Ok(())
+    }
+    /// Makes some more of them ahead of time, unless the document changed since
+    /// its last layout. Returns whether to go on.
+    fn make_fragments_ahead(&mut self) -> Result<bool, EngineError> {
+        Ok(false)
+    }
     /// The offsets of the boxes that scroll in the last layout, and of those
     /// that scrolled before and no longer do.
     fn scroll_offsets(&self) -> Vec<ScrollerOffset> {
@@ -99,7 +116,7 @@ pub trait DocumentEngine {
     }
     /// Project the latest completed layout for an active accessibility client.
     fn accessibility_document(
-        &self,
+        &mut self,
         _id: crate::DocumentId,
         _ids: &mut crate::a11y::A11yNodeIds,
     ) -> Result<crate::a11y::AccessibleDocument, EngineError> {

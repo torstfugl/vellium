@@ -111,7 +111,9 @@ fn page(
     let mut frame = input();
     frame.tick.viewport.css = size(1000.0);
     let mut bench = Bench {
-        engine: StaticDocument::from_pack(pack, url, send).unwrap(),
+        engine: StaticDocument::from_pack(pack, url, send)
+            .unwrap()
+            .with_late_fragments(std::env::var_os("VELLIUM_LATE").is_some()),
         updates,
         frame,
         edits: Edits::new(),

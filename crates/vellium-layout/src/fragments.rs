@@ -27,7 +27,9 @@ use vellium_types::{
 use crate::{
     Css, Id,
     boxes::Principals,
-    editing, paint,
+    editing,
+    late::Late,
+    paint,
     svg_refs::References,
     text_flow::Flows,
     tree::{BoxNode, BoxTree, Content, Context},
@@ -177,6 +179,7 @@ pub(crate) struct Output {
     shifted: Vec<FragmentId>,
     ink: ink::BlockInk,
     pub references: References,
+    pub late: Late,
 }
 
 /// What the document selection added to the fragments of the paragraphs.
@@ -717,6 +720,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 height: layout.size.height,
             },
         };
+        let ink = match &node.content {
+            Content::Segment(data) => data.ink.flatten().filter(|_| node.emission.late),
+            _ => None,
+        };
         let old = std::mem::take(&mut self.tree[id].emission);
         let fragment = match old.fragment {
             Some(fragment) => fragment,
@@ -748,6 +755,16 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 group.last_baseline = None;
                 self.insert(group);
             }
+        }
+        if let Some(ink) = ink {
+            self.leave_for_later(id, fragment, ink);
+            self.tree[id].emission = crate::tree::Emission {
+                fragment: Some(fragment),
+                pass: self.out.pass,
+                late: true,
+                ..Default::default()
+            };
+            return fragment;
         }
         let every = around.deep || old.fragment.is_none() || old.stale;
         let visits = if every {
@@ -782,12 +799,12 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     _ => children.extend(self.tree[child].emission.fragment),
                 }
             }
-            if *self.fragments.nodes[&fragment].children != *children {
-                self.fragments
-                    .nodes
-                    .get_mut(&fragment)
-                    .expect("a group")
-                    .children = children.into_boxed_slice();
+            let group = &self.fragments.nodes[&fragment];
+            if *group.children != *children || matches!(group.content, FragmentContent::Late) {
+                let group = self.fragments.nodes.get_mut(&fragment).expect("a group");
+                group.children = children.into_boxed_slice();
+                group.content = FragmentContent::None;
+                self.out.late.remove(fragment);
             }
             // The ink is in the group's own space, so a group that only
             // moves keeps it.
@@ -815,6 +832,17 @@ impl<'a, 'b> Emitter<'a, 'b> {
             ..Default::default()
         };
         fragment
+    }
+
+    /// Has the group of a segment stand for what is in it, which paints in `ink`.
+    fn leave_for_later(&mut self, segment: Id, group: FragmentId, ink: Rect) {
+        self.out.late.insert(group, segment);
+        let known = &self.fragments.nodes[&group];
+        if !matches!(known.content, FragmentContent::Late) || known.ink_overflow() != Some(ink) {
+            let group = self.fragments.nodes.get_mut(&group).expect("a group");
+            group.content = FragmentContent::Late;
+            group.set_ink_overflow(Some(ink));
+        }
     }
 
     /// The root or body element that gives the viewport its background, and

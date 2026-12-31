@@ -330,8 +330,11 @@ pub(super) fn list_ahead(tree: &mut BoxTree<'_>, out: &Output, root: Id) {
         let Some(node) = tree.boxes.get(id) else {
             continue;
         };
+        if node.emission.late {
+            continue;
+        }
         // The first ones are made first.
-        pending.extend(node.emission.below.iter().rev());
+        pending.extend(tree.to_visit(id).rev());
         // Of the others, some glyphs are painted in another way or not at all.
         if node.emission.stale
             && let Content::Inline(inline) = &node.content

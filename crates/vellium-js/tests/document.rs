@@ -445,7 +445,7 @@ impl MirrorRead for Engine {
 
 impl DocumentEngine for Engine {
     fn accessibility_document(
-        &self,
+        &mut self,
         document: vellium_types::DocumentId,
         ids: &mut vellium_types::a11y::A11yNodeIds,
     ) -> Result<vellium_types::a11y::AccessibleDocument, EngineError> {

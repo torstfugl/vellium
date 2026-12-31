@@ -66,6 +66,7 @@ impl Emitter<'_, '_> {
 
     fn empty_caret(&mut self, owner: NodeId, css: &Css) -> Option<(FragmentId, Rect)> {
         let nodes = &self.fragments.nodes;
+        self.out.flows.missing.node(owner);
         let fragment = self
             .principals
             .get(&owner)

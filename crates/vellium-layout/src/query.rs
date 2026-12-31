@@ -4,6 +4,7 @@ use std::{
     cell::Cell,
     cmp::Ordering,
     collections::{BTreeMap, BTreeSet},
+    rc::Rc,
 };
 
 use style::properties::ComputedValues;
@@ -22,6 +23,7 @@ use crate::{
     boxes::is_space,
     css::length_of_inset,
     fragments::{Changes, inset},
+    late::Missing,
     text_flow::union,
 };
 
@@ -33,6 +35,7 @@ pub(crate) struct BoxIndex {
     /// The blocks looked at for the areas of the inline boxes around them, and
     /// the cells for how far table rows scroll.
     pub looked: Cell<usize>,
+    pub missing: Rc<Missing>,
 }
 
 /// A part of an element, with a fragment that tells the space it is in.
@@ -205,12 +208,11 @@ pub(crate) struct Geometry<'a> {
 impl<'a> Geometry<'a> {
     pub fn boxes(&self, owner: NodeId) -> impl Iterator<Item = &'a Fragment> + Clone + use<'a> {
         let nodes = &self.tree.nodes;
-        self.index
-            .boxes
-            .get(&owner)
-            .into_iter()
-            .flatten()
-            .map(|id| &nodes[id])
+        let boxes = self.index.boxes.get(&owner);
+        if boxes.is_none() {
+            self.index.missing.node(owner);
+        }
+        boxes.into_iter().flatten().map(|id| &nodes[id])
     }
 
     /// How far a table row or row group without a box reaches with the cells in
@@ -1213,6 +1215,7 @@ pub(crate) fn computed_style(
                 _ => None,
             };
             kind.and_then(|kind| {
+                geometry.index.missing.node(owner);
                 geometry
                     .tree
                     .nodes

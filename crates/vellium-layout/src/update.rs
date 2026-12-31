@@ -30,6 +30,7 @@ use crate::{
     float_shapes::has_shape,
     foresight::{self, Foresight},
     fragments::Emitter,
+    late::{Margins, Planner, Wanted, segments_around},
     reach::Transformed,
     relative::Mover,
     scrollbars::{self, Bars, Carried},
@@ -86,6 +87,8 @@ impl LayoutEngine {
         let mut tree = BoxTree::new(&mut self.fonts, &mut self.lines);
         tree.ahead = (!self.one_text_thread).then(|| Ahead::new(self.text_part));
         tree.lists = (!self.one_text_thread).then(Default::default);
+        // Containers tell their size with their fragments.
+        tree.leaves_late = self.late && !document.has_containers();
         let mut principals = Principals::default();
         let mut bars = Bars::default();
         let mut sticky = FxHashSet::default();
@@ -268,6 +271,18 @@ impl LayoutEngine {
         }
         let stable = !full && !changed && changes.is_some_and(|c| c.moved.is_empty());
         let seen = fragments.nodes.seen();
+        let mut wanted = std::mem::take(&mut self.wanted);
+        wanted.all |= !tree.leaves_late;
+        if tree.boxes.has_segments && (!wanted.all || !self.out.late.is_empty()) {
+            let planner = Planner {
+                tree: &mut tree,
+                principals: &principals,
+                scrolled: &wanted.scrolled,
+                margins: Margins::new(document, cascade, &mut self.images),
+            };
+            planner.plan(root, &mut self.out.late, &wanted);
+            self.out.flows.missing.watch(true);
+        }
         let mut emitter = Emitter::new(
             &mut tree,
             document,
@@ -279,6 +294,8 @@ impl LayoutEngine {
         );
         emitter.list_ahead(root);
         emitter.emit(root, stable);
+        let any_late = !self.out.late.is_empty();
+        self.out.flows.missing.watch(any_late);
         let emitted = taffy_done.map(|done| done.elapsed());
         tree.counts.fragments_changed = fragments
             .nodes
@@ -327,6 +344,22 @@ impl LayoutEngine {
 }
 
 impl LayoutEngine {
+    /// Whether an update with nothing else to do would make any of `wanted`.
+    /// Leaves only what is late in it.
+    pub(crate) fn is_late(&self, document: &Document, wanted: &mut Wanted) -> bool {
+        let late = &self.out.late;
+        let Some(retained) = self.retained.as_ref().filter(|_| !late.is_empty()) else {
+            return false;
+        };
+        let (boxes, principals) = (&retained.boxes, &retained.principals);
+        wanted.nodes.sort_unstable();
+        wanted.nodes.dedup();
+        (wanted.nodes)
+            .retain(|&node| !segments_around(document, boxes, principals, node).is_empty());
+        wanted.groups.retain(|&group| late.contains(group));
+        wanted.all || !wanted.nodes.is_empty() || !wanted.groups.is_empty()
+    }
+
     /// Whether any box goes by where others are.
     pub(crate) fn has_anchored_boxes(&self) -> bool {
         let retained = self.retained.as_ref();

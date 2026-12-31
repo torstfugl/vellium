@@ -158,14 +158,33 @@ impl ScrollState {
         applied
     }
 
-    /// Chooses what each scrolled box holds on to, before a layout.
-    pub fn choose_anchors(&mut self, anchoring: &Anchoring<'_>) {
-        for (owner, position) in &mut self.positions {
+    /// What each scrolled box should hold on to, before a layout.
+    pub fn choose_anchors(&self, anchoring: &Anchoring<'_>) -> Vec<Option<Anchor>> {
+        let positions = self.positions.iter();
+        let chosen = positions.map(|(owner, position)| {
             let scroller = self.fragments.get(owner);
             let scroller = scroller.and_then(|id| anchoring.geometry.tree.nodes.get(id));
-            position.anchor =
-                scroller.and_then(|scroller| anchoring.choose(scroller, position.anchor));
+            scroller.and_then(|scroller| anchoring.choose(scroller, position.anchor))
+        });
+        chosen.collect()
+    }
+
+    /// Has the scrolled boxes hold on to what was chosen for each.
+    pub fn hold(&mut self, anchors: Vec<Option<Anchor>>) {
+        for (position, anchor) in self.positions.values_mut().zip(anchors) {
+            position.anchor = anchor;
         }
+    }
+
+    /// What the scrolled boxes hold on to.
+    pub fn held(&self) -> impl Iterator<Item = NodeId> + '_ {
+        let anchors = self.positions.values().filter_map(|at| at.anchor);
+        anchors.map(|anchor| anchor.owner())
+    }
+
+    /// The elements whose boxes were scrolled, whatever they do now.
+    pub fn owners(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.positions.keys().copied()
     }
 
     /// The boxes that hold on to something, inner ones first. The anchor of an

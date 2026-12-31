@@ -20,12 +20,14 @@ use vellium_text::TextBrush;
 use vellium_types::{
     NodeId, Point, Rect,
     fragment::{
-        DisplayKind, Fragment, FragmentId, FragmentKind, FragmentTree, PositionKind, shrink_emptied,
+        DisplayKind, Fragment, FragmentContent, FragmentId, FragmentKind, FragmentTree,
+        PositionKind, shrink_emptied,
     },
     pages::Pages,
 };
 
 use crate::{
+    late::Missing,
     query::Geometry,
     sources::{Source, Sources},
 };
@@ -106,6 +108,7 @@ pub(crate) struct Flows {
     changes: FlowChanges,
     /// The paragraphs that came, went or moved, while something follows them.
     touched: Option<BTreeSet<FlowId>>,
+    pub missing: Rc<Missing>,
 }
 
 /// What happened to paragraphs since the last `take_changes`.
@@ -299,7 +302,11 @@ impl Flows {
     }
 
     fn runs(&self, node: NodeId) -> &[(FlowId, Range<u32>)] {
-        self.texts.get(&node).map_or(&[], SmallVec::as_slice)
+        let Some(runs) = self.texts.get(&node) else {
+            self.missing.node(node);
+            return &[];
+        };
+        runs
     }
 
     fn line_flow(&self, line: FragmentId) -> Option<&Flow> {
@@ -837,6 +844,12 @@ enum Candidate<'a> {
     Box(&'a Fragment),
 }
 
+impl Candidate<'_> {
+    fn floats(self) -> bool {
+        matches!(self, Self::Box(child) if child.style.stacking.floating)
+    }
+}
+
 /// A meaningful caret target on a line: text, or an atomic inline.
 struct Target<'a> {
     bytes: Range<usize>,
@@ -941,6 +954,9 @@ impl<'a> Finder<'a, '_> {
         // The children of groups count as the fragment's own, placed by
         // their groups' origins.
         let mut candidates: Vec<(Candidate<'a>, Point)> = Vec::new();
+        // The last group without what is in it, which ends above the point, and
+        // how many candidates come before it.
+        let mut passed = None;
         let mut pending: Vec<_> = fragment
             .children
             .iter()
@@ -952,6 +968,14 @@ impl<'a> Finder<'a, '_> {
             match child.kind {
                 FragmentKind::Group => {
                     let inner = at.offset(child.border_box.origin);
+                    if matches!(child.content, FragmentContent::Late) {
+                        let end = child.ink_overflow().map(|ink| inner.y + ink.max_y());
+                        if end.is_none_or(|end| point.y < end) {
+                            self.geometry.index.missing.group(id);
+                            return None;
+                        }
+                        passed = Some((id, candidates.len()));
+                    }
                     pending.extend(child.children.iter().rev().map(|&id| (id, inner)));
                 }
                 FragmentKind::Line => {
@@ -973,6 +997,9 @@ impl<'a> Finder<'a, '_> {
             }
         }
         let Some(&last) = candidates.last() else {
+            if let Some((group, _)) = passed {
+                self.geometry.index.missing.group(group);
+            }
             return Some((fragment.owner, 0));
         };
         let bounds = |&(candidate, at): &(Candidate<'_>, Point)| {
@@ -985,15 +1012,16 @@ impl<'a> Finder<'a, '_> {
                 ..rect
             }
         };
-        let mut in_flow = candidates
-            .iter()
-            .copied()
-            .filter(|candidate| {
-                let floating =
-                    matches!(candidate.0, Candidate::Box(child) if child.style.stacking.floating);
-                !floating && bounds(candidate).size.height > 0.0
-            })
-            .peekable();
+        let is_in_flow = |candidate: &(Candidate<'_>, Point)| {
+            !candidate.0.floats() && bounds(candidate).size.height > 0.0
+        };
+        if let Some((group, before)) = passed
+            && !candidates[before..].iter().any(is_in_flow)
+        {
+            self.geometry.index.missing.group(group);
+            return None;
+        }
+        let mut in_flow = candidates.iter().copied().filter(is_in_flow).peekable();
         let chosen = if in_flow.peek().is_none()
             || matches!(
                 fragment.style.stacking.display,

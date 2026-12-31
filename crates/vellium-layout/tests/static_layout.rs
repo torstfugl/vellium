@@ -68,6 +68,8 @@ mod image_tests;
 mod incremental;
 #[path = "static_layout/inlines.rs"]
 mod inline_tests;
+#[path = "static_layout/late.rs"]
+mod late_tests;
 #[path = "static_layout/libraries.rs"]
 mod library_tests;
 #[path = "static_layout/masks.rs"]

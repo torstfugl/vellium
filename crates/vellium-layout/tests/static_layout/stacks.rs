@@ -147,7 +147,8 @@ impl<'pack> Engines<'pack> {
                 .with_stack_segments(segments)
         };
         Self {
-            updated: engine(false, true),
+            // Its fragments come in two steps.
+            updated: engine(false, true).with_late_fragments(true),
             reference: engine(true, true),
             flat: engine(false, false),
             flat_reference: engine(true, false),
@@ -181,6 +182,7 @@ impl<'pack> Engines<'pack> {
         let mut raw = Vec::new();
         for engine in &mut engines {
             engine.update_layout(&frame).unwrap();
+            engine.make_late_fragments(None).unwrap();
             raw.push(dump(engine.snapshot().0));
             let mut text = dump_resolved(engine.snapshot().0);
             for &node in nodes {

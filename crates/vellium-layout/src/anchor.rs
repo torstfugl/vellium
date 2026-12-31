@@ -10,7 +10,7 @@ use style::values::computed::OverflowAnchor;
 use vellium_mirror::LayoutChanges;
 use vellium_types::{
     NodeId, Point, Rect,
-    fragment::{Fragment, FragmentId, FragmentKind, PositionKind},
+    fragment::{Fragment, FragmentContent, FragmentId, FragmentKind, PositionKind},
 };
 
 use crate::query::{Geometry, is_inline_slice, takes_transform};
@@ -24,6 +24,12 @@ pub(crate) struct Anchor {
     kind: FragmentKind,
     /// Where its top showed in the scroller when it was chosen.
     top: f32,
+}
+
+impl Anchor {
+    pub fn owner(&self) -> NodeId {
+        self.owner
+    }
 }
 
 /// The nodes that do not have the boxes of the last layout any more, and the
@@ -203,6 +209,10 @@ impl<'a> Anchoring<'a> {
                         return None;
                     }
                 }
+                if matches!(fragment.content, FragmentContent::Late) {
+                    self.note_late(search, fragment, inner);
+                    return None;
+                }
                 return self.inside(search, fragment, inner);
             }
             FragmentKind::Text => {
@@ -257,6 +267,17 @@ impl<'a> Anchoring<'a> {
             return Some(own);
         }
         self.inside(search, fragment, inner).or(Some(own))
+    }
+
+    /// Notes a group without what is in it if some of that may show.
+    fn note_late(&self, search: &Search<'a>, group: &Fragment, base: Base) {
+        let shown = base.zip(group.ink_overflow()).map(|(base, ink)| Rect {
+            origin: base.offset(ink.origin),
+            size: ink.size,
+        });
+        if shown.is_none_or(|shown| overlaps(search.visible, shown)) {
+            self.geometry.index.missing.group(group.id);
+        }
     }
 
     /// The border box where it shows in the scroller, and down to the end of

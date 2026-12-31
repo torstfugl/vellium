@@ -1528,6 +1528,13 @@ impl Inline {
         }
     }
 
+    /// The elements that the text is right in, in its order, with their styles.
+    pub(crate) fn styles(&self) -> impl Iterator<Item = (NodeId, &Css)> {
+        self.segments
+            .iter()
+            .map(|segment| (segment.owner, &segment.css))
+    }
+
     pub(crate) fn style_at(&self, byte: usize) -> Option<&Css> {
         let index = self
             .segments
@@ -2806,9 +2813,11 @@ impl BoxTree<'_> {
             {
                 lists.forget(&old, &inline.sources);
             }
-            // They come later where workers still look for lines.
+            // They come later where workers still look for lines, or never if the
+            // fragments can wait.
             if self.placing
                 && self.foresight.is_none()
+                && !self.can_wait(id)
                 && let Some(ahead) = self.ahead.as_ref().filter(|ahead| ahead.is_on())
                 && let Some(lists) = &mut self.lists
             {

@@ -76,6 +76,9 @@ pub(crate) struct Segment {
     /// Negative margins move the end of the items above the start, where no
     /// height reaches.
     negative: bool,
+    /// Bounds around what the items paint, once they are known, or that the
+    /// fragments of the items cannot wait.
+    pub ink: Option<Option<vellium_types::Rect>>,
 }
 
 impl Default for Segment {
@@ -98,6 +101,7 @@ impl Default for Segment {
             leading: false,
             inner: false,
             negative: false,
+            ink: None,
         }
     }
 }
@@ -600,6 +604,7 @@ impl BoxTree<'_> {
     /// Makes a segment of `stack` around items.
     fn add_segment(&mut self, stack: Id, items: Vec<Id>, style: &taffy::Style<style::Atom>) -> Id {
         self.counts.segments_built += 1;
+        self.boxes.has_segments = true;
         let segment = self.add(
             self[stack].owner,
             FragmentKind::Box,

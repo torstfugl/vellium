@@ -785,6 +785,15 @@ fn random_splices_match_a_full_layout() {
     }
 }
 
+/// A box can get the id of a removed one that a box inside it still has on the
+/// list of what to visit. The walk went round without an end.
+#[test]
+fn a_box_with_the_id_of_a_removed_one_is_visited_once() {
+    for sparse in [false, true] {
+        run(60037, sparse);
+    }
+}
+
 /// A list with thousands of hidden children takes others in without a new box
 /// for it, and a child that is shown or hidden is one put in or taken out.
 #[test]

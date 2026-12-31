@@ -17,6 +17,7 @@ mod highlights;
 mod html_fragment;
 mod image_loads;
 mod image_scale;
+mod late;
 mod query;
 mod reach;
 mod relative;
@@ -103,6 +104,10 @@ pub struct LayoutEngine {
     /// Whether a scrollbar that is no longer needed stays.
     keep_scrollbars: bool,
     measure_timings: bool,
+    /// Lets fragments wait until something needs them.
+    late: bool,
+    /// What the next update makes in any case.
+    wanted: late::Wanted,
     /// Lays long block stacks out without segments.
     flat_stacks: bool,
     /// Shapes all text on this thread.

@@ -65,6 +65,8 @@ pub(crate) struct BoxTree<'a> {
     pub foresight: Option<Foresight>,
     /// `None` to list all glyphs on this thread.
     pub lists: Option<Lists>,
+    /// Whether the fragments in segments can wait until something needs them.
+    pub leaves_late: bool,
     styles: Styles,
 }
 
@@ -85,6 +87,8 @@ pub(crate) struct Boxes {
     pub dropped: Vec<FragmentId>,
     /// Whether a box has had `limits`.
     pub has_limits: bool,
+    /// Whether a stack has had segments.
+    pub has_segments: bool,
 }
 
 #[derive(Debug)]
@@ -257,6 +261,8 @@ pub(crate) struct Emission {
     pub below: Vec<Id>,
     /// The pass that visited the box last.
     pub pass: u32,
+    /// Nothing in this segment has fragments yet.
+    pub late: bool,
 }
 
 /// What a box's fragment takes from its ancestors.
@@ -553,6 +559,7 @@ impl<'a> BoxTree<'a> {
             ahead: None,
             foresight: None,
             lists: None,
+            leaves_late: false,
             styles: Styles::default(),
         }
     }

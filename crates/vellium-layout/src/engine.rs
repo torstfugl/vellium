@@ -40,6 +40,7 @@ use crate::{
     canvas::CanvasSubmit,
     font_loads::{FontCompletion, FontLoads, FontMutation},
     image_loads::ImageLoads,
+    late::Wanted,
     query::{self, Geometry},
     resources::Uploads,
     svg::Sources,
@@ -83,6 +84,7 @@ pub struct StaticDocument<'pack> {
     /// The plain nodes of the last fragment, until script has ids for them.
     kept: Option<crate::html_fragment::Kept>,
     full_layout: bool,
+    late_fragments: bool,
     /// How often the last update went back to the styles in containers.
     container_passes: usize,
     motion: crate::motion::Published,
@@ -194,6 +196,8 @@ impl<'pack> StaticDocument<'pack> {
         };
         cascade.set_font_metrics(&document, layout.fonts.metrics_source());
         document.measure_containers();
+        let mut boxes = query::BoxIndex::default();
+        boxes.missing = std::rc::Rc::clone(&layout.out.flows.missing);
         Self {
             document,
             cascade,
@@ -201,7 +205,7 @@ impl<'pack> StaticDocument<'pack> {
             uploads: Uploads::new(resources),
             image_loads,
             font_loads,
-            boxes: query::BoxIndex::default(),
+            boxes,
             layout_input: None,
             scroll: Default::default(),
             changed: true,
@@ -220,6 +224,7 @@ impl<'pack> StaticDocument<'pack> {
             measure_timings,
             kept: None,
             full_layout: std::env::var_os("VELLIUM_FULL_LAYOUT").is_some_and(|value| value == "1"),
+            late_fragments: false,
             container_passes: 0,
             motion: Default::default(),
             text_scales: Default::default(),
@@ -596,14 +601,94 @@ impl<'pack> StaticDocument<'pack> {
         })
     }
 
-    /// Passes the fragments that the last layout changed on to everything
-    /// that follows them, and scrolls them.
-    fn publish_fragments(
-        &mut self,
-        input: &FrameInput<'_>,
-        origin: Instant,
-        edits: &Edits<'_>,
-    ) -> Result<(), EngineError> {
+    /// Lays the document out, with the fragments that the caret and the selection
+    /// need.
+    fn lay_out(&mut self, viewport: vellium_types::Size, changes: &LayoutChanges, keep: bool) {
+        self.layout.late = self.late_fragments && !self.full_layout && self.accessibility.is_none();
+        self.layout.wanted.nodes.extend(self.scroll.held());
+        let (mut changes, mut keep) = (changes, keep);
+        let nothing = LayoutChanges::default();
+        loop {
+            self.boxes.missing.take();
+            if self.layout.late {
+                self.layout.wanted.scrolled.extend(self.scroll.owners());
+            }
+            self.layout.update(
+                &self.document,
+                &self.cascade,
+                viewport,
+                Some(changes),
+                keep,
+                &mut self.snapshot,
+            );
+            let mut wanted = self.boxes.missing.take();
+            if !self.layout.is_late(&self.document, &mut wanted) {
+                break;
+            }
+            self.layout.wanted = wanted;
+            (changes, keep) = (&nothing, true);
+        }
+    }
+
+    /// Makes those of the wanted fragments that are late, from the boxes of the last
+    /// layout, and tells whether any were.
+    fn make(&mut self, mut wanted: Wanted) -> Result<bool, EngineError> {
+        let Some((viewport, _)) = self.layout_input else {
+            return Ok(false);
+        };
+        if !self.layout.is_late(&self.document, &mut wanted) {
+            return Ok(false);
+        }
+        self.layout.wanted = wanted;
+        // Other images or fonts are for the next layout.
+        let outdated = std::mem::take(&mut self.layout.outdated);
+        let counts = self.layout.counts;
+        self.lay_out(viewport.css, &LayoutChanges::default(), true);
+        self.layout.counts = counts;
+        self.layout.outdated |= outdated;
+        if let Some(caret) = &mut self.snapshot.caret {
+            caret.edit_revision = self.caret_edit_revision;
+        }
+        let origin = self.time_origin.unwrap_or_else(Instant::now);
+        let (changes, animated) = self.index_fragments(origin);
+        if self.publish_resources_of(&changes, &animated, viewport.scale)? {
+            self.snapshot.generation = next_generation();
+        }
+        Ok(true)
+    }
+
+    /// Asks again for as long as something that was looked for is late.
+    fn complete<T>(&mut self, mut ask: impl FnMut(&mut Self) -> T) -> Result<T, EngineError> {
+        self.boxes.missing.take();
+        loop {
+            let answer = ask(self);
+            if !self.make_missing()? {
+                return Ok(answer);
+            }
+        }
+    }
+
+    /// Makes what the last reader came upon that is late, if there was anything.
+    fn make_missing(&mut self) -> Result<bool, EngineError> {
+        let missing = self.boxes.missing.take();
+        self.make(missing)
+    }
+
+    /// Has the fragments that tell where some elements are.
+    fn make_boxes_of(&mut self, nodes: Vec<NodeId>) {
+        if self.has_late_fragments() {
+            let made = self.complete(|engine| {
+                let geometry = engine.geometry();
+                nodes.iter().for_each(|&node| drop(geometry.areas(node)));
+            });
+            // It only fails once nobody draws any more.
+            made.ok();
+        }
+    }
+
+    /// Has queries and scrolling find the fragments that the last layout
+    /// changed, and returns them with those that are animated.
+    fn index_fragments(&mut self, origin: Instant) -> (crate::fragments::Changes, Vec<FragmentId>) {
         let changes = self.layout.out.take_changes();
         let animated =
             self.motion
@@ -616,6 +701,18 @@ impl<'pack> StaticDocument<'pack> {
         self.boxes
             .update(&self.snapshot, &changes, &self.layout.out.anonymous);
         self.scroll.reindex(&self.snapshot, &changes);
+        (changes, animated)
+    }
+
+    /// Passes the fragments that the last layout changed on to everything
+    /// that follows them, and scrolls them.
+    fn publish_fragments(
+        &mut self,
+        input: &FrameInput<'_>,
+        origin: Instant,
+        edits: &Edits<'_>,
+    ) -> Result<(), EngineError> {
+        let (changes, animated) = self.index_fragments(origin);
         self.scroll.carry_offsets(&mut self.snapshot);
         for owner in self.scroll.anchored(&self.document) {
             let anchoring = Anchoring {
@@ -631,7 +728,7 @@ impl<'pack> StaticDocument<'pack> {
                 self.scroll.scroll_along(&mut self.snapshot, owner, by);
             }
         }
-        self.apply_scroll_commands(input, true);
+        self.apply_scroll_commands(input, true)?;
         self.publish_resources_of(&changes, &animated, input.tick.viewport.scale)?;
         // Freeing those of a long page takes a while.
         if changes.removed.len() > 1000 {
@@ -768,6 +865,14 @@ impl<'pack> StaticDocument<'pack> {
     /// the incremental path gives.
     pub fn with_full_layout(mut self, full: bool) -> Self {
         self.full_layout = full;
+        self
+    }
+
+    /// Lets fragments that nothing needs yet come later. The painter that takes
+    /// the snapshots has to ask for those in its reach, see
+    /// [`DocumentEngine::make_late_fragments`].
+    pub fn with_late_fragments(mut self, late: bool) -> Self {
+        self.late_fragments = late;
         self
     }
 
@@ -957,14 +1062,7 @@ impl<'pack> StaticDocument<'pack> {
                 break;
             }
             let changes = LayoutChanges::default();
-            self.layout.update(
-                &self.document,
-                &self.cascade,
-                input.tick.viewport.css,
-                Some(&changes),
-                !self.full_layout,
-                &mut self.snapshot,
-            );
+            self.lay_out(input.tick.viewport.css, &changes, !self.full_layout);
             self.publish_fragments(input, origin, &Edits::new(&changes))?;
             self.repaint = true;
             if let Some(cache) = &mut self.accessibility {
@@ -1002,14 +1100,7 @@ impl<'pack> StaticDocument<'pack> {
             self.resolve_viewport_units();
             let later = self.document.take_layout_changes();
             self.start_fonts(&later)?;
-            self.layout.update(
-                &self.document,
-                &self.cascade,
-                viewport.css,
-                Some(&later),
-                !self.full_layout,
-                &mut self.snapshot,
-            );
+            self.lay_out(viewport.css, &later, !self.full_layout);
             changes.extend(later);
         }
         self.document.follow_containers(false);
@@ -1131,7 +1222,11 @@ impl<'pack> StaticDocument<'pack> {
 
     /// Applies scroll offsets, caret reveals and scroll commands to the
     /// tree, and tells whether any of them changed it.
-    fn apply_scroll_commands(&mut self, input: &FrameInput<'_>, new_layout: bool) -> bool {
+    fn apply_scroll_commands(
+        &mut self,
+        input: &FrameInput<'_>,
+        new_layout: bool,
+    ) -> Result<bool, EngineError> {
         let mut changed = self
             .scroll
             .apply_compositor(&mut self.snapshot, input.scroll.offsets);
@@ -1192,11 +1287,13 @@ impl<'pack> StaticDocument<'pack> {
                     {
                         owner = self.document.root();
                     }
+                    self.make_boxes_of(vec![owner]);
                     self.scroll
                         .scroll_to_pixel(&mut self.snapshot, owner, offset);
                 }
                 ScrollCommand::Focus(node) => {
-                    for (owner, offset) in self.geometry().focus_scroll(node) {
+                    let offsets = self.complete(|engine| engine.geometry().focus_scroll(node))?;
+                    for (owner, offset) in offsets {
                         self.scroll
                             .scroll_to_pixel(&mut self.snapshot, owner, offset);
                     }
@@ -1209,7 +1306,7 @@ impl<'pack> StaticDocument<'pack> {
         if changed && let Some(cache) = &mut self.accessibility {
             cache.semantics.pending = true;
         }
-        changed
+        Ok(changed)
     }
 }
 
@@ -1342,7 +1439,7 @@ impl DocumentEngine for StaticDocument<'_> {
         if only_fields && self.edited_textareas.is_empty() {
             // A scroll alone keeps the generation, so a painter moves the
             // scroll nodes of what it built instead of building again.
-            let scrolled = self.apply_scroll_commands(input, false);
+            let scrolled = self.apply_scroll_commands(input, false)?;
             if scrolled {
                 self.snapshot.scroll_revision = self.snapshot.scroll_revision.wrapping_add(1);
                 self.follow_scrolled_anchors(input, origin)?;
@@ -1382,29 +1479,21 @@ impl DocumentEngine for StaticDocument<'_> {
         // The user can have scrolled what the last layout made.
         self.scroll
             .apply_compositor(&mut self.snapshot, input.scroll.offsets);
-        self.scroll.choose_anchors(&Anchoring {
-            geometry: Geometry {
-                document: &self.document,
-                tree: &self.snapshot,
-                index: &self.boxes,
-            },
-            anonymous: &self.layout.out.anonymous,
-            edits: &Edits::new(&changes),
-        });
+        let anchors = self.complete(|engine| {
+            engine.scroll.choose_anchors(&Anchoring {
+                geometry: engine.geometry(),
+                anonymous: &engine.layout.out.anonymous,
+                edits: &Edits::new(&changes),
+            })
+        })?;
+        self.scroll.hold(anchors);
         self.layout.fonts.outline_scale = viewport.scale as f32;
         // A window of another size keeps its boxes and lays them out again.
         let keep = !self.full_layout
             && self
                 .layout_input
                 .is_some_and(|(old, media)| old.scale == viewport.scale && media == input.media);
-        self.layout.update(
-            &self.document,
-            &self.cascade,
-            viewport.css,
-            Some(&changes),
-            keep,
-            &mut self.snapshot,
-        );
+        self.lay_out(viewport.css, &changes, keep);
         self.settle_containers(viewport, &mut changes)?;
         let edits = Edits::new(&changes);
         if let (Some(style_start), Some(layout_start)) = (style_start, layout_start) {
@@ -1418,6 +1507,7 @@ impl DocumentEngine for StaticDocument<'_> {
         }
         let images = self.layout.images_mut();
         self.image_loads.fetch(images, self.cascade.resources());
+        self.layout_input = Some(layout_input);
         self.publish_fragments(input, origin, &edits)?;
         self.follow_scrolled_anchors(input, origin)?;
         if let Some(caret) = &mut self.snapshot.caret {
@@ -1428,7 +1518,6 @@ impl DocumentEngine for StaticDocument<'_> {
         {
             cache.semantics.pending = true;
         }
-        self.layout_input = Some(layout_input);
         self.changed = false;
         self.edited_textareas.clear();
         self.snapshot.generation = next_generation();
@@ -1438,6 +1527,28 @@ impl DocumentEngine for StaticDocument<'_> {
 
     fn snapshot(&self) -> (&FragmentTree, &dyn MirrorRead) {
         (&self.snapshot, &self.document)
+    }
+
+    fn has_late_fragments(&self) -> bool {
+        !self.layout.out.late.is_empty()
+    }
+
+    fn make_late_fragments(&mut self, groups: Option<&[FragmentId]>) -> Result<(), EngineError> {
+        self.make(Wanted {
+            all: groups.is_none(),
+            groups: groups.unwrap_or_default().to_vec(),
+            ..Default::default()
+        })?;
+        Ok(())
+    }
+
+    fn make_fragments_ahead(&mut self) -> Result<bool, EngineError> {
+        let is_done = !self.changed && !self.cascade_dirty && !self.layout.outdated;
+        let Some(first) = self.layout.out.late.first().filter(|_| is_done) else {
+            return Ok(false);
+        };
+        self.make_late_fragments(Some(&[first]))?;
+        Ok(self.has_late_fragments())
     }
 
     fn scroll_offsets(&self) -> Vec<ScrollerOffset> {
@@ -1460,10 +1571,11 @@ impl DocumentEngine for StaticDocument<'_> {
     }
 
     fn accessibility_document(
-        &self,
+        &mut self,
         id: vellium_types::DocumentId,
         ids: &mut vellium_types::a11y::A11yNodeIds,
     ) -> Result<vellium_types::a11y::AccessibleDocument, EngineError> {
+        self.make_late_fragments(None)?;
         let (mut tree, ..) = self.build_accessibility(id, ids, None, &mut Default::default())?;
         tree.nodes.sort_unstable_by_key(|p| p.0);
         Ok(tree)
@@ -1489,6 +1601,7 @@ impl DocumentEngine for StaticDocument<'_> {
         ids: &mut vellium_types::a11y::A11yNodeIds,
         plane: vellium_types::a11y::accesskit::Affine,
     ) -> Result<vellium_types::a11y::AccessibleDocument, EngineError> {
+        self.make_late_fragments(None)?;
         self.document.set_accessibility_tracking(true);
         self.layout.out.flows.follow(true);
         let mut cache = self.accessibility.take().unwrap_or_default();
@@ -1579,6 +1692,8 @@ impl DocumentEngine for StaticDocument<'_> {
     }
 
     fn resize_entries(&mut self, deeper_than: u32) -> ResizeDelivery {
+        let observed = self.observers.resize.iter();
+        self.make_boxes_of(observed.map(|observed| observed.target).collect());
         let geometry = Geometry {
             document: &self.document,
             tree: &self.snapshot,
@@ -1612,6 +1727,10 @@ impl DocumentEngine for StaticDocument<'_> {
         now: Instant,
         ancestors: &[IntersectionEmbedding],
     ) -> Vec<IntersectionEntry> {
+        let observed = self.observers.intersection.iter();
+        let nodes = observed
+            .flat_map(|observed| observed.options.root.into_iter().chain([observed.target]));
+        self.make_boxes_of(nodes.collect());
         let geometry = Geometry {
             document: &self.document,
             tree: &self.snapshot,
@@ -1748,7 +1867,8 @@ impl DocumentEngine for StaticDocument<'_> {
         } else {
             self.update_layout(input)?;
         }
-        Ok(match query {
+        self.boxes.missing.take();
+        let value = match query {
             Query::BoundingRect(_) | Query::ClientRects(_) => {
                 let svg = (self.geometry().boxes(node).next().is_none()
                     && crate::svg::element_name(&self.document, node).is_some())
@@ -1897,10 +2017,16 @@ impl DocumentEngine for StaticDocument<'_> {
                 {
                     self.content_client_rect(fragment, rect)
                 } else {
-                    let (fragment, rect) = self
-                        .layout
-                        .inline_caret(&self.document, (node, offset), crate::Affinity::Downstream)
-                        .ok_or(EngineError::Unsupported("caret geometry for this node"))?;
+                    let caret = self.layout.inline_caret(
+                        &self.document,
+                        (node, offset),
+                        crate::Affinity::Downstream,
+                    );
+                    if caret.is_none() && self.make_missing()? {
+                        return self.query(input, query);
+                    }
+                    let (fragment, rect) =
+                        caret.ok_or(EngineError::Unsupported("caret geometry for this node"))?;
                     self.content_client_rect(fragment, rect)
                 };
                 QueryValue::Rect(rect)
@@ -1979,7 +2105,11 @@ impl DocumentEngine for StaticDocument<'_> {
             | Query::SetHighlights { .. } => {
                 unreachable!()
             }
-        })
+        };
+        if self.make_missing()? {
+            return self.query(input, query);
+        }
+        Ok(value)
     }
 
     fn css_supports(&self, condition: &[u16]) -> bool {
