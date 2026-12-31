@@ -8,6 +8,7 @@
 
 pub mod a11y;
 pub mod engine;
+pub mod file;
 pub mod fragment;
 pub mod geometry;
 pub mod host;

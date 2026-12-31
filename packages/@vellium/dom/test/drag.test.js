@@ -5,12 +5,14 @@ import test from "node:test";
 import { createDocument, DragController, DragEvent, dragSource, installDOM } from "@vellium/dom";
 import { DataTransfer } from "../dist/clipboard.js";
 import { Journal, RECORD_BYTES } from "@vellium/dom/journal";
+import { installDisk } from "./fixtures/disk.js";
 
 function setup() {
   const global = {};
   const journal = new Journal(buffer => new DataView(buffer).getUint32(0, true) / RECORD_BYTES);
   const doc = createDocument(journal);
   installDOM(global, doc, { url: "https://app.test/index.html" });
+  const disk = installDisk(global, doc);
   const root = doc.appendChild(doc.createElement("html"));
   root.append(doc.createElement("head"), doc.createElement("body"));
   const images = [];
@@ -19,7 +21,7 @@ function setup() {
     postTask: callback => tasks.push(callback),
     dragImage: (element, x, y) => images.push(element === null ? null : [element.id, x, y]),
   });
-  return { doc, controller, images, tasks };
+  return { doc, controller, disk, images, tasks };
 }
 
 // Two tabs, as an editor's tab bar reorders them.
@@ -196,7 +198,7 @@ test("DragEvent is a global and drag handlers reflect as properties", async () =
 });
 
 test("external file drop fires dragenter/dragover/drop with protected items and readable Files on drop", async () => {
-  const { doc, controller } = setup();
+  const { doc, controller, disk } = setup();
   const a = doc.body.appendChild(doc.createElement("div"));
   const b = doc.body.appendChild(doc.createElement("div"));
   a.id = "a";
@@ -233,8 +235,8 @@ test("external file drop fires dragenter/dragover/drop with protected items and 
   assert.ok(!controller.dragging, "external drags do not claim in-page pointer dragging");
   assert.equal(controller.externalHover(b, ["text/plain", "image/png"], at(50, 10), 2), true);
 
-  const fileA = new File(["hello"], "note.txt", { type: "text/plain", lastModified: 1234 });
-  const fileB = new File([new Uint8Array([1, 2, 3])], "pic.png", { type: "image/png", lastModified: 5678 });
+  const fileA = disk.info({ name: "note.txt", contents: "hello" });
+  const fileB = disk.info({ name: "pic.png", contents: "123" });
   assert.equal(controller.externalDrop(b, [fileA, fileB], at(50, 10), 3), true);
   assert.ok(!controller.externalDragging);
 
@@ -255,7 +257,7 @@ test("external file drop fires dragenter/dragover/drop with protected items and 
 });
 
 test("external drop without dragover preventDefault fires dragleave and no drop; leave cancels cleanly", () => {
-  const { doc, controller } = setup();
+  const { doc, controller, disk } = setup();
   const zone = doc.body.appendChild(doc.createElement("div"));
   zone.id = "zone";
   const events = [];
@@ -265,7 +267,7 @@ test("external drop without dragover preventDefault fires dragleave and no drop;
 
   // No preventDefault on dragover -> drop must not fire.
   assert.equal(controller.externalHover(zone, ["text/plain"], at(10, 10)), false);
-  const file = new File(["ignored"], "a.txt", { type: "text/plain" });
+  const file = disk.info({ name: "a.txt", contents: "ignored" });
   assert.equal(controller.externalDrop(zone, [file], at(10, 10)), false);
   assert.deepEqual(events, ["dragenter", "dragover", "dragleave"]);
   assert.ok(!controller.externalDragging);
@@ -282,7 +284,9 @@ test("installInput routes drop messages to DragController and constructs File in
   const { bootstrapDocument, installInput } = await import("@vellium/dom");
   const { Journal } = await import("@vellium/dom/journal");
   const { nodeId } = await import("../dist/document.js");
-  const document = bootstrapDocument(new Journal(), 1, 0, []);
+  const global = {};
+  const document = installDOM(global, bootstrapDocument(new Journal(), 1, 0, []));
+  const disk = installDisk(global, document);
   const root = document.appendChild(document.createElement("html"));
   const body = root.appendChild(document.createElement("body"));
   const zone = body.appendChild(document.createElement("div"));
@@ -310,7 +314,7 @@ test("installInput routes drop messages to DragController and constructs File in
       kind: "drop",
       x: 20,
       y: 30,
-      files: [["dropped.txt", "text/plain", 4242, new TextEncoder().encode("from-host")]],
+      files: [disk.info({ name: "dropped.txt", contents: "from-host" })],
     },
   });
 
@@ -318,7 +322,7 @@ test("installInput routes drop messages to DragController and constructs File in
   assert.ok(received);
   assert.equal(received.name, "dropped.txt");
   assert.equal(received.type, "text/plain");
-  assert.equal(received.lastModified, 4242);
+  assert.equal(received.lastModified, 1000);
   assert.equal(await received.text(), "from-host");
 });
 

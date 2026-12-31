@@ -1206,7 +1206,7 @@ fn iframe_drag_image_follows_offset_clip_and_scroll_and_external_drop_routes_to_
     use vellium_compositor::{Compositor, DragOverlaySlot, HitSnapshots};
     use vellium_types::{
         DocumentId,
-        host::{DropInput, FileHandle, Input, InputTask, PointerKind, PointerType},
+        host::{DropInput, Input, InputTask, PointerKind, PointerType},
         render::ResourceSeq,
     };
 
@@ -1365,12 +1365,7 @@ fn iframe_drag_image_follows_offset_clip_and_scroll_and_external_drop_routes_to_
             }
         }
     };
-    let sample_file = |name: &str| FileHandle {
-        name: name.into(),
-        mime: "text/plain".into(),
-        last_modified_ms: 1000,
-        bytes: Arc::from(&b"hi"[..]),
-    };
+    let sample_file = |name: &str| given_file(name, b"hi");
 
     let child_hit = vellium_paint::hit_test(&snapshot, Point { x: 185.0, y: 75.0 }).unwrap();
     assert_ne!(child_hit.document, DocumentId::ROOT);

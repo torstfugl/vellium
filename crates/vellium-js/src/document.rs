@@ -1411,7 +1411,7 @@ impl<'engine> DocumentRunner<'engine> {
                         let leave_doc = previous
                             .filter(|&doc| doc != task.document && self.is_live_document(doc));
                         let mimes: Box<[String]> =
-                            files.iter().map(|file| file.mime.clone()).collect();
+                            files.iter().map(|file| file.mime().to_owned()).collect();
                         let mut hover = task.clone();
                         hover.input = Input::Drop(DropInput::Hover { css: *css, mimes });
                         self.input_in_document_with_phase(

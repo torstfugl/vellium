@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 
 import { AbortController, AbortSignal } from "./abort.js";
+import { combine, dataSize, installDisk, joinData, readChunks, readData, sliceData, STREAM_READ } from "./disk.js";
+import type { BlobData, Bytes, DiskHost, FileInfo } from "./disk.js";
+import type { DOMFile } from "./file-list.js";
 import { pipe, pipeOptions } from "./streams/pipe.js";
 import { Readable, Reader, tee } from "./streams/readable-core.js";
 import { isReadableStream, readableCore, wrapReadable } from "./streams/readable.js";
@@ -26,19 +29,38 @@ export type NetworkBlob = {
   arrayBuffer(): Promise<ArrayBuffer>;
   text(): Promise<string>;
 };
-type BlobMetadata = [bytes: Uint8Array<ArrayBuffer>, mime: string, name?: string, modified?: number];
-const blobData = new WeakMap<object, BlobMetadata>();
-let nativeBlobMetadata: ((object: object) => BlobMetadata | undefined) | undefined;
+type BlobMetadata = [data: BlobData, mime: string, name?: string, modified?: number];
+const blobs = new WeakMap<object, BlobMetadata>();
+let nativeBlobs: Pick<FetchHost, "markBlob" | "blobMetadata"> = {};
+
+function setBlobInfo(blob: object, metadata: BlobMetadata): void {
+  blobs.set(blob, metadata);
+  nativeBlobs.markBlob?.(blob, ...metadata);
+}
 
 function blobInfo(value: unknown): BlobMetadata | undefined {
   if (typeof value !== "object" || value === null) return undefined;
-  const metadata = blobData.get(value) ?? nativeBlobMetadata?.(value);
-  if (metadata !== undefined) blobData.set(value, metadata);
+  const metadata = blobs.get(value) ?? nativeBlobs.blobMetadata?.(value);
+  if (metadata !== undefined) blobs.set(value, metadata);
   return metadata;
 }
 
-export function blobBytes(value: unknown): Uint8Array<ArrayBuffer> | undefined {
+/** What a Blob holds, or undefined for another value. */
+export function blobData(value: unknown): BlobData | undefined {
   return blobInfo(value)?.[0];
+}
+
+/** A copy of the contents of a Blob, or undefined for another value. */
+export async function blobBytes(value: unknown): Promise<Bytes | undefined> {
+  const data = blobData(value);
+  return data && readData(data);
+}
+
+/** A File that is read from disk when a script asks for its contents. */
+export function diskFile(global: { File?: unknown }, [name, type, modified, size, handle]: FileInfo): DOMFile {
+  const file = Object.create((global.File as { prototype: DOMFile }).prototype) as DOMFile;
+  setBlobInfo(file, [[[handle, 0, size]], type, name, modified]);
+  return file;
 }
 
 export const token = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+(?![\s\S])/;
@@ -124,32 +146,52 @@ export class Headers {
 }
 
 type RedirectMode = "follow" | "error" | "manual";
-export type FetchHost = {
+export type FetchHost = DiskHost & {
   parseURL(input: string, base?: string | null): ParsedURL | undefined;
   utf8Encode(input: string): Uint8Array<ArrayBuffer>;
   utf8Decode(input: Uint8Array): string;
-  markBlob?(object: object, bytes: Uint8Array, mime: string, name?: string, modified?: number): void;
+  markBlob?(object: object, ...metadata: BlobMetadata): void;
   blobMetadata?(object: object): BlobMetadata | undefined;
-  fetchStart(id: number, url: string, method: string, headers: HeaderPairs, body: Uint8Array | undefined, redirect: RedirectMode | "same-origin", credentials: boolean): void;
+  fetchStart(id: number, url: string, method: string, headers: HeaderPairs, body: BlobData | undefined, redirect: RedirectMode | "same-origin", credentials: boolean): void;
   fetchCredit(id: number, bytes: number): void;
   fetchCancel(id: number): void;
 };
 
-type Bytes = Uint8Array<ArrayBuffer>;
 type ByteStream = ReadableStream<Bytes>;
 type ByteSource = { start?(): void; pull?(): unknown; cancel?(reason: unknown): unknown };
 
 /** How much of a body is read ahead of the page, which lets small unread responses finish. */
 const READ_AHEAD = 64 * 1024;
 
-function byteStream(source: ByteSource): Readable<Bytes> {
-  return new Readable<Bytes>(source, { limit: READ_AHEAD, size: chunk => (chunk as Bytes).byteLength }).start();
+function byteStream(source: ByteSource, limit = READ_AHEAD): Readable<Bytes> {
+  return new Readable<Bytes>(source, { limit, size: chunk => (chunk as Bytes).byteLength }).start();
 }
 
 function buffered(data: Bytes): ByteStream {
   const stream = byteStream({});
   if (data.length !== 0) stream.enqueue(data);
   stream.close();
+  return wrapReadable(stream);
+}
+
+/** A stream of what a Blob holds, which fails with a TypeError when a file cannot be read. */
+function dataStream(data: BlobData, failure = "Failed to fetch"): ByteStream {
+  if (data instanceof Uint8Array) return buffered(data.slice());
+  const chunks = readChunks(data, STREAM_READ);
+  // Nothing is read ahead, as the host reads the files of a request itself.
+  const stream = byteStream({
+    async pull() {
+      while (true) {
+        let next: IteratorResult<Bytes, void>;
+        try { next = await chunks.next(); }
+        catch { throw new TypeError(failure); }
+        if (next.done) return stream.close();
+        // A stream of bytes has no empty chunks.
+        if (next.value.length !== 0) return stream.enqueue(next.value);
+      }
+    },
+    cancel: () => chunks.return(),
+  }, 0);
   return wrapReadable(stream);
 }
 
@@ -181,51 +223,42 @@ function ownStream(value: unknown): ByteStream | undefined {
   return value as ByteStream;
 }
 
-function encode(host: FetchHost, value: BodyInit | null | undefined): Uint8Array<ArrayBuffer> | null {
-  if (value == null) return null;
+function encode(host: FetchHost, value: BodyInit): BlobData {
   if (value instanceof ArrayBuffer) return new Uint8Array(value.slice(0));
   if (ArrayBuffer.isView(value)) return new Uint8Array(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
-  return blobBytes(value)?.slice() ?? host.utf8Encode(String(value));
-}
-
-function combine(chunks: Uint8Array[], length: number): Uint8Array<ArrayBuffer> {
-  const result = new Uint8Array(length);
-  let offset = 0;
-  for (const chunk of chunks) {
-    result.set(chunk, offset);
-    offset += chunk.length;
-  }
-  return result;
+  return blobData(value) ?? host.utf8Encode(String(value));
 }
 
 type BlobOptions = { type?: string; endings?: "transparent" | "native" };
 
 function createBlob(host: FetchHost) {
-  nativeBlobMetadata = host.blobMetadata;
+  nativeBlobs = host;
   class Blob {
     constructor(parts: Iterable<BodyInit> = [], options: BlobOptions = {}) {
       if (typeof parts === "string") throw new TypeError("Expected an iterable of Blob parts");
       const endings = options.endings ?? "transparent";
       if (endings !== "transparent" && endings !== "native") throw new TypeError("Invalid Blob endings");
-      const bytes = Array.from(parts, part => {
-        const input = typeof part === "string" && endings === "native" ? part.replace(/\r\n?/g, "\n") : part;
-        return encode(host, input) ?? host.utf8Encode(String(input));
-      });
-      const buffer = combine(bytes, bytes.reduce((total, part) => total + part.length, 0));
+      const data = joinData(Array.from(parts, part =>
+        encode(host, typeof part === "string" && endings === "native" ? part.replace(/\r\n?/g, "\n") : part)));
       const type = String(options.type ?? "");
       const mime = /^[\x20-\x7e]*$(?![\s\S])/.test(type) ? type.toLowerCase() : "";
-      blobData.set(this, [buffer, mime]);
-      host.markBlob?.(this, buffer, mime);
+      setBlobInfo(this, [data, mime]);
     }
     get type(): string { return blobInfo(this)![1]; }
-    get size(): number { return blobBytes(this)!.length; }
+    get size(): number { return dataSize(blobData(this)!); }
     slice(start?: number, end?: number, type?: string): Blob {
-      return new Blob([blobBytes(this)!.subarray(start, end)], { type });
+      const data = sliceData(blobData(this)!, start, end);
+      const blob = new Blob(data instanceof Uint8Array ? [data] : [], { type });
+      if (!(data instanceof Uint8Array)) setBlobInfo(blob, [data, blob.type]);
+      return blob;
     }
-    stream(): ByteStream { return buffered(blobBytes(this)!.slice()); }
-    async bytes(): Promise<Uint8Array<ArrayBuffer>> { return blobBytes(this)!.slice(); }
+    stream(): ByteStream { return dataStream(blobData(this)!, "network error"); }
+    async bytes(): Promise<Bytes> { return readData(blobData(this)!); }
     async arrayBuffer(): Promise<ArrayBuffer> { return (await this.bytes()).buffer; }
-    async text(): Promise<string> { return host.utf8Decode(blobBytes(this)!).replace(/^\ufeff/, ""); }
+    async text(): Promise<string> {
+      const data = blobData(this)!;
+      return host.utf8Decode(data instanceof Uint8Array ? data : await readData(data)).replace(/^\ufeff/, "");
+    }
     get [Symbol.toStringTag](): string { return "Blob"; }
   }
 
@@ -236,9 +269,8 @@ function createBlob(host: FetchHost) {
       const fileName = String(name).toWellFormed();
       const modified = options.lastModified === undefined ? Date.now() : Number(options.lastModified);
       const time = Number.isFinite(modified) ? Math.trunc(modified) : 0;
-      const [bytes, mime] = blobInfo(this)!;
-      blobData.set(this, [bytes, mime, fileName, time]);
-      host.markBlob?.(this, bytes, mime, fileName, time);
+      const [data, mime] = blobInfo(this)!;
+      setBlobInfo(this, [data, mime, fileName, time]);
     }
     get name(): string { return blobInfo(this)![2]!; }
     get lastModified(): number { return blobInfo(this)![3]!; }
@@ -248,7 +280,7 @@ function createBlob(host: FetchHost) {
   return { Blob, File };
 }
 
-type Extracted = { bytes: Uint8Array<ArrayBuffer>; type: string };
+type Extracted = { data: BlobData; type: string };
 
 function formBoundary(): string {
   const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
@@ -264,21 +296,20 @@ function multipart(host: FetchHost, entries: Iterable<[string, FormDataValue]>):
   const boundary = formBoundary();
   const crlf = (text: string) => text.replace(/\r\n|\r|\n/g, "\r\n");
   const escape = (text: string) => text.replace(/\n/g, "%0A").replace(/\r/g, "%0D").replace(/"/g, "%22");
-  const parts: Uint8Array[] = [];
+  const parts: BlobData[] = [];
   for (const [name, value] of entries) {
     let header = `--${boundary}\r\nContent-Disposition: form-data; name="${escape(crlf(name))}"`;
-    const bytes = blobBytes(value);
-    if (bytes === undefined) {
+    const info = blobInfo(value);
+    if (info === undefined) {
       parts.push(host.utf8Encode(`${header}\r\n\r\n${crlf(String(value))}\r\n`));
       continue;
     }
-    const blob = value as NetworkBlob & { name?: string };
-    header += `; filename="${escape(String(blob.name ?? "blob"))}"\r\nContent-Type: ${blob.type || "application/octet-stream"}`;
-    parts.push(host.utf8Encode(`${header}\r\n\r\n`), bytes, host.utf8Encode("\r\n"));
+    header += `; filename="${escape(String((value as NetworkBlob & { name?: string }).name ?? "blob"))}"\r\nContent-Type: ${info[1] || "application/octet-stream"}`;
+    parts.push(host.utf8Encode(`${header}\r\n\r\n`), info[0], host.utf8Encode("\r\n"));
   }
   parts.push(host.utf8Encode(`--${boundary}--\r\n`));
   return {
-    bytes: combine(parts, parts.reduce((total, part) => total + part.length, 0)),
+    data: joinData(parts),
     type: `multipart/form-data; boundary=${boundary}`,
   };
 }
@@ -291,21 +322,21 @@ function takeBody(body: ByteStream): ByteStream {
 }
 
 /**
- * Fetch's "extract a body": the bytes a body init sends and the Content-Type
+ * Fetch's "extract a body": the data a body init sends and the Content-Type
  * it implies. FormData is the global's own class, looked up when a body is
  * built, so fetch and FormData can be installed in either order.
  */
 function extract(host: FetchHost, value: BodyInit | null | undefined, global: Record<PropertyKey, unknown>): Extracted | null {
   if (value == null) return null;
   if (value instanceof URLSearchParams) {
-    return { bytes: host.utf8Encode(value.toString()), type: "application/x-www-form-urlencoded;charset=UTF-8" };
+    return { data: host.utf8Encode(value.toString()), type: "application/x-www-form-urlencoded;charset=UTF-8" };
   }
   const FormData = global.FormData as (new () => FormDataLike) | undefined;
   if (typeof FormData === "function" && value instanceof FormData) return multipart(host, value);
-  if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) return { bytes: encode(host, value)!, type: "" };
-  const bytes = blobBytes(value);
-  if (bytes !== undefined) return { bytes: bytes.slice(), type: (value as NetworkBlob).type };
-  return { bytes: host.utf8Encode(String(value)), type: "text/plain;charset=UTF-8" };
+  if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) return { data: encode(host, value), type: "" };
+  const data = blobData(value);
+  if (data !== undefined) return { data, type: (value as NetworkBlob).type };
+  return { data: host.utf8Encode(String(value)), type: "text/plain;charset=UTF-8" };
 }
 
 function indexOfBytes(haystack: Uint8Array, needle: Uint8Array, from: number): number {
@@ -403,6 +434,7 @@ export function createFetch(
   host: FetchHost, subscribe: (fn: Receiver) => number, release: (id: number) => void,
   global: Record<PropertyKey, unknown> = {},
 ): FetchAPI {
+  installDisk(host, subscribe, release);
   const { Blob, File } = createBlob(host);
   /** Splits the body between the object and its clone. */
   let splitBody: (owner: Body) => ByteStream | null;
@@ -455,8 +487,8 @@ export function createFetch(
     }
   }
 
-  /** The bytes of each request body that did not come as a stream. */
-  const requests = new WeakMap<Request, Bytes | null>();
+  /** The data of each request body that did not come as a stream. */
+  const requests = new WeakMap<Request, BlobData | null>();
   const requestClone = Symbol("clone Request");
   class Request extends Body {
     readonly url: string;
@@ -481,21 +513,21 @@ export function createFetch(
       let stream = inherited ? undefined : ownStream(source);
       if (stream !== undefined && init.duplex !== "half") throw new TypeError("A stream body needs duplex: 'half'");
       const extracted = inherited || stream !== undefined ? null : extract(host, init.body as BodyInit | null | undefined, global);
-      const bytes = inherited ? requests.get(original)! : extracted?.bytes ?? null;
+      const data = inherited ? requests.get(original)! : extracted?.data ?? null;
       const redirect = init.redirect ?? original?.redirect ?? "follow";
       if (!["follow", "manual", "error"].includes(redirect)) throw new TypeError("Invalid redirect mode");
       const credentials = init.credentials ?? original?.credentials ?? "same-origin";
       if (!["omit", "same-origin", "include"].includes(credentials)) throw new TypeError("Invalid credentials mode");
       const signal = init.signal === null ? undefined : init.signal ?? original?.signal;
       if (signal !== undefined && !(signal instanceof AbortSignal)) throw new TypeError("Invalid request signal");
-      if (bytes !== null) {
-        stream = buffered(bytes.slice());
+      if (data !== null) {
+        stream = dataStream(data);
         if (inherited && clone !== requestClone) void original.body!.cancel();
       } else if (inherited && source !== null) {
         stream = clone === requestClone ? splitBody(original)! : takeBody(source as ByteStream);
       }
       super(stream ?? null);
-      requests.set(this, bytes);
+      requests.set(this, data);
       this.url = url.href;
       this.method = method;
       this.headers = new Headers(init.headers ?? original?.headers);
@@ -524,7 +556,8 @@ export function createFetch(
         const options = init as ResponseInit;
         const stream = ownStream(value);
         const extracted = stream === undefined ? extract(host, value as BodyInit | null | undefined, global) : null;
-        const body = extracted === null ? stream ?? null : buffered(extracted.bytes);
+        const body = extracted === null ? stream ?? null
+          : extracted.data instanceof Uint8Array && blobData(value) === undefined ? buffered(extracted.data) : dataStream(extracted.data);
         const status = Math.trunc(Number(options.status ?? 200));
         if (status < 200 || status > 599 || !Number.isFinite(status)) throw new RangeError("Invalid response status");
         if (body !== null && [204, 205, 304].includes(status)) throw new TypeError("Response status cannot have a body");
@@ -584,7 +617,7 @@ export function createFetch(
     const request = new Request(input, init);
     request.signal.throwIfAborted();
     // The transport sends a body whole, so one that is still being produced is gathered first.
-    const bytes = requests.get(request) ?? (request.body === null ? undefined : await collect(request.body));
+    const data = requests.get(request) ?? (request.body === null ? undefined : await collect(request.body));
     request.signal.throwIfAborted();
     return new Promise<Response>((resolve, reject) => {
       const { signal } = request;
@@ -633,7 +666,7 @@ export function createFetch(
       });
       // An abort after the last byte still fails a body that has not been read.
       signal.addEventListener("abort", () => fail(signal.reason), { once: true });
-      host.fetchStart(id, request.url, request.method, [...request.headers], bytes, frame ? "same-origin" : request.redirect,
+      host.fetchStart(id, request.url, request.method, [...request.headers], data, frame ? "same-origin" : request.redirect,
         request.credentials !== "omit");
     });
   }

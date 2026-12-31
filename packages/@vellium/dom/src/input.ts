@@ -33,7 +33,7 @@ import {
 } from "./events.js";
 import type { KeyboardInit, MouseInit } from "./events.js";
 import { noteUserActivation } from "./activation.js";
-import type { DOMFile } from "./file-list.js";
+import type { FileInfo } from "./disk.js";
 import { ElementState } from "./journal.js";
 import { shared } from "./related-realms.js";
 
@@ -49,13 +49,12 @@ type KeyFields = Modifiers & { key: string; code: string; location: number; repe
   /** Several characters from one press, such as a dead key that does not go with this one. */
   text?: string };
 type WheelFields = Modifiers & ScreenPoint & { x: number; y: number; deltaX: number; deltaY: number; deltaZ: number; deltaMode: number };
-type DropFileData = [name: string, mime: string, modified: number, bytes: Uint8Array<ArrayBuffer>];
 type DropFields = Modifiers & ScreenPoint & {
   kind: "hover" | "enter" | "over" | "leave" | "drop";
   x: number;
   y: number;
   mimes?: string[];
-  files?: DropFileData[];
+  files?: FileInfo[];
 };
 type InputMessage = { id: number; target: number; related: number; time: number; cancelable: boolean } & (
   { type: "pointerdown" | "pointerup" | "pointermove" | "pointercancel"; fields: PointerFields } |
@@ -608,15 +607,7 @@ class InputController {
         if (kind === "leave") {
           return this.drag.externalLeave(init, time);
         }
-        const FileCtor = (this.document.defaultView as unknown as {
-          File?: new (parts: Uint8Array<ArrayBuffer>[], name: string, options: { type: string; lastModified?: number }) => DOMFile;
-        } | null)?.File ?? (globalThis as unknown as {
-          File: new (parts: Uint8Array<ArrayBuffer>[], name: string, options: { type: string; lastModified?: number }) => DOMFile;
-        }).File;
-        const domFiles = (files ?? []).map(([name, type, lastModified, bytes]) =>
-          new FileCtor([bytes], name, { type, lastModified }),
-        );
-        return this.drag.externalDrop(target, domFiles, init, time);
+        return this.drag.externalDrop(target, files ?? [], init, time);
       }
     }
   }

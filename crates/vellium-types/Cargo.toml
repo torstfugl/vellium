@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 accesskit.workspace = true
 crc32fast = "1.5"
+mime_guess.workspace = true
 rustc-hash.workspace = true
 vellium-native = { version = "=0.6.1", path = "../vellium-native", default-features = false }
 

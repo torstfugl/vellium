@@ -23,6 +23,8 @@ mod editing_tests;
 mod element_geometry_tests;
 #[path = "document/errors.rs"]
 mod errors_tests;
+#[path = "document/files.rs"]
+mod files_tests;
 #[path = "document/fonts.rs"]
 mod font_tests;
 #[path = "document/forced_layout.rs"]
@@ -117,6 +119,18 @@ fn esbuild() -> std::process::Command {
     } else {
         std::process::Command::new(key("node_modules/.bin/esbuild"))
     }
+}
+
+/// A file on disk that the user gives to a page.
+fn given_file(name: &str, contents: &[u8]) -> Arc<vellium_types::file::DiskFile> {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("given");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    std::fs::write(&path, contents).unwrap();
+    let time = std::time::UNIX_EPOCH + Duration::from_millis(1000);
+    let file = File::options().write(true).open(&path).unwrap();
+    file.set_modified(time).unwrap();
+    Arc::new(vellium_types::file::DiskFile::new(&path).unwrap())
 }
 
 fn key(relative: &str) -> std::path::PathBuf {

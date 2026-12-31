@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+use std::{cell::RefCell, rc::Rc, sync::Arc};
+
 use v8::{
     ArrayBuffer, Function, FunctionCallbackArguments, Local, Object, PinScope, ReturnValue, Value,
     ValueDeserializerHelper, ValueSerializerHelper,
@@ -8,8 +10,10 @@ use v8::{
 use crate::{
     bindings::{get, set, string},
     context_slots::ContextSlots,
+    files,
     network::{bytes, bytes_value},
 };
+use vellium_types::file::{BlobPart, DiskFile};
 
 fn marker<'s>(scope: &mut PinScope<'s, '_>) -> Local<'s, v8::Private> {
     let name = v8::String::new(scope, "vellium.blob").unwrap();
@@ -70,7 +74,44 @@ fn clone_error(scope: &mut PinScope<'_, '_>, message: &str) {
     scope.throw_exception(error);
 }
 
-struct Serializer;
+/// The bits that lead a `Blob` in the wire data. The data of a blob without
+/// parts is as in older versions, which IndexedDB files hold.
+const NAMED: u32 = 1;
+const IN_PARTS: u32 = 4;
+
+struct Serializer {
+    /// The files that the wire data refers to. Without a list it holds their
+    /// contents.
+    files: Option<Rc<RefCell<Vec<Arc<DiskFile>>>>>,
+}
+
+fn write_field(writer: &dyn ValueSerializerHelper, field: &[u8]) -> Option<()> {
+    writer.write_uint32(u32::try_from(field.len()).ok()?);
+    writer.write_raw_bytes(field);
+    Some(())
+}
+
+impl Serializer {
+    fn write_parts(&self, writer: &dyn ValueSerializerHelper, parts: Vec<BlobPart>) -> Option<()> {
+        writer.write_uint32(u32::try_from(parts.len()).ok()?);
+        for part in parts {
+            match part {
+                BlobPart::Bytes(bytes) => {
+                    writer.write_uint32(0);
+                    write_field(writer, &bytes)?;
+                }
+                BlobPart::File { file, start, end } => {
+                    let mut files = self.files.as_ref()?.borrow_mut();
+                    files.push(file);
+                    writer.write_uint32(u32::try_from(files.len()).ok()?);
+                    writer.write_double(start as f64);
+                    writer.write_double(end as f64);
+                }
+            }
+        }
+        Some(())
+    }
+}
 
 impl v8::ValueSerializerImpl for Serializer {
     fn throw_data_clone_error<'s>(
@@ -124,7 +165,8 @@ impl v8::ValueSerializerImpl for Serializer {
             clone_error(scope, "The value cannot be cloned");
             return None;
         };
-        let data = bytes(metadata.get_index(scope, 0)?)?;
+        let data = metadata.get_index(scope, 0)?;
+        let data = files::blob_data(scope, data)?;
         let mime = metadata.get_index(scope, 1)?;
         let mime = string(scope, mime)?;
         let name = metadata.get_index(scope, 2)?;
@@ -133,21 +175,67 @@ impl v8::ValueSerializerImpl for Serializer {
             .get_index(scope, 3)?
             .number_value(scope)
             .unwrap_or(0.0);
-        writer.write_uint32(if name.is_some() { 1 } else { 0 });
-        for field in [
-            data.as_slice(),
-            mime.as_bytes(),
-            name.as_deref().unwrap_or_default().as_bytes(),
-        ] {
-            writer.write_uint32(u32::try_from(field.len()).ok()?);
-            writer.write_raw_bytes(field);
+        let in_parts = self.files.is_some() && !data.in_memory();
+        writer.write_uint32(
+            if name.is_some() { NAMED } else { 0 } | if in_parts { IN_PARTS } else { 0 },
+        );
+        if in_parts {
+            self.write_parts(writer, data.0)?;
+        } else {
+            match data.read_all() {
+                Ok(bytes) => write_field(writer, &bytes)?,
+                Err(_) => {
+                    clone_error(scope, "A file could not be read");
+                    return None;
+                }
+            }
         }
+        write_field(writer, mime.as_bytes())?;
+        write_field(writer, name.as_deref().unwrap_or_default().as_bytes())?;
         writer.write_double(modified);
         Some(true)
     }
 }
 
-struct Deserializer;
+struct Deserializer {
+    files: Vec<Arc<DiskFile>>,
+}
+
+fn read_number(reader: &dyn ValueDeserializerHelper) -> Option<u32> {
+    let mut number = 0;
+    reader.read_uint32(&mut number).then_some(number)
+}
+
+fn read_double(reader: &dyn ValueDeserializerHelper) -> Option<f64> {
+    let mut number = 0.0;
+    reader.read_double(&mut number).then_some(number)
+}
+
+fn read_field(reader: &dyn ValueDeserializerHelper) -> Option<&[u8]> {
+    let length = read_number(reader)?;
+    reader.read_raw_bytes(length as usize)
+}
+
+impl Deserializer {
+    fn read_parts<'s>(
+        &self,
+        scope: &mut PinScope<'s, '_>,
+        reader: &dyn ValueDeserializerHelper,
+    ) -> Option<Local<'s, Value>> {
+        let mut parts = Vec::new();
+        for _ in 0..read_number(reader)? {
+            parts.push(match read_number(reader)? {
+                0 => bytes_value(scope, read_field(reader)?.to_vec())?,
+                file => {
+                    let file = self.files.get(file as usize - 1)?.clone();
+                    let (start, end) = (read_double(reader)?, read_double(reader)?);
+                    files::range(scope, file, start, end)?
+                }
+            });
+        }
+        Some(v8::Array::new_with_elements(scope, &parts).into())
+    }
+}
 
 impl v8::ValueDeserializerImpl for Deserializer {
     fn read_host_object<'s>(
@@ -155,27 +243,21 @@ impl v8::ValueDeserializerImpl for Deserializer {
         scope: &mut PinScope<'s, '_>,
         reader: &dyn ValueDeserializerHelper,
     ) -> Option<Local<'s, Object>> {
-        let mut tag = 0;
-        if !reader.read_uint32(&mut tag) || tag > 1 {
+        let tag = read_number(reader)?;
+        if tag & !(NAMED | IN_PARTS) != 0 {
             return None;
         }
-        let field = || {
-            let mut length = 0;
-            if !reader.read_uint32(&mut length) {
-                return None;
-            }
-            reader.read_raw_bytes(length as usize)
+        let data = if tag & IN_PARTS == 0 {
+            bytes_value(scope, read_field(reader)?.to_vec())?
+        } else {
+            self.read_parts(scope, reader)?
         };
-        let data = field()?.to_vec();
-        let mime = std::str::from_utf8(field()?).ok()?;
-        let name = std::str::from_utf8(field()?).ok()?;
-        let mut modified = 0.0;
-        if !reader.read_double(&mut modified) {
-            return None;
-        }
-        let data = bytes_value(scope, data)?;
+        let text = || std::str::from_utf8(read_field(reader)?).ok();
+        let mime = text()?;
+        let name = text()?;
+        let modified = read_double(reader)?;
         let mime = v8::String::new(scope, mime)?;
-        let name = if tag == 1 {
+        let name = if tag & NAMED != 0 {
             v8::String::new(scope, name)?.into()
         } else {
             v8::undefined(scope).into()
@@ -186,7 +268,7 @@ impl v8::ValueDeserializerImpl for Deserializer {
         let prototypes = scope.context_slot::<Prototypes>()?;
         let prototype = Local::new(
             scope,
-            if tag == 0 {
+            if tag & NAMED == 0 {
                 &prototypes.blob
             } else {
                 &prototypes.file
@@ -203,9 +285,10 @@ fn encode(
     scope: &mut PinScope<'_, '_>,
     value: Local<'_, Value>,
     transfers: &[Local<'_, ArrayBuffer>],
+    files: Option<Rc<RefCell<Vec<Arc<DiskFile>>>>>,
 ) -> Option<Vec<u8>> {
     let context = scope.get_current_context();
-    let writer = v8::ValueSerializer::new(scope, Box::new(Serializer));
+    let writer = v8::ValueSerializer::new(scope, Box::new(Serializer { files }));
     writer.write_header();
     for (index, buffer) in transfers.iter().enumerate() {
         writer.transfer_array_buffer(index as u32, *buffer);
@@ -221,9 +304,10 @@ fn decode<'s>(
     scope: &mut PinScope<'s, '_>,
     data: &[u8],
     received: &[Local<'_, ArrayBuffer>],
+    files: Vec<Arc<DiskFile>>,
 ) -> Option<Local<'s, Value>> {
     let context = scope.get_current_context();
-    let reader = v8::ValueDeserializer::new(scope, Box::new(Deserializer), data);
+    let reader = v8::ValueDeserializer::new(scope, Box::new(Deserializer { files }), data);
     if reader.read_header(context) != Some(true) {
         return None;
     }
@@ -240,6 +324,7 @@ pub(crate) fn unreadable_message() -> Message {
     Message {
         data: vec![0xff, 0x0f, 0x01],
         buffers: Vec::new(),
+        files: Vec::new(),
     }
 }
 
@@ -251,7 +336,8 @@ pub(crate) fn serialize_message(
     transfer: Local<'_, Value>,
 ) -> Option<Message> {
     let transfers = transferables(scope, transfer)?;
-    let data = encode(scope, value, &transfers)?;
+    let files = Rc::default();
+    let data = encode(scope, value, &transfers, Some(Rc::clone(&files)))?;
     let buffers = transfers
         .into_iter()
         .map(|buffer| {
@@ -264,7 +350,11 @@ pub(crate) fn serialize_message(
             Some(contents)
         })
         .collect::<Option<_>>()?;
-    Some(Message { data, buffers })
+    Some(Message {
+        data,
+        buffers,
+        files: files.take(),
+    })
 }
 
 /// Reads a message from another isolate. None means it cannot be read here,
@@ -282,7 +372,7 @@ pub(crate) fn deserialize_message<'s>(
         })
         .collect();
     v8::tc_scope!(let scope, scope);
-    decode(scope, &message.data, &received)
+    decode(scope, &message.data, &received, message.files)
 }
 
 fn transferables<'s>(
@@ -353,7 +443,8 @@ fn serialize(
     args: FunctionCallbackArguments<'_>,
     mut result: ReturnValue<'_>,
 ) {
-    if let Some(data) = encode(scope, args.get(0), &[]).and_then(|bytes| bytes_value(scope, bytes))
+    if let Some(data) =
+        encode(scope, args.get(0), &[], None).and_then(|bytes| bytes_value(scope, bytes))
     {
         result.set(data);
     }
@@ -365,7 +456,7 @@ fn deserialize(
     mut result: ReturnValue<'_>,
 ) {
     if let Some(data) = bytes(args.get(0))
-        && let Some(value) = decode(scope, &data, &[])
+        && let Some(value) = decode(scope, &data, &[], Vec::new())
     {
         result.set(value);
     }
@@ -383,8 +474,9 @@ pub(crate) fn clone_message(
         .iter()
         .map(|buffer| ArrayBuffer::with_backing_store(scope, &buffer.get_backing_store()))
         .collect();
-    if let Some(data) = encode(scope, args.get(0), &transfers)
-        && let Some(value) = decode(scope, &data, &received)
+    let files = Rc::default();
+    if let Some(data) = encode(scope, args.get(0), &transfers, Some(Rc::clone(&files)))
+        && let Some(value) = decode(scope, &data, &received, files.take())
     {
         for buffer in transfers {
             buffer.detach(None);

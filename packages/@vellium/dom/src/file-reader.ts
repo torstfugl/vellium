@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 
 import { reflectedEvent } from "./handlers.js";
+import { dataSize, readData } from "./disk.js";
+import type { BlobData } from "./disk.js";
 import { dispatchTrustedEvent, DOMException, EventTarget, ProgressEvent } from "./events.js";
-import { blobBytes } from "./fetch.js";
+import { blobData } from "./fetch.js";
 import type { NetworkBlob } from "./fetch.js";
 import { installCompression } from "./streams/compression.js";
 import type { CodecHost } from "./streams/compression.js";
@@ -10,7 +12,7 @@ import { installStreams } from "./streams/index.js";
 
 type Host = CodecHost & {
   postTask(callback: () => void): void;
-  blobRegister(data: Uint8Array, mime: string): string | undefined;
+  blobRegister(data: BlobData, mime: string): string | undefined;
   blobRevoke(url: string): void;
   base64Encode(data: Uint8Array, url: boolean): string;
   base64Decode(text: string, url: boolean): Uint8Array | null;
@@ -28,9 +30,9 @@ type Host = CodecHost & {
 export function installFiles(global: Record<PropertyKey, unknown>, host: Host): void {
   const URL = global.URL as { createObjectURL?: (blob: NetworkBlob) => string; revokeObjectURL?: (url: string) => void };
   URL.createObjectURL = blob => {
-    const bytes = blobBytes(blob);
-    if (bytes === undefined) throw new TypeError("Expected a Blob");
-    const url = host.blobRegister(bytes, blob.type);
+    const data = blobData(blob);
+    if (data === undefined) throw new TypeError("Expected a Blob");
+    const url = host.blobRegister(data, blob.type);
     if (url === undefined) throw new DOMException("Could not register a Blob URL", "OperationError");
     return url;
   };
@@ -57,17 +59,14 @@ export function installFiles(global: Record<PropertyKey, unknown>, host: Host): 
     }
 
     #read(blob: NetworkBlob, read: (bytes: Uint8Array<ArrayBuffer>) => string | ArrayBuffer): void {
-      const bytes = blobBytes(blob);
-      if (bytes === undefined) throw new TypeError("Expected a Blob");
+      const data = blobData(blob);
+      if (data === undefined) throw new TypeError("Expected a Blob");
       if (this.#state === 1) throw new DOMException("FileReader is already reading", "InvalidStateError");
       const operation = ++this.#operation;
       this.#state = 1;
       this.#result = this.#error = null;
-      host.postTask(() => {
-        if (this.#operation !== operation) return;
-        this.#event("loadstart", 0, bytes.length);
-        if (this.#operation !== operation) return;
-        this.#event("progress", bytes.length, bytes.length);
+      const total = dataSize(data);
+      const finish = (bytes: Uint8Array<ArrayBuffer>) => {
         if (this.#operation !== operation) return;
         try {
           this.#result = read(bytes);
@@ -75,8 +74,34 @@ export function installFiles(global: Record<PropertyKey, unknown>, host: Host): 
           this.#error = new DOMException("Could not read the Blob", "NotReadableError");
         }
         this.#state = 2;
-        this.#event(this.#error === null ? "load" : "error", bytes.length, bytes.length);
-        if (this.#operation === operation) this.#event("loadend", bytes.length, bytes.length);
+        this.#event(this.#error === null ? "load" : "error", total, total);
+        if (this.#operation === operation) this.#event("loadend", total, total);
+      };
+      if (data instanceof Uint8Array) {
+        host.postTask(() => {
+          if (this.#operation !== operation) return;
+          this.#event("loadstart", 0, total);
+          if (this.#operation !== operation) return;
+          this.#event("progress", total, total);
+          finish(data);
+        });
+        return;
+      }
+      let shown: number | undefined;
+      readData(data, loaded => {
+        if (this.#operation !== operation) return;
+        if (shown === undefined) this.#event("loadstart", 0, total);
+        // At most every 50 ms, and once with everything.
+        const now = Date.now();
+        if (this.#operation !== operation || loaded !== total && shown !== undefined && now - shown < 50) return;
+        shown = now;
+        this.#event("progress", loaded, total);
+      }).then(finish, error => {
+        if (this.#operation !== operation) return;
+        this.#error = error as DOMException;
+        this.#state = 2;
+        this.#event("error");
+        if (this.#operation === operation) this.#event("loadend");
       });
     }
 

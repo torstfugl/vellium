@@ -400,7 +400,7 @@ mod tests {
             url: url.clone(),
             method: method.into(),
             headers: vec![("X-Test".into(), "yes".into())],
-            body: body.map(|body| body.into()),
+            body: body.map(|body| body.as_bytes().to_vec().into()),
             redirect: Redirect::Follow,
             credentials: true,
         }

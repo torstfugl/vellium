@@ -23,12 +23,13 @@ import { navigatorIdentity } from "./navigator-identity.js";
 import type { HostArch, HostOS } from "./navigator-identity.js";
 import { shared } from "./related-realms.js";
 import type { DOMFile } from "./file-list.js";
-import { blobBytes } from "./fetch.js";
+import { readData } from "./disk.js";
+import type { FileInfo } from "./disk.js";
+import { blobBytes, blobData, diskFile } from "./fetch.js";
 import type { BodyInit, NetworkBlob } from "./fetch.js";
 
 type Bytes = Uint8Array<ArrayBuffer>;
 type ClipboardData = [mime: string, bytes: Bytes][];
-type FileData = [name: string, mime: string, modified: number, bytes: Bytes][];
 type Host = {
   os?: HostOS;
   arch?: HostArch;
@@ -189,7 +190,7 @@ export function installPlatform(global: Record<PropertyKey, unknown>, document: 
       const [item] = list;
       if (!(item instanceof ClipboardItem)) throw new TypeError("Expected a ClipboardItem");
       const entries = await Promise.all(item.types.map(async type => {
-        const bytes = blobBytes(await item.getType(type))!;
+        const bytes = (await blobBytes(await item.getType(type)))!;
         return [type, type === "text/plain" ? plainText(host.utf8Decode(bytes)) : bytes] as ClipboardData[number];
       }));
       await write(entries);
@@ -251,9 +252,12 @@ export function installPlatform(global: Record<PropertyKey, unknown>, document: 
     const target = clip?.target ?? focused;
     const data = new DataTransfer();
     if (!fire(target, kind, data, time)) {
-      const entries: ClipboardData = clipboardEntries(data).map(({ type, value }) =>
-        [type, typeof value === "string" ? host.utf8Encode(value) : blobBytes(value)!]);
-      if (entries.length !== 0) void editing!.write(entries).catch(report);
+      const contents = clipboardEntries(data).map(({ type, value }) => [type, typeof value === "string" ? host.utf8Encode(value) : blobData(value)!] as const);
+      if (contents.length === 0) return;
+      const write = (entries: ClipboardData) => editing!.write(entries);
+      const inMemory = contents.every((entry): entry is [string, Bytes] => entry[1] instanceof Uint8Array);
+      void (inMemory ? write(contents as ClipboardData)
+        : Promise.all(contents.map(async ([type, data]) => [type, await readData(data)] as ClipboardData[number])).then(write)).catch(report);
     } else if (control) {
       const selection = clipboardSelection(owner, target);
       if (selection === "") return;
@@ -280,8 +284,8 @@ export function installPlatform(global: Record<PropertyKey, unknown>, document: 
       else if (key === "v" || key === "plain") void paste(time, key === "plain").catch(report);
     },
     open: host.fileOpen === undefined ? undefined : async (accept, multiple) => {
-      const files = await request<FileData | null>(id => host.fileOpen!(id, accept, multiple));
-      return files?.map(([name, type, lastModified, bytes]) => new File([bytes], name, { type, lastModified })) ?? null;
+      const files = await request<FileInfo[] | null>(id => host.fileOpen!(id, accept, multiple));
+      return files?.map(info => diskFile(global, info)) ?? null;
     },
     save: host.fileSave === undefined ? undefined : (url, name) => {
       void request(id => host.fileSave!(id, url, name)).catch(report);

@@ -1020,14 +1020,14 @@ impl WindowState {
     pub(super) fn wayland_drop_complete(
         &mut self,
         logical: Point,
-        files: Vec<vellium_types::host::FileHandle>,
+        files: Vec<std::sync::Arc<vellium_types::file::DiskFile>>,
     ) {
         let css = self.logical_to_css(logical);
         if files.is_empty() {
             self.dispatch_drop(DropInput::Leave { css });
             return;
         }
-        let mimes: Box<[String]> = files.iter().map(|f| f.mime.clone()).collect();
+        let mimes: Box<[String]> = files.iter().map(|file| file.mime().to_owned()).collect();
         self.dispatch_drop(DropInput::Hover { css, mimes });
         self.dispatch_drop(DropInput::Drop {
             css,

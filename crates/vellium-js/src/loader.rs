@@ -553,7 +553,8 @@ fn source_text(loader: &Loader, url: &Url) -> Result<Option<String>, String> {
                 .sources
                 .blobs
                 .resolve(url.as_str())
-                .map(|blob| Some(String::from_utf8_lossy(&blob.bytes).into_owned()))
+                .and_then(|blob| blob.data.read_all().ok())
+                .map(|bytes| Some(String::from_utf8_lossy(&bytes).into_owned()))
                 .ok_or_else(|| format!("missing blob script {url}"));
         }
         "data" => {

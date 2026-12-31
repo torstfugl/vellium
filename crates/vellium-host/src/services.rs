@@ -4,7 +4,7 @@ use std::{
     borrow::Cow,
     ffi::OsString,
     fs,
-    io::Cursor,
+    io::{Cursor, Write as _},
     path::{Path, PathBuf},
     process::{Child, Command},
     sync::{
@@ -13,13 +13,13 @@ use std::{
         mpsc,
     },
     thread::{self, JoinHandle},
-    time::UNIX_EPOCH,
 };
 
 use serde::Deserialize;
 use url::Url;
 use vellium_js::document::DocumentTask;
-use vellium_types::host::{ClipboardItem, FileHandle, HostError, HostRequest, HostValue};
+use vellium_types::file::{BlobData, BlobReader, DiskFile};
+use vellium_types::host::{ClipboardItem, HostError, HostRequest, HostValue};
 use vellium_types::pack::runtime_hooks::RuntimeHooks;
 
 use crate::{failure, native::WindowSink};
@@ -194,7 +194,7 @@ trait FileDialogBackend {
         &mut self,
         suggested_name: &str,
         mime: &str,
-        bytes: &[u8],
+        data: BlobData,
     ) -> Result<HostValue, HostError>;
 }
 
@@ -205,19 +205,19 @@ impl FileDialogBackend for QueuedFileDialogs {
         let Some(path) = self.0.pop(FileDialogKind::Open) else {
             return Ok(HostValue::Cancelled);
         };
-        Ok(HostValue::Files(Box::new([read_file(&path)?])))
+        Ok(HostValue::Files(Box::new([chosen(&path)?])))
     }
 
     fn save(
         &mut self,
         _suggested_name: &str,
         _mime: &str,
-        bytes: &[u8],
+        data: BlobData,
     ) -> Result<HostValue, HostError> {
         let Some(path) = self.0.pop(FileDialogKind::Save) else {
             return Ok(HostValue::Cancelled);
         };
-        fs::write(&path, bytes).map_err(|error| file_error("write", &path, error))?;
+        save_data(&path, data)?;
         Ok(HostValue::Done)
     }
 }
@@ -240,7 +240,7 @@ impl FileDialogBackend for SystemFileDialogs {
         }
         paths
             .into_iter()
-            .map(|path| read_file(&path))
+            .map(|path| chosen(&path))
             .collect::<Result<Vec<_>, _>>()
             .map(|files| HostValue::Files(files.into_boxed_slice()))
     }
@@ -249,7 +249,7 @@ impl FileDialogBackend for SystemFileDialogs {
         &mut self,
         suggested_name: &str,
         mime: &str,
-        bytes: &[u8],
+        data: BlobData,
     ) -> Result<HostValue, HostError> {
         let mut dialog = rfd::FileDialog::new().set_file_name(suggested_name);
         if let Some(extensions) = mime_extensions(mime) {
@@ -258,7 +258,7 @@ impl FileDialogBackend for SystemFileDialogs {
         let Some(path) = dialog.save_file() else {
             return Ok(HostValue::Cancelled);
         };
-        fs::write(&path, bytes).map_err(|error| file_error("write", &path, error))?;
+        save_data(&path, data)?;
         Ok(HostValue::Done)
     }
 }
@@ -311,32 +311,37 @@ fn mime_extensions(mime: &str) -> Option<Vec<String>> {
     })
 }
 
-pub(crate) fn guess_mime(path: &Path) -> String {
-    mime_guess::from_path(path)
-        .first_or_octet_stream()
-        .to_string()
+/// A file or folder that the user chose.
+pub(crate) fn chosen(path: &Path) -> Result<Arc<DiskFile>, HostError> {
+    DiskFile::new(path)
+        .map(Arc::new)
+        .map_err(|error| file_error("open", path, error))
 }
 
-pub(crate) fn read_file(path: &Path) -> Result<FileHandle, HostError> {
-    let bytes = fs::read(path).map_err(|error| file_error("read", path, error))?;
-    let metadata =
-        fs::metadata(path).map_err(|error| file_error("read metadata for", path, error))?;
-    let modified = metadata
-        .modified()
-        .map_err(|error| file_error("read modification time for", path, error))?
-        .duration_since(UNIX_EPOCH)
-        .map_err(|error| file_error("read modification time for", path, error))?;
-    let name = path
-        .file_name()
-        .unwrap_or(path.as_os_str())
-        .to_string_lossy()
-        .into_owned();
-    Ok(FileHandle {
-        name,
-        mime: guess_mime(path),
-        last_modified_ms: modified.as_millis().try_into().unwrap_or(u64::MAX),
-        bytes: Arc::from(bytes),
-    })
+fn save_data(path: &Path, data: BlobData) -> Result<(), HostError> {
+    let failed = |error| file_error("write", path, error);
+    // Writing empties the file first, so one that is saved over itself has to
+    // be read before.
+    let target = path.canonicalize().ok();
+    let itself = data
+        .files()
+        .any(|file| target.is_some() && file.path().canonicalize().ok() == target);
+    if itself || data.in_memory() {
+        let bytes = data.read_all().map_err(|error| read_error(path, error))?;
+        return fs::write(path, bytes).map_err(failed);
+    }
+    let mut file = fs::File::create(path).map_err(failed)?;
+    for chunk in BlobReader::new(data, 1024 * 1024) {
+        let chunk = chunk.map_err(|error| read_error(path, error))?;
+        file.write_all(&chunk).map_err(failed)?;
+    }
+    Ok(())
+}
+
+fn read_error(path: &Path, error: vellium_types::file::FileError) -> HostError {
+    let mut failure = file_error("read what to save as", path, "it changed or is gone");
+    failure.name = error.name().into();
+    failure
 }
 
 fn file_error(action: &str, path: &Path, error: impl std::fmt::Display) -> HostError {
@@ -597,8 +602,8 @@ fn handle(
             id,
             suggested_name,
             mime,
-            bytes,
-        } => (id, file_dialogs.save(&suggested_name, &mime, &bytes)),
+            data,
+        } => (id, file_dialogs.save(&suggested_name, &mime, data)),
         HostRequest::Fullscreen { id, .. }
         | HostRequest::Window { id, .. }
         | HostRequest::Updater { id, .. } => (
@@ -708,8 +713,9 @@ fn not_allowed(message: &str) -> HostError {
 #[cfg(test)]
 mod tests {
     use super::RuntimeHooks;
-    use std::sync::Arc;
+    use std::{fs, path::Path, sync::Arc};
 
+    use vellium_types::file::{BlobData, BlobPart};
     use vellium_types::host::{ClipboardItem, HostRequest, HostValue};
 
     use super::{
@@ -845,7 +851,7 @@ mod tests {
                 id: 2,
                 suggested_name: "file.txt".into(),
                 mime: "text/plain".into(),
-                bytes: Arc::from([]),
+                data: Default::default(),
             },
         ];
         let mut clipboard = MemoryClipboardBackend(MemoryClipboard::default());
@@ -855,6 +861,36 @@ mod tests {
             assert_eq!(id, expected_id);
             assert_eq!(result.unwrap(), HostValue::Cancelled);
         }
+    }
+
+    #[test]
+    fn a_saved_blob_is_read_from_its_file_even_onto_itself() {
+        let dir = std::env::temp_dir().join(format!("vellium-save-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("source.bin");
+        let contents = vec![7; 2_500_000];
+        fs::write(&path, &contents).unwrap();
+        let data = |path: &Path| {
+            let file = super::chosen(path).unwrap();
+            let end = file.size();
+            BlobData(vec![BlobPart::File {
+                file,
+                start: 1,
+                end,
+            }])
+        };
+        let copy = dir.join("copy.bin");
+        super::save_data(&copy, data(&path)).unwrap();
+        assert_eq!(fs::read(&copy).unwrap(), contents[1..]);
+        super::save_data(&path, data(&path)).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), contents[1..]);
+        let gone = data(&path);
+        fs::remove_file(&path).unwrap();
+        assert_eq!(
+            super::save_data(&copy, gone).unwrap_err().name,
+            "NotFoundError"
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

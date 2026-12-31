@@ -997,8 +997,7 @@ fn rendering_update_blurs_a_focused_control_that_became_disabled() {
 
 #[test]
 fn in_page_drag_updates_painter_drag_image_and_external_drop_delivers_files() {
-    use std::sync::Arc;
-    use vellium_types::host::{DropInput, FileHandle};
+    use vellium_types::host::DropInput;
 
     let mut fixture = Fixture::script(
         r#"
@@ -1107,19 +1106,18 @@ fn in_page_drag_updates_painter_drag_image_and_external_drop_delivers_files() {
         modifiers: Modifiers::default(),
         input: Input::Drop(DropInput::Drop {
             css: Point { x: 20.0, y: 20.0 },
-            files: Box::new([FileHandle {
-                name: "readme.txt".into(),
-                mime: "text/plain".into(),
-                last_modified_ms: 777,
-                bytes: Arc::from(&b"hello drop"[..]),
-            }]),
+            files: Box::new([given_file("readme.txt", b"hello drop")]),
         }),
     };
     assert!(fixture.input(drop_task).default_prevented);
-    fixture.runner.run_ready().unwrap();
+    // The host reads the file on another thread.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while fixture.eval("dropped") == "null" && Instant::now() < deadline {
+        fixture.runner.run_ready().unwrap();
+    }
     assert_eq!(
         fixture.eval("dropped"),
-        r#"["readme.txt","text/plain",777,"hello drop"]"#
+        r#"["readme.txt","text/plain",1000,"hello drop"]"#
     );
 }
 

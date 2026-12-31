@@ -214,7 +214,7 @@ fn files_clone_and_fetch_the_same_blob_url() {
     let url: String = serde_json::from_str(&runner.eval("url").unwrap()).unwrap();
     assert!(url.starts_with("blob:http://vellium.invalid/"));
     assert_eq!(
-        registry.resolve(&url).unwrap().bytes.as_ref(),
+        &*registry.resolve(&url).unwrap().data.read_all().unwrap(),
         "!é".as_bytes()
     );
     assert_eq!(

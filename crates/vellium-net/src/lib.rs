@@ -6,6 +6,7 @@
 
 mod backend;
 mod blocking;
+mod files;
 mod socket;
 pub mod updater;
 
@@ -28,6 +29,7 @@ use reqwest::{
 };
 use tokio::{sync::mpsc, task::JoinHandle};
 use url::Url;
+use vellium_types::file::{BlobData, FileError};
 
 const MAX_REDIRECTS: usize = 20;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -132,7 +134,7 @@ pub struct Request {
     pub url: Url,
     pub method: String,
     pub headers: Headers,
-    pub body: Option<Vec<u8>>,
+    pub body: Option<BlobData>,
     pub redirect: Redirect,
     /// Whether the served origin's cookies are sent and stored.
     pub credentials: bool,
@@ -166,6 +168,9 @@ pub enum Event {
     Headers(Response),
     Chunk(Vec<u8>),
     End,
+    /// The bytes that [`Transport::read_file`] asked for.
+    Read(Vec<u8>),
+    Unreadable(FileError),
     Open(String),
     Message(Data),
     Sent(usize),
@@ -445,11 +450,16 @@ async fn fetch(
         let mut response = if let Some(call) = backend {
             sent.entry(header::ACCEPT)
                 .or_insert(header::HeaderValue::from_static("*/*"));
+            // The app's own code gets a body whole.
+            let body = match &request.body {
+                Some(data) => files::whole(data.clone()).await.map_err(|_| ())?,
+                None => Default::default(),
+            };
             let answer = call.send(BackendRequest {
                 method: &method,
                 url: &request.url,
                 headers: &sent,
-                body: request.body.as_deref().unwrap_or_default(),
+                body: &body,
             });
             Answer::Backend(answer.await?)
         } else {
@@ -457,7 +467,7 @@ async fn fetch(
                 .request(method.clone(), request.url.clone())
                 .headers(sent);
             if let Some(body) = &request.body {
-                outgoing = outgoing.body(body.clone());
+                outgoing = outgoing.body(files::upload(body.clone()));
             }
             Answer::Network(outgoing.send().await.map_err(|_| ())?)
         };

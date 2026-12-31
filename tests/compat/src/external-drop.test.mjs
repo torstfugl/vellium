@@ -67,14 +67,15 @@ const FIXTURE_HTML = `<!DOCTYPE html>
       record("accept", e);
       const files = Array.from(e.dataTransfer.files);
       window.__pendingReads += files.length;
-      for (const file of files) {
+      // Which file is read first is chance.
+      for (const [at, file] of files.entries()) {
         file.text().then((text) => {
-          window.__dropped.push({
+          window.__dropped[at] = {
             name: file.name,
             type: file.type,
             lastModified: file.lastModified,
             text,
-          });
+          };
           window.__pendingReads -= 1;
         });
       }

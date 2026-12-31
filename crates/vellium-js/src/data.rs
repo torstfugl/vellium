@@ -12,6 +12,7 @@ use base64::{Engine as _, alphabet, engine::general_purpose};
 use ring::rand::{SecureRandom, SystemRandom};
 use url::Url;
 use v8::{Function, FunctionCallbackArguments, Local, Object, PinScope, ReturnValue};
+use vellium_types::file::BlobData;
 
 use crate::{
     bindings::{set, string, throw, unsigned},
@@ -21,7 +22,7 @@ use crate::{
 #[derive(Clone, Debug)]
 pub struct BlobAsset {
     pub mime: String,
-    pub bytes: Arc<[u8]>,
+    pub data: BlobData,
 }
 
 /// A document can share its object URLs with its image resolver.
@@ -185,23 +186,17 @@ fn blob_register(
     args: FunctionCallbackArguments<'_>,
     mut result: ReturnValue<'_>,
 ) {
-    let (Some(bytes), Some(mime)) = (
-        crate::network::bytes(args.get(0)),
+    let (Some(data), Some(mime)) = (
+        crate::files::blob_data(scope, args.get(0)),
         string(scope, args.get(1)),
     ) else {
         throw(scope, "invalid blob URL arguments", false);
         return;
     };
-    let data = scope
+    let page = scope
         .context_slot::<Data>()
         .expect("data bindings installed");
-    let url = data.registry.register(
-        data.owner,
-        BlobAsset {
-            mime,
-            bytes: bytes.into(),
-        },
-    );
+    let url = page.registry.register(page.owner, BlobAsset { mime, data });
     if let Some(url) = url.and_then(|url| v8::String::new(scope, &url)) {
         result.set(url.into());
     }

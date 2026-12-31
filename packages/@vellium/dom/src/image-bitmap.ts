@@ -95,13 +95,17 @@ export function installImageBitmap(global: Record<PropertyKey, unknown>, documen
           if (!response.ok) throw new Error("Image request failed");
           const data = await response.blob();
           mime = data.type;
-          bytes = blobBytes(data);
+          bytes = await blobBytes(data);
         } catch {
           throw new DOMException("The image source could not be read", "InvalidStateError");
         }
       }
     } else {
-      bytes = blobBytes(source);
+      try {
+        bytes = await blobBytes(source);
+      } catch {
+        throw new DOMException("The image source could not be read", "InvalidStateError");
+      }
       if (bytes === undefined) throw new TypeError("Expected an ImageBitmap source");
       mime = (source as NetworkBlob).type;
     }

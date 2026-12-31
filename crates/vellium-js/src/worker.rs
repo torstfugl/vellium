@@ -1005,7 +1005,8 @@ fn fetch_script(
             let blob = data::registry(scope)
                 .resolve(url.as_str())
                 .ok_or(Unavailable)?;
-            (url.to_string(), None, blob.bytes.to_vec())
+            let bytes = blob.data.read_all().map_err(|_| Unavailable)?;
+            (url.to_string(), None, bytes.to_vec())
         }
         "data" => {
             let data = data_url::DataUrl::process(url.as_str()).map_err(|_| Unavailable)?;

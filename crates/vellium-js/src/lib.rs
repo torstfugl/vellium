@@ -27,6 +27,7 @@ mod css;
 mod data;
 pub mod document;
 mod errors;
+mod files;
 mod fonts;
 mod fragment;
 mod idb_coordinator;

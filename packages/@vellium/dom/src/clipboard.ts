@@ -3,7 +3,7 @@
 import { DOMException, Event } from "./events.js";
 import { fileList, updateFileList } from "./file-list.js";
 import type { DOMFile } from "./file-list.js";
-import { blobBytes } from "./fetch.js";
+import { blobData } from "./fetch.js";
 import type { NetworkBlob } from "./fetch.js";
 
 type TransferEntry = { type: string; value: string | DOMFile | null };
@@ -73,7 +73,7 @@ export class DataTransferItemList {
       }
       store.entries.push({ type: mime, value: String(data) });
     } else {
-      if (typeof data !== "object" || blobBytes(data) === undefined || typeof data.name !== "string") {
+      if (typeof data !== "object" || blobData(data) === undefined || typeof data.name !== "string") {
         throw new TypeError("Expected a File");
       }
       store.entries.push({ type: data.type, value: data });
@@ -245,7 +245,7 @@ export class ClipboardItem {
     if (value === undefined) throw new DOMException("Clipboard type is absent", "NotFoundError");
     const data = await value;
     if (typeof data === "string") return new (globalThis as unknown as { Blob: new (parts: string[], options: { type: string }) => NetworkBlob }).Blob([data], { type });
-    if (blobBytes(data) === undefined) throw new TypeError("Clipboard data must be a string or Blob");
+    if (blobData(data) === undefined) throw new TypeError("Clipboard data must be a string or Blob");
     return data;
   }
 }

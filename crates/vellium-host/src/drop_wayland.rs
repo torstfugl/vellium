@@ -23,7 +23,7 @@ use rustix::{
     io::Errno,
     pipe::{PipeFlags, pipe_with},
 };
-use vellium_types::{Point, host::FileHandle};
+use vellium_types::{Point, file::DiskFile};
 use wayland_backend::client::{Backend, ObjectId};
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle,
@@ -43,7 +43,7 @@ use winit::{
 };
 
 use crate::{
-    drop::{parse_uri_list, read_dropped_files},
+    drop::{dropped_files, parse_uri_list},
     window::WindowAddress,
 };
 
@@ -58,7 +58,7 @@ pub(crate) struct WaylandDropComplete {
     pub(crate) address: WindowAddress,
     pub(crate) offer_id: u32,
     pub(crate) logical: Point,
-    pub(crate) files: Vec<FileHandle>,
+    pub(crate) files: Vec<Arc<DiskFile>>,
 }
 
 type OnDropComplete = Arc<dyn Fn(WaylandDropComplete) + Send + Sync>;
@@ -400,7 +400,7 @@ impl Dispatch<WlDataDevice, ()> for State {
     }
 }
 
-fn read_uri_list_pipe(fd: rustix::fd::OwnedFd, timeout: Duration) -> Vec<FileHandle> {
+fn read_uri_list_pipe(fd: rustix::fd::OwnedFd, timeout: Duration) -> Vec<Arc<DiskFile>> {
     let deadline = Instant::now() + timeout;
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
@@ -433,7 +433,7 @@ fn read_uri_list_pipe(fd: rustix::fd::OwnedFd, timeout: Duration) -> Vec<FileHan
         return Vec::new();
     };
     let paths = parse_uri_list(text);
-    read_dropped_files(&paths)
+    dropped_files(&paths)
 }
 
 #[cfg(test)]
@@ -457,8 +457,8 @@ mod tests {
 
         let files = read_uri_list_pipe(read_end, Duration::from_secs(1));
         assert_eq!(files.len(), 1);
-        assert_eq!(files[0].name, "dropped.txt");
-        assert_eq!(files[0].bytes.as_ref(), b"from wayland");
+        assert_eq!(files[0].name(), "dropped.txt");
+        assert_eq!(files[0].read(0, 99).unwrap(), b"from wayland");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

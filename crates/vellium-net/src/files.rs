@@ -1,0 +1,276 @@
+// SPDX-License-Identifier: MIT
+//! Reads files of the user on IO workers, for scripts and for uploads.
+
+use std::{
+    pin::Pin,
+    sync::{Arc, OnceLock},
+    task::{Context, Poll},
+};
+
+use bytes::Bytes;
+use http_body::{Frame, SizeHint};
+use tokio::sync::{Semaphore, mpsc};
+use vellium_types::file::{BlobData, BlobPart, BlobReader, DiskFile, FileError};
+
+use crate::{Command, Event, Response, Transport};
+
+/// How much of a file an upload holds in memory at once, twice.
+const UPLOAD_CHUNK: u64 = 256 * 1024;
+/// How many reads run at once. A page may ask for thousands of files.
+const READS: usize = 8;
+
+/// Runs work that waits for the disk.
+async fn on_disk<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, FileError> + Send + 'static,
+) -> Result<T, FileError> {
+    static TURNS: OnceLock<Semaphore> = OnceLock::new();
+    let _turn = TURNS.get_or_init(|| Semaphore::new(READS)).acquire().await;
+    tokio::task::spawn_blocking(work)
+        .await
+        .unwrap_or(Err(FileError::NotReadable))
+}
+
+pub(crate) async fn whole(data: BlobData) -> Result<Arc<[u8]>, FileError> {
+    if data.in_memory() {
+        return data.read_all();
+    }
+    on_disk(move || data.read_all()).await
+}
+
+/// A request body that reads its files while it is sent.
+struct Upload {
+    chunks: mpsc::Receiver<Result<Vec<u8>, FileError>>,
+    left: u64,
+}
+
+pub(crate) fn upload(data: BlobData) -> reqwest::Body {
+    if let [BlobPart::Bytes(bytes)] = &data.0[..] {
+        return Bytes::from_owner(bytes.clone()).into();
+    }
+    let left = data.len();
+    let (sender, chunks) = mpsc::channel(1);
+    tokio::task::spawn_blocking(move || {
+        for chunk in BlobReader::new(data, UPLOAD_CHUNK) {
+            if sender.blocking_send(chunk).is_err() {
+                break;
+            }
+        }
+    });
+    reqwest::Body::wrap(Upload { chunks, left })
+}
+
+impl http_body::Body for Upload {
+    type Data = Bytes;
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+        self.chunks.poll_recv(context).map(|chunk| {
+            Some(match chunk? {
+                Ok(chunk) => {
+                    self.left = self.left.saturating_sub(chunk.len() as u64);
+                    Ok(Frame::data(chunk.into()))
+                }
+                Err(error) => Err(std::io::Error::other(error.name())),
+            })
+        })
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.left == 0
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        SizeHint::with_exact(self.left)
+    }
+}
+
+impl Transport {
+    /// Sends the bytes of a file from `start` to `end` as one event.
+    pub fn read_file(&mut self, id: u32, file: Arc<DiskFile>, start: u64, end: u64) {
+        self.start(id, move |events, _| async move {
+            let bytes = on_disk(move || {
+                let length = end.saturating_sub(start);
+                let bytes = file.read(start, length)?;
+                (bytes.len() as u64 == length)
+                    .then_some(bytes)
+                    .ok_or(FileError::NotReadable)
+            });
+            let _ = events.send((id, bytes.await.map_or_else(Event::Unreadable, Event::Read)));
+        });
+    }
+
+    /// Answers a request with data that has to be read from disk.
+    pub fn answer(&mut self, id: u32, response: Response, data: BlobData) {
+        self.start(id, move |events, mut commands| async move {
+            if events.send((id, Event::Headers(response))).is_err() {
+                return;
+            }
+            let mut reader = BlobReader::new(data, 0);
+            while let Some(Command::Credit(limit)) = commands.recv().await {
+                reader.limit = limit as u64;
+                let read = on_disk(move || {
+                    let chunk = reader.next().transpose()?;
+                    Ok((reader, chunk))
+                });
+                let event = match read.await {
+                    Ok((rest, Some(chunk))) => {
+                        reader = rest;
+                        Event::Chunk(chunk)
+                    }
+                    Ok((_, None)) => break,
+                    Err(_) => {
+                        let _ = events.send((id, Event::Error));
+                        return;
+                    }
+                };
+                if events.send((id, event)).is_err() {
+                    return;
+                }
+            }
+            let _ = events.send((id, Event::End));
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, path::PathBuf, sync::mpsc, time::Duration};
+
+    use url::Url;
+
+    use super::*;
+    use crate::{Allowlist, Redirect, Request};
+
+    fn folder(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("vellium-net-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn next(events: &mpsc::Receiver<(u32, Event)>) -> Event {
+        events.recv_timeout(Duration::from_secs(10)).unwrap().1
+    }
+
+    #[test]
+    fn files_are_read_on_workers() {
+        let root = folder("read");
+        let (sender, events) = mpsc::channel();
+        let mut transport = Transport::new(Allowlist::default(), sender);
+        let path = root.join("2.txt");
+        fs::write(&path, "0123456789").unwrap();
+        let file = Arc::new(DiskFile::new(&path).unwrap());
+        transport.read_file(2, file.clone(), 3, 6);
+        assert!(matches!(next(&events), Event::Read(bytes) if bytes == b"345"));
+        transport.read_file(3, file.clone(), 3, 60);
+        assert!(matches!(
+            next(&events),
+            Event::Unreadable(FileError::NotReadable)
+        ));
+
+        let head = Response {
+            url: String::new(),
+            status: 200,
+            status_text: "OK".into(),
+            headers: Vec::new(),
+            redirected: false,
+        };
+        let data = BlobData(vec![BlobPart::File {
+            file: file.clone(),
+            start: 1,
+            end: 8,
+        }]);
+        transport.answer(4, head, data);
+        assert!(matches!(next(&events), Event::Headers(_)));
+        let mut body = Vec::new();
+        loop {
+            transport.credit(4, 3);
+            match next(&events) {
+                Event::Chunk(bytes) => {
+                    assert!(bytes.len() <= 3);
+                    body.extend(bytes);
+                }
+                Event::End => break,
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(body, b"1234567");
+
+        fs::remove_file(&path).unwrap();
+        transport.read_file(5, file, 0, 1);
+        assert!(matches!(
+            next(&events),
+            Event::Unreadable(FileError::NotFound)
+        ));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Takes one request and gives back its head and body.
+    fn receiver() -> (Url, std::thread::JoinHandle<(String, Vec<u8>)>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut head = String::new();
+            // A request whose file is gone can end before it says anything.
+            while !head.ends_with("\r\n\r\n") && reader.read_line(&mut head).unwrap_or(0) != 0 {}
+            let length = head
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length: "))
+                .and_then(|length| length.parse().ok())
+                .unwrap_or(0);
+            let mut body = Vec::new();
+            let _ = reader.take(length).read_to_end(&mut body);
+            let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n");
+            (head, body)
+        });
+        (url, server)
+    }
+
+    #[test]
+    fn an_upload_streams_its_files_with_their_length() {
+        let root = folder("upload");
+        let path = root.join("big.bin");
+        let contents: Vec<u8> = (0..700_000u32).map(|index| index as u8).collect();
+        fs::write(&path, &contents).unwrap();
+        let file = Arc::new(DiskFile::new(&path).unwrap());
+        let data = BlobData(vec![
+            BlobPart::Bytes(b"start"[..].into()),
+            BlobPart::File {
+                file,
+                start: 0,
+                end: contents.len() as u64,
+            },
+        ]);
+        let send = |url: &Url, data: BlobData| {
+            let (sender, events) = mpsc::channel();
+            let mut transport = Transport::new(Allowlist::new(&[], Some(url.clone())), sender);
+            let request = Request {
+                url: url.clone(),
+                method: "POST".into(),
+                headers: Vec::new(),
+                body: Some(data),
+                redirect: Redirect::Follow,
+                credentials: false,
+            };
+            transport.fetch(1, request);
+            next(&events)
+        };
+        let (url, server) = receiver();
+        assert!(matches!(send(&url, data.clone()), Event::Headers(_)));
+        let (head, body) = server.join().unwrap();
+        assert!(head.contains("content-length: 700005\r\n"), "{head}");
+        assert_eq!(body, [b"start", &contents[..]].concat());
+
+        fs::remove_file(&path).unwrap();
+        let (url, server) = receiver();
+        assert!(matches!(send(&url, data), Event::Error));
+        server.join().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+}

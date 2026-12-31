@@ -8,8 +8,8 @@ use std::{
 use v8::{Function, FunctionCallbackArguments, Local, Object, PinScope, ReturnValue, Value};
 use vellium_types::{
     host::{
-        ClipboardItem, FileHandle, HostError, HostRequest, HostValue, UpdateInfo, UpdateProgress,
-        UpdaterEvent, UpdaterRequest, UpdaterValue, WindowPlacement,
+        ClipboardItem, HostError, HostRequest, HostValue, UpdateInfo, UpdateProgress, UpdaterEvent,
+        UpdaterRequest, UpdaterValue, WindowPlacement,
     },
     native::WindowOp,
 };
@@ -17,7 +17,7 @@ use vellium_types::{
 use crate::{
     bindings::{array, set, string, throw, unsigned},
     context_slots::ContextSlots,
-    data,
+    data, files,
     network::{bytes, bytes_value},
 };
 
@@ -180,12 +180,12 @@ fn file_save(scope: &mut PinScope<'_, '_>, args: FunctionCallbackArguments<'_>, 
         let url = string(scope, args.get(1))?;
         let suggested_name = string(scope, args.get(2))?;
         // Capture the blob before click() returns so revocation cannot race the dialog.
-        let data::BlobAsset { mime, bytes } = data::registry(scope).resolve(&url)?;
+        let data::BlobAsset { mime, data } = data::registry(scope).resolve(&url)?;
         Some(HostRequest::FileSave {
             id,
             suggested_name,
             mime,
-            bytes,
+            data,
         })
     })();
     send(scope, request);
@@ -417,9 +417,7 @@ pub(crate) fn reply<'s>(
             Some(v8::Array::new_with_elements(scope, &[mime.into(), bytes]).into())
         })?
         .into(),
-        Ok(HostValue::Files(files)) => {
-            array(scope, files.into_vec(), |scope, item| file(scope, &item))?.into()
-        }
+        Ok(HostValue::Files(files)) => array(scope, files.into_vec(), files::value)?.into(),
         Ok(HostValue::Done) => v8::undefined(scope).into(),
         Ok(HostValue::Cancelled) => v8::null(scope).into(),
         Ok(HostValue::Updater(UpdaterValue::Available(Some(info)))) => update_info(scope, &info)?,
@@ -432,18 +430,4 @@ pub(crate) fn reply<'s>(
         }
     };
     Some([request.into(), ok.into(), payload])
-}
-
-pub(crate) fn file<'s>(
-    scope: &mut PinScope<'s, '_>,
-    file: &FileHandle,
-) -> Option<Local<'s, Value>> {
-    let name = v8::String::new(scope, &file.name)?;
-    let mime = v8::String::new(scope, &file.mime)?;
-    let modified = v8::Number::new(scope, file.last_modified_ms as f64);
-    let bytes = bytes_value(scope, file.bytes.to_vec())?;
-    Some(
-        v8::Array::new_with_elements(scope, &[name.into(), mime.into(), modified.into(), bytes])
-            .into(),
-    )
 }

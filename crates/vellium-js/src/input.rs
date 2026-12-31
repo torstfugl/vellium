@@ -506,7 +506,7 @@ fn encode<'s>(
                     position(scope, fields, *css)?;
                     let items = files
                         .iter()
-                        .map(|handle| crate::platform::file(scope, handle))
+                        .map(|file| crate::files::value(scope, file.clone()))
                         .collect::<Option<Vec<_>>>()?;
                     let files = v8::Array::new_with_elements(scope, &items);
                     set(scope, fields, "files", files.into())?;
@@ -618,8 +618,10 @@ mod tests {
 
     #[test]
     fn drop_inputs_encode_hover_leave_and_files_for_v8() {
-        use std::sync::Arc;
-        use vellium_types::host::FileHandle;
+        let path = std::env::temp_dir().join(format!("vellium-input-{}.txt", std::process::id()));
+        std::fs::write(&path, "abc").unwrap();
+        let file = vellium_types::file::DiskFile::new(&path).unwrap();
+        let modified = file.last_modified_ms();
 
         crate::initialize_test_v8();
         let origin = Instant::now();
@@ -699,12 +701,7 @@ mod tests {
             scope,
             &make(Input::Drop(DropInput::Drop {
                 css: Point { x: 15.0, y: 25.0 },
-                files: Box::new([FileHandle {
-                    name: "hello.txt".into(),
-                    mime: "text/plain".into(),
-                    last_modified_ms: 999,
-                    bytes: Arc::from(&b"abc"[..]),
-                }]),
+                files: Box::new([file.into()]),
             })),
             true,
             origin,
@@ -724,7 +721,7 @@ mod tests {
                 .get_index(scope, 0)
                 .unwrap()
                 .to_rust_string_lossy(scope),
-            "hello.txt"
+            path.file_name().unwrap().to_str().unwrap()
         );
         assert_eq!(
             entry
@@ -735,9 +732,15 @@ mod tests {
         );
         assert_eq!(
             entry.get_index(scope, 2).unwrap().number_value(scope),
-            Some(999.0)
+            Some(modified)
         );
-        let bytes = Local::<v8::Uint8Array>::try_from(entry.get_index(scope, 3).unwrap()).unwrap();
-        assert_eq!(bytes.byte_length(), 3);
+        assert_eq!(
+            entry.get_index(scope, 3).unwrap().number_value(scope),
+            Some(3.0)
+        );
+        let handle = entry.get_index(scope, 4).unwrap();
+        let held = crate::files::file(scope, handle).unwrap();
+        assert_eq!(held.read(0, 3).unwrap(), b"abc");
+        std::fs::remove_file(&path).unwrap();
     }
 }

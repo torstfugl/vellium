@@ -5,8 +5,8 @@
 
 import { AbortController } from "./abort.js";
 import { dispatchTrustedEvent, DOMException, Event, EventTarget } from "./events.js";
-import { blobBytes, createFetch, Headers, token } from "./fetch.js";
-import type { BodyInit, Fetch, FetchHost, NetworkPacket, Receiver } from "./fetch.js";
+import { blobBytes, blobData, createFetch, Headers, token } from "./fetch.js";
+import type { BodyInit, Fetch, FetchHost, NetworkBlob, NetworkPacket, Receiver } from "./fetch.js";
 import { reflectedEvent } from "./handlers.js";
 import { MessageEvent } from "./timing.js";
 
@@ -57,6 +57,8 @@ function createWebSocket(host: Host, Blob: ReturnType<typeof createFetch>["Blob"
     #buffered = 0;
     #binaryType: "arraybuffer" | "blob" = "blob";
     #id: number;
+    /** Files that are being read for a message, and what has to wait for them. */
+    #reading: Promise<void> | null = null;
 
     constructor(input: string, protocols: string | Iterable<string> = []) {
       super();
@@ -114,10 +116,35 @@ function createWebSocket(host: Host, Blob: ReturnType<typeof createFetch>["Blob"
 
     send(data: BodyInit): void {
       if (this.#state === states.CONNECTING) throw new DOMException("WebSocket is connecting", "InvalidStateError");
-      const value = blobBytes(data) ?? (data instanceof ArrayBuffer ? new Uint8Array(data) : ArrayBuffer.isView(data)
+      const blob = blobData(data);
+      if (blob !== undefined && !(blob instanceof Uint8Array)) {
+        const size = (data as NetworkBlob).size;
+        this.#buffered += size;
+        if (this.#state === states.OPEN) {
+          this.#afterReading(async () => {
+            const bytes = await blobBytes(data);
+            if (this.#state < states.CLOSED) host.socketSend(this.#id, bytes!);
+          });
+        }
+        return;
+      }
+      const value = blob ?? (data instanceof ArrayBuffer ? new Uint8Array(data) : ArrayBuffer.isView(data)
         ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : String(data));
       this.#buffered += typeof value === "string" ? host.utf8Encode(value).length : value.byteLength;
-      if (this.#state === states.OPEN) host.socketSend(this.#id, value);
+      if (this.#state !== states.OPEN) return;
+      if (this.#reading === null) host.socketSend(this.#id, value);
+      else {
+        const copy = typeof value === "string" ? value : value.slice();
+        this.#afterReading(() => host.socketSend(this.#id, copy));
+      }
+    }
+
+    #afterReading(step: () => void | Promise<void>): void {
+      // A message that cannot be read ends the connection, as in Chromium.
+      const reading = Promise.resolve(this.#reading).then(step).catch(() => {
+        if (this.#state < states.CLOSED) host.socketClose(this.#id, 1001, "");
+      }).then(() => { if (this.#reading === reading) this.#reading = null; });
+      this.#reading = reading;
     }
 
     close(code?: number, reason = ""): void {
@@ -128,8 +155,10 @@ function createWebSocket(host: Host, Blob: ReturnType<typeof createFetch>["Blob"
       reason = String(reason);
       if (host.utf8Encode(reason).length > 123) throw new DOMException("Invalid WebSocket close reason", "SyntaxError");
       if (this.#state < states.CLOSING) {
+        const end = () => host.socketClose(this.#id, status, reason);
+        if (this.#reading === null) end();
+        else this.#afterReading(end);
         this.#state = states.CLOSING;
-        host.socketClose(this.#id, status, reason);
       }
     }
   }

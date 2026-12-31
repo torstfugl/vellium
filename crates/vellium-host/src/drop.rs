@@ -4,19 +4,21 @@
 //! Winit delivers multi-file hovers and drops as one `WindowEvent` per path in
 //! a single event-loop turn without pointer coordinates. `DropTracker` buffers
 //! those paths per window and flushes them in `before_wait`, querying the live
-//! pointer position once per turn and reading file bytes lazily only on drop.
+//! pointer position once per turn. File contents are read only when a script
+//! asks for them.
 //! Winit reports macOS, Windows and X11 drags only on enter, drop and leave,
 //! so while a drag hovers the window the host polls the cursor and turns each
 //! move into another hover: `dragenter`, `dragover` and `dragleave` then
 //! follow the pointer across elements as they do in a browser.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 #[cfg(target_os = "linux")]
 use url::Url;
 use vellium_types::{
     Point,
-    host::{DropInput, FileHandle, HostError},
+    file::{DiskFile, mime_type},
+    host::{DropInput, HostError},
 };
 
 use crate::{
@@ -66,7 +68,7 @@ impl DropTracker {
 
         if !self.pending_hover.is_empty() {
             let paths = std::mem::take(&mut self.pending_hover);
-            let mimes: Box<[String]> = paths.iter().map(|p| services::guess_mime(p)).collect();
+            let mimes: Box<[String]> = mime_types(&paths);
             let pos = css.or(self.last_css).unwrap_or(Point { x: 0.0, y: 0.0 });
             self.last_css = Some(pos);
             self.active = true;
@@ -82,10 +84,10 @@ impl DropTracker {
             // the pointer moved or no Hover preceded the drop, so dragenter and
             // dragover run against the actual drop zone before Drop arrives.
             if !self.active || self.last_css != Some(pos) {
-                let mimes: Box<[String]> = paths.iter().map(|p| services::guess_mime(p)).collect();
+                let mimes: Box<[String]> = mime_types(&paths);
                 out.push(DropInput::Hover { css: pos, mimes });
             }
-            let files = read_dropped_files(&paths);
+            let files = dropped_files(&paths);
             self.active = false;
             self.last_css = None;
             if files.is_empty() {
@@ -137,13 +139,13 @@ impl DropTracker {
     }
 }
 
-/// Lazily reads dropped OS files from disk, skipping directories or unreadable
-/// entries with a stderr diagnostic rather than aborting the whole drop.
-pub(crate) fn read_dropped_files(paths: &[PathBuf]) -> Vec<FileHandle> {
+/// The dropped files and folders. One that cannot be found is left out with a
+/// stderr diagnostic rather than aborting the whole drop.
+pub(crate) fn dropped_files(paths: &[PathBuf]) -> Vec<Arc<DiskFile>> {
     let mut files = Vec::with_capacity(paths.len());
     for path in paths {
-        match services::read_file(path) {
-            Ok(handle) => files.push(handle),
+        match services::chosen(path) {
+            Ok(file) => files.push(file),
             Err(error) => {
                 eprintln!(
                     "vellium-runtime: skipping dropped path {}: {}",
@@ -156,6 +158,13 @@ pub(crate) fn read_dropped_files(paths: &[PathBuf]) -> Vec<FileHandle> {
     files
 }
 
+fn mime_types(paths: &[PathBuf]) -> Box<[String]> {
+    paths
+        .iter()
+        .map(|path| mime_type(path).to_owned())
+        .collect()
+}
+
 /// Converts a test-control `input.drop` request into the same `DropInput`
 /// payload used by native OS drops.
 pub(crate) fn control_drop_input(args: &DropControl) -> Result<DropInput, HostError> {
@@ -164,7 +173,7 @@ pub(crate) fn control_drop_input(args: &DropControl) -> Result<DropInput, HostEr
             if !args.x.is_finite() || !args.y.is_finite() {
                 return Err(failure("ControlError", "drop coordinates must be finite"));
             }
-            let mimes: Box<[String]> = args.paths.iter().map(|p| services::guess_mime(p)).collect();
+            let mimes: Box<[String]> = mime_types(&args.paths);
             Ok(DropInput::Hover {
                 css: Point {
                     x: args.x,
@@ -179,7 +188,7 @@ pub(crate) fn control_drop_input(args: &DropControl) -> Result<DropInput, HostEr
             }
             let mut files = Vec::with_capacity(args.paths.len());
             for path in &args.paths {
-                files.push(services::read_file(path)?);
+                files.push(services::chosen(path)?);
             }
             Ok(DropInput::Drop {
                 css: Point {
@@ -266,10 +275,10 @@ mod tests {
             DropInput::Drop { css, files } => {
                 assert_eq!(*css, Point { x: 150.0, y: 90.0 });
                 assert_eq!(files.len(), 2);
-                assert_eq!(files[0].name, "note.txt");
-                assert_eq!(files[0].bytes.as_ref(), b"alpha");
-                assert_eq!(files[1].name, "pic.png");
-                assert_eq!(files[1].bytes.as_ref(), b"\x89PNG");
+                assert_eq!(files[0].name(), "note.txt");
+                assert_eq!(files[0].read(0, 99).unwrap(), b"alpha");
+                assert_eq!(files[1].name(), "pic.png");
+                assert_eq!(files[1].read(0, 99).unwrap(), b"\x89PNG");
             }
             other => panic!("expected Drop, got {other:?}"),
         }
@@ -327,7 +336,7 @@ mod tests {
     }
 
     #[test]
-    fn control_drop_input_reads_files_on_drop_and_guesses_mimes_on_hover() {
+    fn control_drop_input_takes_files_and_folders_on_drop_and_guesses_mimes_on_hover() {
         let dir = std::env::temp_dir().join(format!("vellium-drop-ctl-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -351,15 +360,16 @@ mod tests {
             kind: DropKind::Drop,
             x: 12.0,
             y: 34.0,
-            paths: vec![file],
+            paths: vec![file, dir.clone()],
         })
         .unwrap();
         match drop {
             DropInput::Drop { css, files } => {
                 assert_eq!(css, Point { x: 12.0, y: 34.0 });
-                assert_eq!(files.len(), 1);
-                assert_eq!(files[0].name, "doc.md");
-                assert_eq!(files[0].bytes.as_ref(), b"# hi");
+                assert_eq!(files.len(), 2);
+                assert_eq!(files[0].name(), "doc.md");
+                assert_eq!(files[0].read(0, 99).unwrap(), b"# hi");
+                assert!(files[1].is_folder());
             }
             other => panic!("expected Drop, got {other:?}"),
         }

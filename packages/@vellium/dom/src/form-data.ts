@@ -3,7 +3,7 @@
 import { formDataEntries, HTMLFormElement } from "./document.js";
 import type { HTMLButtonElement, HTMLInputElement } from "./document.js";
 import { dispatchTrustedEvent, DOMException, Event } from "./events.js";
-import { blobBytes } from "./fetch.js";
+import { blobData } from "./fetch.js";
 import type { BodyInit, NetworkBlob } from "./fetch.js";
 import type { DOMFile } from "./file-list.js";
 
@@ -12,7 +12,7 @@ type Entry = [string, string | DOMFile];
 export function installFormData(global: Record<PropertyKey, unknown>): void {
   const File = global.File as new (parts: BodyInit[], name: string, options?: { type?: string; lastModified?: number }) => DOMFile;
   function valueOf(value: string | NetworkBlob, filename?: string): string | DOMFile {
-    if (blobBytes(value) === undefined) {
+    if (blobData(value) === undefined) {
       if (filename !== undefined) throw new TypeError("A filename requires a Blob");
       return String(value).toWellFormed();
     }

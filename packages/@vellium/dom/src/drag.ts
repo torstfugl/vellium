@@ -16,7 +16,8 @@ import { isEditable } from "./editing/host.js";
 import { dropTarget } from "./file-input.js";
 import { dispatchTrustedEvent, MouseEvent } from "./events.js";
 import type { MouseInit } from "./events.js";
-import type { DOMFile } from "./file-list.js";
+import type { FileInfo } from "./disk.js";
+import { diskFile } from "./fetch.js";
 
 type DragEventInit = MouseInit & { dataTransfer?: DataTransfer | null };
 
@@ -344,13 +345,13 @@ export class DragController {
    * Files from another application were dropped on the window.
    * Fires `drop` only if `dragover` was accepted (preventDefault), matching Chromium.
    */
-  externalDrop(hit: Element | null, files: readonly DOMFile[], init: MouseInit, time?: number): boolean {
+  externalDrop(hit: Element | null, dropped: readonly FileInfo[], init: MouseInit, time?: number): boolean {
     if (this.#operation !== null && this.#operation.source !== null) {
       this.cancel(init, false, time);
     }
     if (this.#operation === null) {
       if (hit === null) return false;
-      this.externalHover(hit, files.map(file => file.type), init, time);
+      this.externalHover(hit, dropped.map(([, type]) => type), init, time);
     } else if (hit !== this.#operation.under) {
       this.#stepTarget(hit, init, time);
     }
@@ -360,6 +361,9 @@ export class DragController {
     let handled = false;
     if (operation.effect !== "none" && operation.under?.isConnected) {
       state.dropEffect = operation.effect;
+      const view = this.#document.defaultView as unknown as { File?: unknown } | null;
+      const scope = view?.File === undefined ? globalThis as { File?: unknown } : view;
+      const files = dropped.map(info => diskFile(scope, info));
       dragTransfer.setFiles(operation.transfer, files);
       dragTransfer.mode(operation.transfer, "readonly");
       handled = !this.#event("drop", operation.under, init, true, time);

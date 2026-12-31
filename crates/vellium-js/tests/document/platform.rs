@@ -4,8 +4,7 @@ use std::sync::mpsc;
 
 use vellium_js::CanvasBackend;
 use vellium_types::host::{
-    ClipboardItem, FileHandle, HostError, HostRequest, HostValue, Input, InputTask, KeyKind,
-    Modifiers,
+    ClipboardItem, HostError, HostRequest, HostValue, Input, InputTask, KeyKind, Modifiers,
 };
 
 use super::*;
@@ -298,13 +297,17 @@ fn png_canvas_blob_crosses_the_download_and_clipboard_bridges() {
         id,
         suggested_name,
         mime,
-        bytes,
+        data,
     } = h.request_when_ready()
     else {
         panic!("PNG download request");
     };
     assert_eq!(
-        (suggested_name.as_str(), mime.as_str(), bytes.as_ref()),
+        (
+            suggested_name.as_str(),
+            mime.as_str(),
+            &*data.read_all().unwrap()
+        ),
         ("scene.png", "image/png", png.as_ref())
     );
     h.reply(id, HostValue::Done);
@@ -380,15 +383,10 @@ fn file_activation_opens_owned_data_and_links_follow_their_scheme() {
     assert!(h.host.try_recv().is_err());
     h.reply(
         id,
-        HostValue::Files(Box::new([FileHandle {
-            name: "pic.png".into(),
-            mime: "image/png".into(),
-            last_modified_ms: 1000,
-            bytes: Arc::from([4, 5, 6]),
-        }])),
+        HostValue::Files(Box::new([given_file("pic.png", &[4, 5, 6])])),
     );
-    assert_eq!(h.eval(r#"[picker.isConnected, picker.files instanceof FileList, picker.files[0] instanceof File, picker.files.item(0).lastModified, picker.value, pickerEvents]"#),
-        r#"[false,true,true,1000,"C:\\fakepath\\pic.png",[["input",true,1],["change",true,1]]]"#);
+    assert_eq!(h.eval(r#"[picker.isConnected, picker.files instanceof FileList, picker.files[0] instanceof File, picker.files.item(0).lastModified, picker.files[0].size, picker.value, pickerEvents]"#),
+        r#"[false,true,true,1000,3,"C:\\fakepath\\pic.png",[["input",true,1],["change",true,1]]]"#);
     h.eval("picker.click()");
     let HostRequest::FileOpen { id, .. } = h.request() else {
         panic!("second open request");
@@ -433,13 +431,17 @@ fn file_activation_opens_owned_data_and_links_follow_their_scheme() {
         id,
         suggested_name,
         mime,
-        bytes,
+        data,
     } = h.request()
     else {
         panic!("save request");
     };
     assert_eq!(
-        (suggested_name.as_str(), mime.as_str(), bytes.as_ref()),
+        (
+            suggested_name.as_str(),
+            mime.as_str(),
+            &*data.read_all().unwrap()
+        ),
         ("preview.txt", "text/plain", b"foo".as_slice())
     );
     h.reply(id, HostValue::Done);

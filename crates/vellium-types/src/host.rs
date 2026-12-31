@@ -5,6 +5,7 @@ use std::{fmt, sync::Arc, time::Instant};
 
 use crate::{
     DocumentId, NodeId, Point,
+    file::{BlobData, DiskFile},
     render::{FrameId, Viewport},
 };
 
@@ -67,6 +68,8 @@ impl fmt::Debug for dyn AuxiliaryWindow {
 pub struct ClonedMessage {
     pub data: Vec<u8>,
     pub buffers: Vec<Vec<u8>>,
+    /// The files of the user that its blobs read.
+    pub files: Vec<Arc<DiskFile>>,
 }
 
 #[derive(Debug)]
@@ -253,14 +256,14 @@ pub enum ImeKind {
 #[derive(Clone, Debug, PartialEq)]
 pub enum DropInput {
     /// External files entered or moved over the window. Carries inferred MIME
-    /// types only; file contents are read only on drop.
+    /// types only.
     Hover { css: Point, mimes: Box<[String]> },
     /// An external drag left the window or was cancelled before dropping.
     Leave { css: Point },
     /// External files were dropped on the window.
     Drop {
         css: Point,
-        files: Box<[FileHandle]>,
+        files: Box<[Arc<DiskFile>]>,
     },
 }
 
@@ -372,7 +375,7 @@ pub enum HostRequest {
         id: u32,
         suggested_name: String,
         mime: String,
-        bytes: Arc<[u8]>,
+        data: BlobData,
     },
     OpenExternal {
         id: u32,
@@ -469,20 +472,12 @@ pub enum UpdaterValue {
     Done,
 }
 
-/// Owned contents and metadata selected by a file dialog.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FileHandle {
-    pub name: String,
-    pub mime: String,
-    pub last_modified_ms: u64,
-    pub bytes: Arc<[u8]>,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostValue {
     Done,
     Clipboard(Box<[ClipboardItem]>),
-    Files(Box<[FileHandle]>),
+    /// The files or the folder that the user chose.
+    Files(Box<[Arc<DiskFile>]>),
     Cancelled,
     Updater(UpdaterValue),
 }

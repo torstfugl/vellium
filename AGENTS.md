@@ -49,6 +49,7 @@ how it affects the other area, and review covers both.
 | `engine` | engine | dom |
 | `render` | gpu | engine, dom |
 | `host` | host | dom |
+| `file` | host | dom |
 | `native` | dom | host |
 | `pack` | tools | engine |
 | `id`, `geometry`, `scroll`, and the rest of the crate | shared | all |

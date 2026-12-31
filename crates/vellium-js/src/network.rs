@@ -147,6 +147,7 @@ pub(crate) fn install(
     binding!("fetchStart", fetch_start);
     binding!("fetchCredit", fetch_credit);
     binding!("fetchCancel", cancel);
+    binding!("fileRead", file_read);
     binding!("socketOpen", socket_open);
     binding!("socketSend", socket_send);
     binding!("socketClose", socket_close);
@@ -226,7 +227,10 @@ pub(crate) fn next<'s>(scope: &mut PinScope<'s, '_>) -> Option<Local<'s, Value>>
         .local
         .pop_front()
         .or_else(|| net.incoming.try_recv().ok())?;
-    if matches!(event, Event::Close { .. } | Event::End) {
+    if matches!(
+        event,
+        Event::Close { .. } | Event::End | Event::Read(_) | Event::Unreadable(_)
+    ) {
         net.transport.cancel(id);
     }
     let (kind, payload) = match event {
@@ -250,6 +254,8 @@ pub(crate) fn next<'s>(scope: &mut PinScope<'s, '_>) -> Option<Local<'s, Value>>
             set(scope, value, "wasClean", clean.into())?;
             ("close", value.into())
         }
+        Event::Read(bytes) => ("read", bytes_value(scope, bytes)?),
+        Event::Unreadable(error) => ("unreadable", v8::String::new(scope, error.name())?.into()),
         Event::End => ("end", v8::null(scope).into()),
         Event::Error => ("error", v8::null(scope).into()),
     };
@@ -334,7 +340,7 @@ fn request(scope: &mut PinScope<'_, '_>, args: &FunctionCallbackArguments<'_>) -
         url,
         method,
         headers,
-        body: bytes(args.get(4)),
+        body: crate::files::blob_data(scope, args.get(4)),
         redirect,
         credentials: args.get(6).is_true(),
     })
@@ -372,7 +378,15 @@ fn fetch_start(
             network(scope).local.push_back((id, Event::Error));
             return;
         };
-        Some((blob.mime, blob.bytes.to_vec()))
+        if !blob.data.in_memory() {
+            let head = found(&request, blob.mime, blob.data.len());
+            network(scope).transport.answer(id, head, blob.data);
+            return;
+        }
+        let Ok(bytes) = blob.data.read_all() else {
+            return;
+        };
+        Some((blob.mime, bytes.to_vec()))
     } else {
         let net = network(scope);
         let (served, own) = (net.served, request.url.origin() == net.document.origin());
@@ -417,37 +431,41 @@ fn fetch_start(
         }
     };
     let net = network(scope);
-    let (status, status_text, headers, body) = match entry {
-        Some((mime, bytes)) => {
-            let length = bytes.len();
-            (
-                200,
-                "OK",
-                vec![
-                    ("content-type".into(), mime),
-                    ("content-length".into(), length.to_string()),
-                ],
-                if request.method == "GET" {
-                    bytes
-                } else {
-                    Vec::new()
-                },
-            )
+    let (response, body) = match entry {
+        Some((mime, bytes)) => (
+            found(&request, mime, bytes.len() as u64),
+            if request.method == "GET" {
+                bytes
+            } else {
+                Vec::new()
+            },
+        ),
+        None => {
+            let response = Response {
+                url: request.url.to_string(),
+                status: 404,
+                status_text: "Not Found".into(),
+                headers: Vec::new(),
+                redirected: false,
+            };
+            (response, Vec::new())
         }
-        None => (404, "Not Found", Vec::new(), Vec::new()),
     };
-    local_response(
-        net,
-        id,
-        Response {
-            url: request.url.to_string(),
-            status,
-            status_text: status_text.into(),
-            headers,
-            redirected: false,
-        },
-        body,
-    );
+    local_response(net, id, response, body);
+}
+
+/// The head of an answer from the pack or a `Blob`.
+fn found(request: &Request, mime: String, length: u64) -> Response {
+    Response {
+        url: request.url.to_string(),
+        status: 200,
+        status_text: "OK".into(),
+        headers: vec![
+            ("content-type".into(), mime),
+            ("content-length".into(), length.to_string()),
+        ],
+        redirected: false,
+    }
 }
 
 /// Whether the pack or the app's asset folder has what a page asks of its own
@@ -521,6 +539,22 @@ fn cancel(scope: &mut PinScope<'_, '_>, args: FunctionCallbackArguments<'_>, _: 
         net.local_bodies.remove(&id);
         net.local.retain(|(event_id, _)| id != *event_id);
         net.transport.cancel(id);
+    }
+}
+
+/// `(id, handle, start, end)`: answers with the bytes.
+fn file_read(
+    scope: &mut PinScope<'_, '_>,
+    args: FunctionCallbackArguments<'_>,
+    _: ReturnValue<'_>,
+) {
+    if let Some(id) = unsigned(args.get(0))
+        && let Some(file) = crate::files::file(scope, args.get(1))
+        && let Some(start) = args.get(2).number_value(scope)
+        && let Some(end) = args.get(3).number_value(scope)
+    {
+        let (start, end) = (start as u64, end as u64);
+        network(scope).transport.read_file(id, file, start, end);
     }
 }
 

@@ -211,6 +211,9 @@ pub(crate) enum DocumentOrigin {
     App,
 }
 
+/// The most that is read of a file of the user for an image.
+const MAX_IMAGE_BYTES: u64 = 512 * 1024 * 1024;
+
 pub(crate) fn document_location(pack: &Pack) -> Result<(Url, DocumentOrigin), HostError> {
     manifest_location(manifest(pack)?.as_ref())
 }
@@ -314,9 +317,12 @@ pub(crate) fn runner<'pack>(
     let registry = origins.blobs.for_document(&url);
     let engine_registry = registry.clone();
     let resolver: Arc<vellium_assets::BlobResolver> = Arc::new(move |url| {
-        engine_registry
-            .resolve(url)
-            .map(|asset| (asset.bytes, asset.mime))
+        let asset = engine_registry.resolve(url)?;
+        // A file this big is no image.
+        let bytes = (asset.data.len() < MAX_IMAGE_BYTES)
+            .then(|| asset.data.read_all().ok())
+            .flatten()?;
+        Some((bytes, asset.mime))
     });
     let image_demand = frame_demand.clone();
     // Use the same scrollbar profile for every document in the window.
