@@ -21,6 +21,7 @@ use core::unreachable;
 pub fn compute_leaf_layout<MeasureFunction>(
     inputs: LayoutInput,
     style: &impl CoreStyle,
+    scrollbars_in_border: Size<f32>,
     resolve_calc_value: impl Fn(CalcHandle, f32) -> f32,
     measure_function: MeasureFunction,
 ) -> LayoutOutput
@@ -36,6 +37,8 @@ where
     let padding_border = padding + border;
     let pb_sum = padding_border.sum_axes();
     let box_sizing_adjustment = if style.box_sizing() == BoxSizing::ContentBox { pb_sum } else { Size::ZERO };
+    // Vellium: a box can be smaller than the scrollbars in it.
+    let least_size = pb_sum - scrollbars_in_border;
 
     // Resolve node's preferred/min/max sizes (width/heights) against the available space (percentages resolve to pixel values)
     // For ContentSize mode, we pretend that the node has no size styles as these should be ignored.
@@ -100,7 +103,7 @@ where
         if let Size { width: Some(width), height: Some(height) } = node_size {
             let size = Size { width, height }
                 .maybe_clamp(node_min_size, node_max_size)
-                .maybe_max(padding_border.sum_axes().map(Some));
+                .maybe_max(least_size.map(Some));
             return LayoutOutput {
                 size,
                 #[cfg(feature = "content_size")]
@@ -154,7 +157,7 @@ where
         width: clamped_size.width,
         height: f32_max(clamped_size.height, aspect_ratio.map(|ratio| clamped_size.width / ratio).unwrap_or(0.0)),
     };
-    let size = size.maybe_max(padding_border.sum_axes().map(Some));
+    let size = size.maybe_max(least_size.map(Some));
 
     // A scroll container's own padding at the end of the content is part of its scrollable
     // overflow region, so it is included in the overflow rect. Boxes that are not scroll

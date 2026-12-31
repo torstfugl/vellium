@@ -451,8 +451,12 @@ impl BoxTree<'_> {
                     })
                 };
                 let [min, max] = [limit(style.min_size), limit(style.max_size)];
-                let mut output =
-                    taffy::compute_leaf_layout(input, style, resolve, |_, available| {
+                let mut output = taffy::compute_leaf_layout(
+                    input,
+                    style,
+                    Size::ZERO,
+                    resolve,
+                    |_, available| {
                         let known = Size {
                             width: constrained
                                 .width
@@ -469,7 +473,8 @@ impl BoxTree<'_> {
                             let size = crate::replaced_size(intrinsic, known);
                             crate::limited_size(size, known == Size::NONE, min, max)
                         }
-                    });
+                    },
+                );
                 // The content is as large as its box, whatever its own size.
                 output.scrollable_overflow_rect = taffy::ScrollableOverflow::ZERO;
                 output
@@ -553,13 +558,16 @@ impl BoxTree<'_> {
     /// is not size contained.
     fn size_contained(&mut self, id: Id, input: &LayoutInput) -> Option<Size<Option<f32>>> {
         // The paragraphs in a box have its style, but not its size.
-        if !matches!(
-            self[id].content,
-            Content::Container | Content::Replaced(..) | Content::Control(_)
-        ) {
-            return None;
-        }
-        let [inline, block] = crate::css::size_containment(self[id].css.as_deref()?);
+        let css = self[id].css.as_deref()?;
+        let [inline, block] = match &self[id].content {
+            Content::Container => crate::css::size_containment(css),
+            Content::Replaced(_) => crate::css::size_containment_of_atom(css),
+            // As in Chromium, fields keep the size that they have without text.
+            Content::Control(control) if !control.is_field() => {
+                crate::css::size_containment_of_atom(css)
+            }
+            _ => return None,
+        };
         // As in Chromium, a subgrid counts what is in it all the same.
         let inline = inline && self.subgrid(id).is_none();
         if !inline && !block {
@@ -567,6 +575,7 @@ impl BoxTree<'_> {
         }
         let calcs = Rc::clone(&self.calcs);
         let resolve = |handle, basis| calcs.resolve(handle, basis);
+        let bars = self.scrollbars_in_border(id);
         let empty = if self[id].style.display == Display::Grid
             && matches!(self[id].content, Content::Container)
         {
@@ -581,7 +590,7 @@ impl BoxTree<'_> {
             self[id].children = children;
             empty
         } else {
-            taffy::compute_leaf_layout(*input, &*self[id].style, resolve, |_, _| Size::ZERO)
+            taffy::compute_leaf_layout(*input, &*self[id].style, bars, resolve, |_, _| Size::ZERO)
         };
         Some(Size {
             width: input

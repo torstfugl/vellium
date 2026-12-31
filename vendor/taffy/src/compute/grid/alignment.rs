@@ -162,6 +162,8 @@ pub(super) fn align_and_position_item(
 
     let box_sizing_adjustment =
         if style.box_sizing() == BoxSizing::ContentBox { padding_border_size } else { Size::ZERO };
+    // Vellium: a box can be smaller than the scrollbars in it.
+    let padding_border_size = padding_border_size - tree.scrollbars_in_border(node);
 
     let size_style = fill_subgridded(style.size(), subgridded);
     let inherent_size = size_style

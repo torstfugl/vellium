@@ -472,6 +472,8 @@ impl GridItem {
         let padding_border_size = (padding + border).sum_axes();
         let box_sizing_adjustment =
             if self.box_sizing == BoxSizing::ContentBox { padding_border_size } else { Size::ZERO };
+        // Vellium: a box can be smaller than the scrollbars in it.
+        let padding_border_size = padding_border_size - tree.scrollbars_in_border(self.node);
         let inherent_size = self
             .size
             .maybe_resolve(grid_area_size, |val, basis| tree.calc(val, basis))
@@ -872,7 +874,11 @@ impl GridItem {
     ) -> f32 {
         let limits = tree.content_limits(self.node);
         let is_limited = axis == AbstractAxis::Block && (limits.min || limits.max);
-        if self.is_table || is_limited && !self.size.height.is_auto() {
+        let has_height = || {
+            let height = self.size.height.maybe_resolve(grid_area_size.height, |val, basis| tree.calc(val, basis));
+            height.is_some() || self.size.height.is_sizing_keyword()
+        };
+        if self.is_table || is_limited && has_height() {
             return self.min_content_contribution_cached(axis, tree, grid_area_size, grid_area_size);
         }
         let padding = self.padding.resolve_or_zero(grid_area_size.width, |val, basis| tree.calc(val, basis));
@@ -880,6 +886,8 @@ impl GridItem {
         let padding_border_size = (padding + border).sum_axes();
         let box_sizing_adjustment =
             if self.box_sizing == BoxSizing::ContentBox { padding_border_size } else { Size::ZERO };
+        // Vellium: a box can be smaller than the scrollbars in it.
+        let padding_border_size = padding_border_size - tree.scrollbars_in_border(self.node);
         self.size
             .maybe_resolve(grid_area_size, |val, basis| tree.calc(val, basis))
             .maybe_apply_aspect_ratio(self.aspect_ratio)
@@ -922,10 +930,8 @@ impl GridItem {
                 if is_limited && limits.min {
                     return Some(padding_border_size.height);
                 }
-                // Vellium: what a scroll container has around its content still counts, but its scrollbars do not.
                 let content = self.overflow.get(axis).maybe_into_automatic_min_size()?;
-                let around = padding_border_size - tree.scrollbars_in_border(self.node);
-                Some(content + around.get(axis))
+                Some(content + padding_border_size.get(axis))
             })
             .unwrap_or_else(|| {
                 // Automatic minimum size. See https://www.w3.org/TR/css-grid-1/#min-size-auto

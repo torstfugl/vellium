@@ -1685,6 +1685,7 @@ impl BoxTree<'_> {
         let mut output = taffy::compute_leaf_layout(
             input,
             &*style,
+            Size::ZERO,
             |handle, basis| calcs.resolve(handle, basis),
             |_, available| {
                 let result = self.format_lines(id, input, available, block.as_deref_mut());

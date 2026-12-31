@@ -33,6 +33,9 @@ use crate::{
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
+/// The size of a scrollbar that has no room, which tells it from none.
+const LEAST: f32 = 1.0 / 1024.0;
+
 fn constrained_size(
     size: &CssSize,
     min: &CssSize,
@@ -238,6 +241,7 @@ struct Candidate {
     custom: bool,
     id: Id,
     border: taffy::Rect<LengthPercentage>,
+    box_sizing: BoxSizing,
     vertical: f32,
     horizontal: f32,
     both_edges: bool,
@@ -299,6 +303,7 @@ impl Candidate {
                 stable,
                 overflow: [x, y],
                 border: node.style.border,
+                box_sizing: node.style.box_sizing,
                 vertical,
                 horizontal,
                 both_edges: css
@@ -349,8 +354,21 @@ impl Candidate {
             || self.stable && y.is_scrollable()
             || y == Overflow::Auto && (kept[1] || taller);
         let horizontal = x == Overflow::Scroll || x == Overflow::Auto && (kept[0] || wider);
-        let rtl = is_rtl(node);
+        // What the border and the padding leave of the box, and which scrollbars
+        // the box had room for when it got that size.
         let reserved = node.gutter;
+        let padding = layout.padding.sum_axes();
+        let room_x = port.width - padding.width + reserved.left + reserved.right;
+        let room_y = port.height - padding.height + reserved.bottom;
+        let had = axes(reserved).map(|had| had && measure);
+        // As in Chromium, a scrollbar that is larger than the box brings the
+        // other one with it.
+        let scrolls = y == Overflow::Scroll || y == Overflow::Auto && (kept[1] || taller);
+        let vertical =
+            vertical || y == Overflow::Auto && horizontal && had[0] && room_y < self.horizontal;
+        let horizontal =
+            horizontal || x == Overflow::Auto && scrolls && had[1] && room_x < self.vertical;
+        let rtl = is_rtl(node);
         let mut edges = Edges::default();
         if vertical {
             if rtl || self.both_edges {
@@ -363,27 +381,6 @@ impl Candidate {
         if horizontal {
             edges.bottom = self.horizontal;
         }
-        // A specified box can be narrower than its scrollbar. Preserve its
-        // authored padding and share any remaining inline space between gutters.
-        // Out of flow, percentages are of the padding box around it.
-        let absolute = matches!(
-            node.style.position,
-            taffy::Position::Absolute | taffy::Position::Fixed
-        );
-        let around = node.containing.filter(|_| absolute).or(node.parent);
-        let anchored = node.anchored.as_ref().and_then(|anchored| anchored.area);
-        let basis = around.filter(|_| measure).map(|around| {
-            if let Some(area) = anchored {
-                return area;
-            }
-            let l = &tree[around].layout;
-            let padding = if absolute {
-                taffy::Size::ZERO
-            } else {
-                l.padding.sum_axes()
-            };
-            l.size - padding - l.border.sum_axes()
-        });
         let Some(css) = &node.css else {
             let Size { width, height } = viewport;
             let inline = width / if self.both_edges { 2.0 } else { 1.0 };
@@ -392,44 +389,54 @@ impl Candidate {
             edges.bottom = edges.bottom.min(height);
             return edges;
         };
+        // A box can be smaller than its scrollbars. They get what its border
+        // leaves then, and as in Chromium its padding only from the width. Two
+        // at the sides share it.
+        let resolve = |handle, basis| tree.calcs.resolve(handle, basis);
+        let around = self.border.resolve_or_zero(None, resolve).sum_axes();
+        let inside = node.style.padding.resolve_or_zero(None, resolve).sum_axes();
         let pos = css.get_position();
-        let extra = if node.style.box_sizing == BoxSizing::BorderBox {
-            let resolve = |handle, basis| tree.calcs.resolve(handle, basis);
-            let inline = basis.map(|size| size.width);
-            node.style
-                .padding
-                .resolve_or_zero(inline, resolve)
-                .sum_axes()
-                + self.border.resolve_or_zero(inline, resolve).sum_axes()
+        let is_border_box = node.style.box_sizing == BoxSizing::BorderBox;
+        // One that comes has its full size at first, as the box can grow with
+        // it, but none in a box without any.
+        let limit_x = if had[1] {
+            room_x.max(LEAST)
+        } else if measure && room_x + padding.width <= 0.0 {
+            0.0
         } else {
-            taffy::Size::ZERO
+            let width = constrained_size(
+                &pos.width,
+                &pos.min_width,
+                &pos.max_width,
+                None,
+                f32::INFINITY,
+            );
+            width
+                - if is_border_box {
+                    around.width + inside.width
+                } else {
+                    0.0
+                }
         };
-        // A flexible item may receive more space than its specified size. What
-        // is left of a box that its scrollbars fill can be a rounding error.
-        let content = port - layout.padding.sum_axes();
-        let allocated = |free, reserved| {
-            if measure && free > 0.001 {
-                free + reserved
-            } else {
-                0.0
-            }
+        let limit_y = if had[0] {
+            (room_y + padding.height).max(LEAST)
+        } else if measure && room_y + padding.height <= 0.0 {
+            0.0
+        } else {
+            let height = constrained_size(
+                &pos.height,
+                &pos.min_height,
+                &pos.max_height,
+                None,
+                f32::INFINITY,
+            );
+            height
+                + if is_border_box {
+                    -around.height
+                } else {
+                    inside.height
+                }
         };
-        let limit_x = constrained_size(
-            &pos.width,
-            &pos.min_width,
-            &pos.max_width,
-            basis.map(|size| size.width),
-            f32::INFINITY,
-        ) - extra.width;
-        let limit_y = constrained_size(
-            &pos.height,
-            &pos.min_height,
-            &pos.max_height,
-            basis.map(|size| size.height),
-            f32::INFINITY,
-        ) - extra.height;
-        let limit_x = limit_x.max(allocated(content.width, reserved.left + reserved.right));
-        let limit_y = limit_y.max(allocated(content.height, reserved.bottom));
         let per_edge = limit_x.max(0.0) / if self.both_edges { 2.0 } else { 1.0 };
         edges.left = edges.left.min(per_edge);
         edges.right = edges.right.min(per_edge);
@@ -491,11 +498,27 @@ impl Candidate {
         style.border.left = add(self.border.left, edges.left);
         style.border.right = add(self.border.right, edges.right);
         style.border.bottom = add(self.border.bottom, edges.bottom);
-        if style.box_sizing == BoxSizing::BorderBox {
+        if self.box_sizing == BoxSizing::BorderBox {
             return;
         }
         let pos = node.css.as_ref().unwrap().get_position();
         let calcs = Rc::get_mut(&mut tree.calcs).expect("between layout passes");
+        // Taffy takes `aspect-ratio` of the size without the scrollbars. If
+        // there is nothing else around the content, that of the whole box is the
+        // one it should take.
+        let is_zero = |side: LengthPercentage| side == LengthPercentage::length(0.0);
+        let bare = style.aspect_ratio.is_some()
+            && [self.border, style.padding].iter().all(|sides| {
+                [sides.left, sides.right, sides.top, sides.bottom]
+                    .into_iter()
+                    .all(is_zero)
+            });
+        style.box_sizing = if bare {
+            BoxSizing::BorderBox
+        } else {
+            BoxSizing::ContentBox
+        };
+        let edges = if bare { Edges::default() } else { edges };
         let width = edges.left + edges.right;
         let height = edges.bottom;
         for (dimension, min_size, max_size, size, min, max, gutter) in [

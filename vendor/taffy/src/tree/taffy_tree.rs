@@ -994,7 +994,7 @@ impl<NodeContext> TaffyTree<NodeContext> {
     /// Updates the stored layout of the provided `node` and its children
     pub fn compute_layout(&mut self, node: NodeId, available_space: Size<AvailableSpace>) -> Result<(), TaffyError> {
         self.compute_layout_with_measure(node, available_space, |inputs, _, _, style| {
-            compute_leaf_layout(inputs, style, |_, _| 0.0, |_, _| Size::ZERO)
+            compute_leaf_layout(inputs, style, Size::ZERO, |_, _| 0.0, |_, _| Size::ZERO)
         })
     }
 
@@ -1009,7 +1009,7 @@ impl<NodeContext> TaffyTree<NodeContext> {
     pub(crate) fn as_layout_tree(&mut self) -> impl LayoutPartialTree + CacheTree + '_ {
         TaffyView {
             taffy: self,
-            measure_function: |inputs, _, _, style| compute_leaf_layout(inputs, style, |_, _| 0.0, |_, _| Size::ZERO),
+            measure_function: |inputs, _, _, style| compute_leaf_layout(inputs, style, Size::ZERO, |_, _| 0.0, |_, _| Size::ZERO),
         }
     }
 }
@@ -1031,6 +1031,7 @@ mod tests {
         compute_leaf_layout(
             inputs,
             style,
+            Size::ZERO,
             |_, _| 0.0,
             |known_dimensions, _available_space| {
                 known_dimensions.unwrap_or(node_context.cloned().unwrap_or(Size::ZERO))

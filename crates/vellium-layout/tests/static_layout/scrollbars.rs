@@ -206,10 +206,11 @@ fn standard_overrides_and_small_boxes_bound_the_used_gutter() {
             let g = find(tree, node).scroll.as_deref().unwrap().gutter;
             assert_eq!((g.right, g.bottom), (px, px));
         }
+        // As in Chromium, padding gives way to the scrollbar below it only.
         for (node, width, height) in [(tiny, 11.0, 10.0), (rel, 5.0, 4.0)] {
             let f = find(tree, node);
             let g = f.scroll.as_deref().unwrap().gutter;
-            assert_eq!((g.right, g.bottom), (5.0, 4.0));
+            assert_eq!((g.right, g.bottom), (5.0, height));
             assert_eq!(
                 (f.border_box.size.width, f.border_box.size.height),
                 (width, height)

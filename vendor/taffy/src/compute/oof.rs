@@ -611,6 +611,8 @@ pub(crate) fn layout_oof_box<Tree: LayoutContainingBlock>(
     let padding_border_sum = (padding + border).sum_axes();
     let box_sizing_adjustment =
         if child_style.box_sizing() == BoxSizing::ContentBox { padding_border_sum } else { Size::ZERO };
+    // Vellium: a box can be smaller than the scrollbars in it.
+    let padding_border_sum = padding_border_sum - tree.scrollbars_in_border(candidate.node);
 
     // Resolve inset
     let left = child_style.inset().left.maybe_resolve(area_width, |val, basis| tree.calc(val, basis));

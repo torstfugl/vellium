@@ -105,11 +105,9 @@ fn compute_container_constants<Tree: LayoutGridContainer>(
     style: &Tree::GridContainerStyle<'_>,
     inputs: LayoutInput,
     around: Option<&Subgrid<Tree::CustomIdent>>,
-    percentage_height: Option<f32>,
+    scrollbars_in_border: Size<f32>,
 ) -> GridContainerConstants {
-    let LayoutInput { mut known_dimensions, parent_size, available_space, .. } = inputs;
-    // Vellium: a grid that is measured for its content still shares out the height that it would have.
-    known_dimensions.height = known_dimensions.height.or(percentage_height);
+    let LayoutInput { known_dimensions, parent_size, available_space, .. } = inputs;
 
     let direction = style.direction();
     let contain = style.contain();
@@ -124,6 +122,8 @@ fn compute_container_constants<Tree: LayoutGridContainer>(
     let padding_border_size = padding_border.sum_axes();
     let box_sizing_adjustment =
         if style.box_sizing() == BoxSizing::ContentBox { padding_border_size } else { Size::ZERO };
+    // Vellium: a box can be smaller than the scrollbars in it.
+    let padding_border_size = padding_border_size - scrollbars_in_border;
 
     let min_size = style
         .min_size()
@@ -614,6 +614,19 @@ fn align_columns(constants: &GridContainerConstants, columns: &mut [GridTrack], 
     );
 }
 
+/// Aligns the rows in the content box
+fn align_rows(constants: &GridContainerConstants, rows: &mut [GridTrack], content_height: f32) {
+    let &GridContainerConstants { padding, border, align_content, .. } = constants;
+    align_tracks(
+        content_height,
+        Line { start: padding.top, end: padding.bottom },
+        Line { start: border.top, end: border.bottom },
+        rows,
+        align_content,
+        false,
+    );
+}
+
 /// Grid layout algorithm
 /// This consists of a few phases:
 ///   - Resolving the explicit grid
@@ -623,15 +636,19 @@ fn align_columns(constants: &GridContainerConstants, columns: &mut [GridTrack], 
 pub fn compute_grid_layout<Tree: LayoutGridContainer>(
     tree: &mut Tree,
     node: NodeId,
-    inputs: LayoutInput,
+    mut inputs: LayoutInput,
 ) -> LayoutOutput {
+    // Vellium: a grid shares out and aligns in the height that it would have without the limits that its
+    // content gives, and is only as high as those say.
+    let percentage_height = tree.percentage_height(node);
+    let limited_height = inputs.known_dimensions.height.filter(|_| percentage_height.is_some());
+    let measures_content = percentage_height.is_some() && limited_height.is_none();
+    inputs.known_dimensions.height = percentage_height.or(inputs.known_dimensions.height);
     let LayoutInput { known_dimensions, run_mode, .. } = inputs;
 
     let around = tree.subgrid(node);
-    let percentage_height = tree.percentage_height(node);
-    let measures_content = percentage_height.is_some() && known_dimensions.height.is_none();
     let style = tree.get_grid_container_style(node);
-    let constants = compute_container_constants(tree, &style, inputs, around.as_deref(), percentage_height);
+    let constants = compute_container_constants(tree, &style, inputs, around.as_deref(), tree.scrollbars_in_border(node));
     let GridContainerConstants {
         direction,
         contain,
@@ -646,7 +663,6 @@ pub fn compute_grid_layout<Tree: LayoutGridContainer>(
         #[cfg(feature = "content_size")]
         is_scroll_container,
         content_box_inset,
-        align_content,
         align_items,
         justify_items,
         outer_node_size,
@@ -662,6 +678,7 @@ pub fn compute_grid_layout<Tree: LayoutGridContainer>(
     // is ComputeSize (and thus the container's size is all that we're interested in)
     if run_mode == RunMode::ComputeSize {
         if let (Size { width: Some(width), height: Some(height) }, false) = (outer_node_size, measures_content) {
+            let height = limited_height.unwrap_or(height);
             return LayoutOutput::from_outer_size(Size { width, height });
         }
 
@@ -726,6 +743,14 @@ pub fn compute_grid_layout<Tree: LayoutGridContainer>(
 
     // If only the container's size has been requested
     if run_mode == RunMode::ComputeSize {
+        if measures_content {
+            align_rows(&constants, &mut grid.rows, container_content_box.height);
+            // Every other one is a gutter.
+            let mut rows = grid.rows.iter().skip(1).step_by(2);
+            let ends = rows.next().map(|first| (first, rows.last().unwrap_or(first)));
+            let height = ends.map_or(0.0, |(first, last)| last.offset + last.base_size - first.offset);
+            container_border_box.height = height + content_box_inset.vertical_axis_sum();
+        }
         return LayoutOutput::from_outer_size(container_border_box);
     }
 
@@ -886,14 +911,10 @@ pub fn compute_grid_layout<Tree: LayoutGridContainer>(
     }
     // Align rows
     if !grid.has_placed(AbsoluteAxis::Vertical) {
-        align_tracks(
-            container_content_box.get(AbstractAxis::Block),
-            Line { start: padding.top, end: padding.bottom },
-            Line { start: border.top, end: border.bottom },
-            &mut grid.rows,
-            align_content,
-            false,
-        );
+        align_rows(&constants, &mut grid.rows, container_content_box.height);
+    }
+    if let Some(height) = limited_height {
+        container_border_box.height = f32_max(height, padding_border_size.height);
     }
     if !grid.inner.is_empty() {
         share_tracks(tree, &grid, InBothAbsAxis { horizontal: true, vertical: true }, inner_node_size);

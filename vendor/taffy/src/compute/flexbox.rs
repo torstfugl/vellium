@@ -67,6 +67,8 @@ struct FlexItem {
     contain: Contain,
     /// The width of the scrollbars (if it has any)
     scrollbar_width: f32,
+    /// Vellium: the part of the border that is there for scrollbars
+    scrollbars_in_border: Size<f32>,
     /// The flex shrink style of the item
     flex_shrink: f32,
     /// The flex grow style of the item
@@ -135,6 +137,11 @@ impl FlexItem {
     /// The size that the item's size styles exclude: padding + border for `box-sizing: content-box`, otherwise zero
     fn box_sizing_adjustment(&self, style: &impl CoreStyle) -> Size<f32> {
         if style.box_sizing() == BoxSizing::ContentBox { (self.padding + self.border).sum_axes() } else { Size::ZERO }
+    }
+
+    /// The least size of the item. Vellium: its scrollbars do not count.
+    fn padding_border_sum(&self) -> Size<f32> {
+        (self.padding + self.border).sum_axes() - self.scrollbars_in_border
     }
 
     /// Vellium: whether the item gets its height from the row, but its content can change it
@@ -210,6 +217,8 @@ struct AlgoConstants {
     content_box_inset: Rect<f32>,
     /// The border and scrollbar gutters surrounding the padding box.
     padding_box_inset: Rect<f32>,
+    /// Vellium: the part of the border that is there for scrollbars
+    scrollbars_in_border: Size<f32>,
     /// The resolved padding used for scrollable overflow contributions.
     #[cfg(feature = "content_size")]
     padding: Rect<f32>,
@@ -290,6 +299,8 @@ pub fn compute_flexbox_layout(
     let padding_border_sum = padding.sum_axes() + border.sum_axes();
     let box_sizing_adjustment =
         if style.box_sizing() == BoxSizing::ContentBox { padding_border_sum } else { Size::ZERO };
+    // Vellium: a box can be smaller than the scrollbars in it.
+    let padding_border_sum = padding_border_sum - tree.scrollbars_in_border(node);
 
     let min_size = style
         .min_size()
@@ -382,6 +393,7 @@ fn compute_preliminary(tree: &mut impl LayoutFlexboxContainer, node: NodeId, inp
         parent_size,
         available_space,
         tree.percentage_height(node),
+        tree.scrollbars_in_border(node),
     );
 
     // A container with no children has no flex items or lines, so its size follows directly
@@ -694,6 +706,7 @@ fn compute_constants(
     parent_size: Size<Option<f32>>,
     available_space: Size<AvailableSpace>,
     percentage_height: Option<f32>,
+    scrollbars_in_border: Size<f32>,
 ) -> AlgoConstants {
     let dir = style.flex_direction();
     let is_row = dir.is_row();
@@ -803,6 +816,7 @@ fn compute_constants(
         gap,
         content_box_inset,
         padding_box_inset,
+        scrollbars_in_border,
         #[cfg(feature = "content_size")]
         padding,
         scrollbar_gutter,
@@ -901,6 +915,7 @@ fn generate_anonymous_flex_items(
                 is_table: child_style.is_table(),
                 compressed_width: child_style
                     .compressed_width((padding + border).horizontal_axis_sum(), |val, basis| tree.calc(val, basis)),
+                scrollbars_in_border: tree.scrollbars_in_border(child),
                 content_limits: tree.content_limits(child),
                 unlimited_height: None,
                 order: index as u32,
@@ -1286,7 +1301,7 @@ fn determine_flex_base_size(
         // TODO: resolve spec violation
         // Spec: https://www.w3.org/TR/css-flexbox-1/#intrinsic-item-contributions
         // Spec: https://www.w3.org/TR/css-flexbox-1/#change-2016-max-contribution
-        let padding_border_sum = child.padding.main_axis_sum(constants.dir) + child.border.main_axis_sum(constants.dir);
+        let padding_border_sum = child.padding_border_sum().main(constants.dir);
         child.flex_basis = child.flex_basis.max(padding_border_sum);
 
         // The hypothetical main size is the item’s flex base size clamped according to its
@@ -1294,7 +1309,7 @@ fn determine_flex_base_size(
 
         child.inner_flex_basis = child.flex_basis - padding_border_sum;
 
-        let padding_border_axes_sums = (child.padding + child.border).sum_axes().map(Some);
+        let padding_border_axes_sums = child.padding_border_sum().map(Some);
 
         if child.is_table && constants.is_column {
             hold_table_height(
@@ -1390,6 +1405,8 @@ fn collect_flex_lines<'a>(
         lines.push(FlexLine { items: flex_items.as_mut_slice(), cross_size: 0.0, offset_cross: 0.0 });
         lines
     } else {
+        // Vellium: a height that comes from the content does not change where the lines of a column end.
+        let line_length = constants.percentage_height.filter(|_| constants.is_column).map(AvailableSpace::Definite);
         let main_axis_available_space = match constants.max_size.main(constants.dir) {
             Some(max_size) => AvailableSpace::Definite({
                 let available = available_space.main(constants.dir).into_option().unwrap_or(max_size);
@@ -1410,7 +1427,7 @@ fn collect_flex_lines<'a>(
             None => available_space.main(constants.dir),
         };
 
-        match main_axis_available_space {
+        match line_length.unwrap_or(main_axis_available_space) {
             // If we're sizing under a max-content constraint then the flex items will never wrap
             // (at least for now - future extensions to the CSS spec may add provisions for forced wrap points)
             AvailableSpace::MaxContent => {
@@ -1588,8 +1605,10 @@ fn determine_container_main_size(
             AvailableSpace::Definite(main_axis_available_space) => {
                 let main_axis_gap = constants.gap.main(constants.dir);
                 let item_main_length = |child: &FlexItem| {
-                    let padding_border_sum = (child.padding + child.border).main_axis_sum(constants.dir);
-                    (child.flex_basis.maybe_max(child.min_size.main(constants.dir))
+                    let padding_border_sum = child.padding_border_sum().main(constants.dir);
+                    (child
+                        .flex_basis
+                        .maybe_clamp(child.min_size.main(constants.dir), child.max_size.main(constants.dir))
                         + child.margin.main_axis_sum(constants.dir))
                     .max(padding_border_sum)
                 };
@@ -1650,7 +1669,7 @@ fn determine_container_main_size(
                             .items
                             .iter()
                             .map(|child| {
-                                let padding_border_sum = (child.padding + child.border).main_axis_sum(constants.dir);
+                                let padding_border_sum = child.padding_border_sum().main(constants.dir);
                                 // Vellium: an item is as wide here as its size or its content says,
                                 // whatever it starts to flex from.
                                 let size = child.size.main(constants.dir).unwrap_or(child.flex_basis);
@@ -2122,7 +2141,7 @@ fn determine_hypothetical_cross_size(
     let line_cross_size_is_known = !constants.is_wrap && node_size.cross(constants.dir).is_some();
 
     for child in line.items.iter_mut() {
-        let padding_border_sum = (child.padding + child.border).cross_axis_sum(constants.dir);
+        let padding_border_sum = child.padding_border_sum().cross(constants.dir);
 
         if child.is_table && constants.is_row {
             hold_table_height(
@@ -2346,7 +2365,11 @@ fn calculate_cross_size(flex_lines: &mut [FlexLine], node_size: Size<Option<f32>
                 .map(|child| {
                     // Vellium: an item that stretches has the height that the row would have.
                     if let Some(height) = stretched_height.filter(|_| child.is_stretched(constants.dir)) {
-                        height
+                        let margin = child.margin.vertical_axis_sum();
+                        let inner = (height - margin).maybe_clamp(child.min_size.height, child.max_size.height);
+                        let content = child.hypothetical_inner_size.height;
+                        let inner = if child.content_limits.max { inner.min(content) } else { inner };
+                        margin + if child.content_limits.min { inner.max(content) } else { inner }
                     } else if child.participates_in_baseline_alignment(constants.dir) {
                         max_baseline - child.baseline + child.hypothetical_outer_size.cross(constants.dir)
                     } else {
@@ -2735,7 +2758,7 @@ fn determine_container_cross_size(
         .cross(constants.dir)
         .unwrap_or(total_line_cross_size + total_cross_axis_gap + padding_border_sum)
         .maybe_clamp(min_cross_size, max_cross_size)
-        .max(padding_border_sum - cross_scrollbar_gutter);
+        .max(padding_border_sum - cross_scrollbar_gutter - constants.scrollbars_in_border.cross(constants.dir));
     let inner_container_size = f32_max(outer_container_size - padding_border_sum, 0.0);
 
     constants.container_size.set_cross(constants.dir, outer_container_size);

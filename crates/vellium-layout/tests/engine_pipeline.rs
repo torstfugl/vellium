@@ -111,6 +111,7 @@ fn lays_out_a_journal_document_at_800_by_600() {
             taffy::compute_leaf_layout(
                 inputs,
                 style,
+                Size::ZERO,
                 |_, _| unreachable!("fixture has no calc()"),
                 |known, space| {
                     let Some(text) = context else {

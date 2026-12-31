@@ -592,7 +592,7 @@ fn items_of_subgrid<Tree: LayoutGridContainer>(
     };
     let around = tree.subgrid(node);
     let style = tree.get_grid_container_style(node);
-    let constants = compute_container_constants(tree, &style, input, around.as_deref(), None);
+    let constants = compute_container_constants(tree, &style, input, around.as_deref(), tree.scrollbars_in_border(node));
     let mut grid = set_up_grid(tree, node, &style, &constants, around);
     drop(style);
     let mut inner_node_size = constants.inner_node_size;

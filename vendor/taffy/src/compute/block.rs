@@ -509,6 +509,8 @@ pub fn compute_block_layout(
     let padding_border_size = (padding + border).sum_axes();
     let box_sizing_adjustment =
         if style.box_sizing() == BoxSizing::ContentBox { padding_border_size } else { Size::ZERO };
+    // Vellium: a box can be smaller than the scrollbars in it.
+    let padding_border_size = padding_border_size - tree.scrollbars_in_border(node_id);
 
     let min_size = style
         .min_size()
@@ -667,6 +669,7 @@ fn compute_inner(
 
     let box_sizing_adjustment =
         if style.box_sizing() == BoxSizing::ContentBox { padding_border_size } else { Size::ZERO };
+    let padding_border_size = padding_border_size - tree.scrollbars_in_border(node_id);
     let size = style
         .size()
         .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
@@ -728,8 +731,10 @@ fn compute_inner(
     };
     let own_margins_collapse_with_children = Line {
         start: children_margins_adjoin_own_edges.start,
-        // Vellium: a height that comes from the content has no such margin in it.
-        end: children_margins_adjoin_own_edges.end && (size.height.is_none() || measures_content),
+        // Vellium: a height that comes from the content has no such margin in it, but one by the ratio has.
+        end: children_margins_adjoin_own_edges.end
+            && (measures_content
+                || size.height.is_none() && !(aspect_ratio.is_some() && known_dimensions.height.is_some())),
     };
     let has_styles_preventing_being_collapsed_through = !style.is_block()
         || block_ctx.is_bfc_root()
@@ -1150,7 +1155,7 @@ fn generate_item_list(
                 margin: child_style.margin(),
                 padding,
                 border,
-                padding_border_sum: pb_sum,
+                padding_border_sum: pb_sum - tree.scrollbars_in_border(child_node_id),
 
                 // Fields to be computed later (for now we initialise with dummy values)
                 computed_size: Size::zero(),

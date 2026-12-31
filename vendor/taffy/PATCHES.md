@@ -79,8 +79,7 @@ with `Vellium:` marks it. The tests are in
   once it is known. The baseline of a grid is that of its first item in the order of
   the grid.
 - `grid_item.rs`: the automatic minimum size of a scroll container is its padding and
-  border, without the part that `scrollbars_in_border` in `traits.rs` says is there for
-  its scrollbars.
+  border.
 - `block.rs`, `flexbox.rs`, `grid_item.rs`, `style/mod.rs`: `compressed_width` gives the least
   width of a field or an image with a percentage of an unknown width, as in Chromium. It
   counts in flex containers and in `min-content` tracks too.
@@ -117,3 +116,5 @@ with `Vellium:` marks it. The tests are in
 - `block.rs`: a block without a height that is only measured lets its margins collapse
   through it. The last margin in a block whose height comes from `aspect-ratio` stays in
   it.
+- `block.rs`, `flexbox.rs`, `leaf.rs`, `oof.rs`, `grid/`: a box is never smaller than its
+  padding and border, but it can be smaller than its scrollbars (`scrollbars_in_border`).

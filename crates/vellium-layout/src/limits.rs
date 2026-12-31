@@ -414,6 +414,10 @@ impl BoxTree<'_> {
         };
         let min = own(style.min_size.maybe_resolve(input.parent_size, resolve));
         let max = own(style.max_size.maybe_resolve(input.parent_size, resolve));
+        // What stretches to a line or its containing block has that height already.
+        if limits.stretches.min.height && min.height.is_none() && known.height.is_some() {
+            return false;
+        }
         let mut width = known.width.or(asked.width.filter(|_| inherent));
         let replaced = match &node.content {
             Content::Replaced(replaced) => Some(replaced.0),

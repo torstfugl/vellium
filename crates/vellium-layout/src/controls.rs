@@ -566,8 +566,9 @@ pub(crate) fn compute(tree: &mut BoxTree<'_>, id: Id, input: LayoutInput) -> Lay
     }
     let calcs = tree.calcs.clone();
     let resolve = |handle, basis| calcs.resolve(handle, basis);
+    let bars = tree.scrollbars_in_border(id);
     let style = &*tree[id].style;
-    let mut output = taffy::compute_leaf_layout(input, style, resolve, |_, _| intrinsic);
+    let mut output = taffy::compute_leaf_layout(input, style, bars, resolve, |_, _| intrinsic);
     let Some(metrics) = metrics else {
         // A checkbox stands on the line with its border box, not with its margin.
         if native {
@@ -717,6 +718,11 @@ pub(crate) fn compute(tree: &mut BoxTree<'_>, id: Id, input: LayoutInput) -> Lay
 }
 
 impl Control {
+    /// Whether it has the size of a field or a mark, and not of what is in it.
+    pub(crate) fn is_field(&self) -> bool {
+        !matches!(self.kind, Kind::InputButton | Kind::Menu | Kind::List)
+    }
+
     pub(crate) fn set_textarea_gutter(
         &mut self,
         css: &Css,

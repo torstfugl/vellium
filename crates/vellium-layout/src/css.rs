@@ -217,13 +217,19 @@ pub(crate) fn is_size_container(style: &stylo::ComputedValues) -> bool {
 /// (<https://drafts.csswg.org/css-contain-2/#containment-size>).
 pub(crate) fn size_containment(style: &stylo::ComputedValues) -> [bool; 2] {
     let display = style.get_box().display;
-    let contain = effective_contain(style);
     if display.outside() == stylo::DisplayOutside::InternalTable
         || (display.outside() == stylo::DisplayOutside::Inline
             && display.inside() == stylo::DisplayInside::Flow)
     {
         return [false; 2];
     }
+    size_containment_of_atom(style)
+}
+
+/// The same for a replaced element or a form control, which is atomic whatever
+/// its `display`.
+pub(crate) fn size_containment_of_atom(style: &stylo::ComputedValues) -> [bool; 2] {
+    let contain = effective_contain(style);
     let size = contain.contains(stylo::Contain::SIZE);
     [size || contain.contains(stylo::Contain::INLINE_SIZE), size]
 }

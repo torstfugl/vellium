@@ -443,6 +443,11 @@ fn legends_stand_on_the_border_of_a_fieldset() {
 }
 
 #[test]
+fn boxes_can_be_smaller_than_their_scrollbars() {
+    check_cases(include_str!("tight.jsonl"));
+}
+
+#[test]
 fn controls_and_boxes_stand_on_lines_as_in_chromium() {
     check_cases(include_str!("controls.jsonl"));
 }

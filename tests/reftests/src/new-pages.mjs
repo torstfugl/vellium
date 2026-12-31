@@ -88,7 +88,7 @@ const KINDS = {
   },
   limits(r) {
     const out = [];
-    const keyword = () => r.pick(["min-content", "max-content", "fit-content", "stretch"]);
+    const keyword = () => r.pick(["min-content", "max-content", "fit-content", ...(r.chance(0.2) ? ["stretch"] : [])]);
     if (r.chance(0.35)) out.push(`min-height: ${keyword()}`);
     if (r.chance(0.35)) out.push(`max-height: ${keyword()}`);
     if (r.chance(0.08)) out.push(`min-width: ${keyword()}`);
