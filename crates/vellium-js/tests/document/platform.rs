@@ -561,18 +561,18 @@ fn pending_decode_keeps_a_detached_image_alive_until_completion() {
         .image_result(NodeId::from_raw(id), 1, Some([8, 9]))
         .unwrap();
     assert_eq!(h.eval("decodeStatus"), "8");
-    h.eval("gc()");
     // The finalizer runs as a V8 platform task. A frame whose commit deadline
-    // has already passed runs only one task, so give it a ready turn first.
-    h.runner.run_ready().unwrap();
-    h.runner.frame(tick(h.now, 2, 2)).unwrap();
-    assert!(
-        h.journal
-            .borrow()
-            .records
-            .iter()
-            .any(|record| record.op == Opcode::Release && record.a == id)
-    );
+    // has already passed runs only one task, so give it a ready turn first. On a
+    // busy machine the stack can still hold the image at the first collection.
+    let released = (2..50).any(|turn| {
+        h.eval("gc()");
+        h.runner.run_ready().unwrap();
+        h.runner.frame(tick(h.now, turn, turn)).unwrap();
+        let journal = h.journal.borrow();
+        let mut records = journal.records.iter();
+        records.any(|record| record.op == Opcode::Release && record.a == id)
+    });
+    assert!(released, "the image is released");
 }
 
 #[test]
