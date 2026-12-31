@@ -445,3 +445,12 @@ style sheet, and Chromium gives them back as written.
 In `bloom.rs`, `StyleBloom::rebuild_in` fills the filter of ancestors only up to a
 given element. The embedding styles the copies that an SVG `use` element shows
 with it, whose selectors do not see what is around the copied element.
+
+## Match only what a flipped media query reaches
+
+Upstream candidate. When the size of the viewport gave a media query another
+answer, every element was matched again. `Stylist::media_features_changed` in
+`stylist.rs` rebuilds the rules as before, but collects invalidations for the
+style rules in the `@media` rules and sheets that flipped, as for sheets that come
+or go. Other rules in one, such as `@layer` or `@font-face`, and `@import` still
+have the whole document matched again.

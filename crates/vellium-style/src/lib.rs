@@ -92,6 +92,9 @@ pub struct Cascade<'a> {
     device_changed: bool,
     /// The viewport has another size, which no more than its units show.
     viewport_resized: bool,
+    /// Media queries have other answers for that size, which reach only what
+    /// their rules match.
+    media_flipped: bool,
     preferences: media::Preferences,
     preferences_changed: bool,
     font_metrics: Option<MetricsProvider>,
@@ -273,6 +276,7 @@ impl<'a> Cascade<'a> {
                 reported: HashSet::new(),
                 device_changed: false,
                 viewport_resized: false,
+                media_flipped: false,
                 preferences: Default::default(),
                 preferences_changed: false,
                 font_metrics: None,
@@ -295,7 +299,13 @@ impl<'a> Cascade<'a> {
         let shadows_changed = read
             .as_ref()
             .is_some_and(|read| read.shadows != self.shadow_sources);
-        if self.device_changed || sheets_changed || shadows_changed || self.preferences_changed {
+        let media_flipped = std::mem::take(&mut self.media_flipped);
+        if self.device_changed
+            || sheets_changed
+            || shadows_changed
+            || self.preferences_changed
+            || media_flipped
+        {
             let everything = shadows_changed || self.device_changed || self.preferences_changed;
             let mut old = std::mem::take(&mut self.sources);
             let shadows = std::mem::take(&mut self.shadow_sources);
@@ -488,23 +498,23 @@ impl<'a> Cascade<'a> {
         // Another device would not know the font size of the root element, which
         // stays as it is.
         self.stylist.device_mut().set_media_data(media.clone());
-        let device = self.stylist.device();
-        let affected = (self.stylist).media_features_change_changed_style(&guards, device);
         let resized = MediaData {
             viewport_size: media.viewport_size,
             device_size: media.device_size,
             ..self.media.clone()
         };
-        if affected.is_empty()
-            && resized == media
+        if resized == media
             && self.shadow_sources.values().all(Vec::is_empty)
             // Keyframes can use units of the viewport that the style does not.
             && !document.has_animations()
         {
-            self.viewport_resized |= device.used_viewport_size();
+            self.media_flipped |= self.stylist.media_features_changed(&guards);
+            self.viewport_resized |= self.stylist.device().used_viewport_size();
             self.media = media;
             return true;
         }
+        let device = self.stylist.device();
+        let affected = (self.stylist).media_features_change_changed_style(&guards, device);
         self.stylist.force_stylesheet_origins_dirty(affected);
         self.media = media;
         self.device_changed = true;

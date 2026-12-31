@@ -1204,20 +1204,15 @@ fn a_has_selector_sees_changes_deep_in_a_sibling() {
     assert_restyled([".b:has(~ span .a) { width: 7px }", ""], &edits);
 }
 
-#[test]
-fn random_edits_of_a_page_match_a_new_page() {
-    let seeds = std::env::var("VELLIUM_STYLE_SEEDS").unwrap_or_else(|_| "0..150".into());
+/// Compares pages after the edits that `make` gives for each seed.
+fn compare_seeds(usual: &str, make: impl Fn(&mut Random) -> Vec<Edit>) {
+    let seeds = std::env::var("VELLIUM_STYLE_SEEDS").unwrap_or_else(|_| usual.into());
     let (from, to) = seeds.split_once("..").expect("a range of seeds");
     let (from, to): (u32, u32) = (from.parse().unwrap(), to.parse().unwrap());
     let pack = empty_pack();
     let mut failed = Vec::new();
     for seed in from..to {
-        let mut random = Random((seed + 1).wrapping_mul(0x9e37_79b9) | 1);
-        let cast = Cast::new(&mut random);
-        let mut edits = cast.setup(&mut random);
-        for _ in 0..10 {
-            edits.extend(cast.step(&mut random));
-        }
+        let edits = make(&mut Random((seed + 1).wrapping_mul(0x9e37_79b9) | 1));
         if difference(&pack, &edits).is_some() {
             failed.push(seed);
             if failed.len() <= 3 {
@@ -1229,4 +1224,66 @@ fn random_edits_of_a_page_match_a_new_page() {
         }
     }
     assert!(failed.is_empty(), "{} failed: {failed:?}", failed.len());
+}
+
+#[test]
+fn random_edits_of_a_page_match_a_new_page() {
+    compare_seeds("0..150", |random| {
+        let cast = Cast::new(random);
+        let mut edits = cast.setup(random);
+        for _ in 0..10 {
+            edits.extend(cast.step(random));
+        }
+        edits
+    });
+}
+
+/// Another size flips media queries, which restyles only what their rules match.
+#[test]
+fn random_sizes_of_a_page_with_media_queries_match_a_new_page() {
+    compare_seeds("0..150", |random| {
+        let cast = Cast {
+            hosts: Vec::new(),
+            ..Cast::new(random)
+        };
+        let mut edits = cast.setup(random);
+        edits.pop();
+        for _ in 0..1 + random.below(6) {
+            let query = random.pick(&[
+                "width < 420px",
+                "width < 500px",
+                "width >= 500px",
+                "width > 850px",
+                "min-aspect-ratio: 1",
+            ]);
+            let rule = match random.below(5) {
+                0 => {
+                    let (target, own) = (random.target(false), random.declarations());
+                    format!(
+                        "{target} {{ {own}; @media ({query}) {{ {} }} }}",
+                        random.declarations()
+                    )
+                }
+                1 => format!(
+                    "@media (width > 430px) {{ @media ({query}) {{ {} }} }}",
+                    random.rule(false)
+                ),
+                _ => format!("@media ({query}) {{ {} }}", random.rule(false)),
+            };
+            let index = random.below(5) as usize;
+            edits.push(Edit::AddRule(SHEETS[0], index, rule));
+        }
+        edits.push(Edit::Update);
+        for _ in 0..12 {
+            if random.one_in(4) {
+                edits.extend(cast.step(random));
+            }
+            edits.push(Edit::Resize(random.pick(&[400.0, 450.0, 800.0, 900.0])));
+            if !random.one_in(4) {
+                edits.push(Edit::Update);
+            }
+        }
+        edits.push(Edit::Update);
+        edits
+    });
 }

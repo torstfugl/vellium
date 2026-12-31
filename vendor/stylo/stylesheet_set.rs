@@ -592,6 +592,24 @@ where
                 .set_data_validity_at_least(DataValidity::FullyInvalid);
         }
     }
+
+    /// Marks the stylesheets of some origins for a rebuild after the answers of
+    /// media queries changed, and has `collect` say which elements that reaches.
+    pub fn media_changed(
+        &mut self,
+        origins: OriginSet,
+        mut collect: impl FnMut(&S, Origin, &mut StylesheetInvalidationSet),
+    ) {
+        for (collection, origin) in self.collections.iter_mut_origins() {
+            if !origins.contains(origin.into()) {
+                continue;
+            }
+            for sheet in collection.iter() {
+                collect(sheet, origin, &mut self.invalidations);
+            }
+            collection.set_data_validity_at_least(DataValidity::FullyInvalid);
+        }
+    }
 }
 
 /// The set of stylesheets effective for a given Shadow Root.

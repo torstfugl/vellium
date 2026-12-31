@@ -2150,6 +2150,45 @@ fn an_inline_style_reaches_the_values_that_depend_on_it() {
     }
 }
 
+/// Another size of the window restyles what the rules in a flipped `@media`
+/// match, and all of the page only where a rule in one can reach all.
+#[test]
+fn a_flipped_media_query_restyles_what_its_rules_match() {
+    const ROWS: u32 = 200;
+    // It has a sheet with a `media` attribute that flips as well.
+    let pack = fixture();
+    for (rule, limit) in [
+        (
+            "@media (width < 500px) { #none, .card.card { width: 7px } }",
+            10,
+        ),
+        (
+            ".card.card { @media (width < 500px) { width: 7px; &.none { width: 9px } } }",
+            10,
+        ),
+        (
+            "@media (width < 500px) { @supports (width: 1px) { .card.card { width: 7px } } }",
+            10,
+        ),
+        (
+            "@media (width < 500px) { @layer x { .card.card { width: 7px !important } } }",
+            usize::MAX,
+        ),
+    ] {
+        let rules = format!(".card.card {{ width: 1px }} {rule}");
+        let (mut document, _, mut cascade) =
+            page_of_rows(&pack, &rules, ROWS, |index| format!("top: {index}px"));
+        for (size, card) in [(400.0, 7.0), (800.0, 1.0), (400.0, 7.0)] {
+            cascade
+                .update(&mut document, screen(size, 600.0, 1.0))
+                .unwrap();
+            assert_eq!(width(&document, CARD), card, "{rule}");
+            let restyled = document.restyled_elements();
+            assert!((1..limit).contains(&restyled), "{rule}: {restyled}");
+        }
+    }
+}
+
 /// Children get a new style from a changed parent only where a value they
 /// inherit changed.
 #[test]

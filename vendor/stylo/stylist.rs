@@ -70,8 +70,8 @@ use crate::stylesheets::scope_rule::{
 };
 use crate::stylesheets::{
     CounterStyleRule, CssRule, CssRuleRef, EffectiveRulesIterator, FontFaceRule,
-    FontFeatureValuesRule, FontPaletteValuesRule, Origin, OriginSet, PagePseudoClassFlags,
-    PageRule, PerOrigin, PerOriginIter, PositionTryRule, StylesheetContents, StylesheetInDocument,
+    FontFeatureValuesRule, FontPaletteValuesRule, MediaRule, Origin, OriginSet,
+    PagePseudoClassFlags, PageRule, PerOrigin, PerOriginIter, PositionTryRule, StylesheetContents, StylesheetInDocument,
     ViewTransitionRule,
 };
 use crate::stylesheets::{CustomMediaEvaluator, CustomMediaMap};
@@ -1774,6 +1774,47 @@ impl Stylist {
         }
 
         origins
+    }
+
+    /// Takes over new answers of media queries after the size of the viewport
+    /// changed. Only the elements that rules in a flipped `@media` rule can reach
+    /// are matched again. Returns whether there are any new answers.
+    pub fn media_features_changed(&mut self, guards: &StylesheetGuards) -> bool {
+        let origins = self.media_features_change_changed_style(guards, &self.device);
+        let (device, quirks_mode) = (&self.device, self.quirks_mode);
+        let cascade_data = &self.cascade_data;
+        self.stylesheets
+            .media_changed(origins, |sheet, origin, invalidations| {
+                let guard = guards.for_origin(origin);
+                let data = cascade_data.borrow_for_origin(origin);
+                let contents = sheet.contents(guard);
+                let effective = sheet.is_effective_for_device(device, &data.custom_media, guard);
+                let results = &data.effective_media_query_results;
+                let flipped = effective != results.was_effective(contents);
+                if origin != Origin::Author {
+                    return invalidations.invalidate_fully();
+                }
+                if !effective && !flipped {
+                    return;
+                }
+                let flips = |rule: &MediaRule| {
+                    let now = rule.media_queries.read_with(guard).evaluate(
+                        device,
+                        quirks_mode,
+                        &mut CustomMediaEvaluator::new(&data.custom_media, guard),
+                    );
+                    now != results.was_effective(rule)
+                };
+                invalidations.collect_invalidations_for_media(
+                    contents.rules(guard),
+                    &flips,
+                    guard,
+                    quirks_mode,
+                    /* inside = */ flipped,
+                    /* style = */ None,
+                );
+            });
+        !origins.is_empty()
     }
 
     /// Returns the Quirks Mode of the document.

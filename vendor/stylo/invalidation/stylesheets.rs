@@ -18,16 +18,17 @@ use crate::invalidation::element::element_wrapper::{ElementSnapshot, ElementWrap
 use crate::invalidation::element::restyle_hints::RestyleHint;
 use crate::selector_map::{MaybeCaseInsensitiveHashMap, PrecomputedHashMap, PrecomputedHashSet};
 use crate::selector_parser::{SelectorImpl, Snapshot, SnapshotMap};
-use crate::shared_lock::SharedRwLockReadGuard;
+use crate::shared_lock::{Locked, SharedRwLockReadGuard};
 use crate::simple_buckets_map::SimpleBucketsMap;
 use crate::stylesheets::{
-    CssRule, CssRuleRef, CustomMediaMap, EffectiveRules, EffectiveRulesIterator,
-    StylesheetInDocument,
+    CssRule, CssRuleRef, CssRules, CustomMediaMap, EffectiveRules, EffectiveRulesIterator,
+    MediaRule, StyleRule, StylesheetInDocument,
 };
 use crate::stylist::CascadeDataDifference;
 use crate::values::AtomIdent;
 use crate::values::specified::position::PositionTryFallbacksItem;
 use selectors::parser::{Component, LocalName, Selector};
+use servo_arc::Arc;
 
 /// The kind of change that happened for a given rule.
 #[repr(u32)]
@@ -593,6 +594,89 @@ impl StylesheetInvalidationSet {
             if self.style_fully_invalid {
                 break;
             }
+        }
+    }
+
+    /// Collects invalidations for the style rules in every `@media` rule that
+    /// `flips` says now has another answer. Other rules in one make everything
+    /// invalid. `inside` tells whether `rules` are in one that flips, and `style`
+    /// is the style rule that they are nested in.
+    pub fn collect_invalidations_for_media(
+        &mut self,
+        rules: &[CssRule],
+        flips: &impl Fn(&MediaRule) -> bool,
+        guard: &SharedRwLockReadGuard,
+        quirks_mode: QuirksMode,
+        inside: bool,
+        style: Option<&StyleRule>,
+    ) {
+        for rule in rules {
+            if self.style_fully_invalid {
+                return;
+            }
+            let mut go_on = |rules: &Arc<Locked<CssRules>>, inside: bool| {
+                let rules = &rules.read_with(guard).0;
+                self.collect_invalidations_for_media(
+                    rules,
+                    flips,
+                    guard,
+                    quirks_mode,
+                    inside,
+                    style,
+                );
+            };
+            match *rule {
+                CssRule::Media(ref rule) => go_on(&rule.rules, inside || flips(rule)),
+                CssRule::Supports(ref rule) => go_on(&rule.rules, inside),
+                CssRule::Container(ref rule) => go_on(&rule.rules, inside),
+                CssRule::LayerBlock(ref rule) if !inside => go_on(&rule.rules, false),
+                CssRule::Scope(ref rule) if !inside => go_on(&rule.rules, false),
+                CssRule::StartingStyle(ref rule) if !inside => go_on(&rule.rules, false),
+                CssRule::Style(ref rule) => {
+                    let rule = rule.read_with(guard);
+                    if inside {
+                        self.collect_invalidations_for_selectors_of(rule, quirks_mode);
+                    }
+                    if let Some(ref nested) = rule.rules {
+                        self.collect_invalidations_for_media(
+                            &nested.read_with(guard).0,
+                            flips,
+                            guard,
+                            quirks_mode,
+                            inside,
+                            Some(rule),
+                        );
+                    }
+                },
+                CssRule::NestedDeclarations(..) if inside => match style {
+                    Some(rule) => self.collect_invalidations_for_selectors_of(rule, quirks_mode),
+                    None => self.invalidate_fully(),
+                },
+                // It could import rules that depend on the answer as well.
+                CssRule::Import(..) => self.invalidate_fully(),
+                _ if inside => self.invalidate_fully(),
+                _ => {},
+            }
+        }
+    }
+
+    fn collect_invalidations_for_selectors_of(
+        &mut self,
+        rule: &StyleRule,
+        quirks_mode: QuirksMode,
+    ) {
+        for selector in rule.selectors.slice() {
+            // The embedding asks for the styles of other pseudo-elements itself.
+            if selector
+                .pseudo_element()
+                .is_some_and(|pseudo| !pseudo.is_before_or_after())
+            {
+                self.invalidate_fully();
+            }
+            if self.style_fully_invalid {
+                return;
+            }
+            self.collect_invalidations(selector, quirks_mode);
         }
     }
 
