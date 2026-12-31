@@ -24,7 +24,7 @@ use vellium_types::{
 
 use crate::{
     Css, Id, LayoutEngine,
-    anchored::{Anchors, Shifted},
+    anchored::{Anchors, Shifted, is_noted},
     boxes::{Builder, Principals, viewport_size},
     css::{Calcs, containing_block_claims, is_size_container},
     float_shapes::has_shape,
@@ -796,6 +796,7 @@ impl<'c> Dirty<'_, 'c> {
         };
         let (a, b) = (old.get_position(), new.get_position());
         crate::paint::shows_part(new)
+            && ![old, new].into_iter().any(is_noted)
             && a.height == b.height
             // The table shares them out if it collapses its borders.
             && crate::paint::collapsed_sides(old) == crate::paint::collapsed_sides(new)

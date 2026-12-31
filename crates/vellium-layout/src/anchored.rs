@@ -116,6 +116,7 @@ struct Basis {
     at: Point<AxisStaticPosition>,
     own: Placing,
     areas: [(OofPositioningArea, Rect<f32>); 2],
+    flow: Rect<f32>,
     direction: Direction,
     overflow: Point<Overflow>,
     gutter: Edges<f32>,
@@ -343,8 +344,9 @@ pub(crate) struct Anchors {
     remembered: FxHashMap<(NodeId, u8), (Css, usize)>,
     /// The paragraph that places boxes against an inline box in it.
     pub placing: Option<PlacingInline>,
-    /// The place of the elements in the top layer that are anchored, or have an
-    /// anchor in them.
+    /// The elements that got a box in the top layer, and can have left it.
+    layered: FxHashSet<NodeId>,
+    /// The place of those that are in it.
     top_layer: FxHashMap<NodeId, u32>,
 }
 
@@ -498,6 +500,9 @@ impl Anchors {
 
     /// Takes note of a new box.
     pub fn note(&mut self, id: Id, node: &BoxNode) {
+        if node.in_top_layer {
+            self.layered.insert(node.owner);
+        }
         // Hardly any box has something to do with anchors.
         let is_plain = !matches!(node.content, Content::Inline(_)) && node.movers.is_empty();
         if is_plain && node.anchored.is_none() && node.css.as_ref().is_none_or(|css| !is_noted(css))
@@ -698,23 +703,18 @@ impl Anchors {
         changes: Option<&LayoutChanges>,
         principals: &Principals,
     ) {
+        self.top_layer.clear();
+        self.layered.retain(|&owner| {
+            let place = document.top_layer_order(owner);
+            let place = place.map(|place| self.top_layer.insert(owner, place));
+            place.is_some()
+        });
         if self.users.is_empty() && self.names.is_empty() {
             return;
         }
         let all_again = self.is_other_scoped(document, changes);
         let scopes = &self.scopes;
         let around = |node| std::iter::successors(Some(node), |&node| document.flat_parent(node));
-        self.top_layer.retain(|&owner, place| {
-            let now = document.top_layer_order(owner);
-            *place = now.unwrap_or(*place);
-            now.is_some()
-        });
-        let layers = &mut self.top_layer;
-        let mut note_layer = |owner| {
-            if let Some(place) = document.top_layer_order(owner) {
-                layers.insert(owner, place);
-            }
-        };
         let new_users = std::mem::take(&mut self.new_users);
         let again = if all_again {
             self.users.iter().copied().collect()
@@ -729,9 +729,6 @@ impl Anchors {
             let is_generated = is_generated(node);
             if is_generated || document.implicit_anchor(owner).is_some() {
                 self.implicit.insert(user);
-            }
-            if !is_generated {
-                note_layer(owner);
             }
             let node = &mut boxes[user];
             let old = self.remembered.remove(&(owner, node.kind as u8));
@@ -799,13 +796,12 @@ impl Anchors {
                 self.moved.push(user);
             }
         }
-        let mut reach = |name: &Atom, named: Named| -> Reach {
+        let reach = |name: &Atom, named: Named| -> Reach {
             let mut limits = around(named.owner).filter(|_| !scopes.is_empty());
             let is_limit = |node: &NodeId| {
                 let scope = scopes.get(node);
                 scope.is_some_and(|(css, _)| limits_name(css, name))
             };
-            around(named.owner).for_each(&mut note_layer);
             let css = document.computed_style(named.owner);
             let level = css.map(|css| css.get_box().anchor_name.scope);
             (
@@ -1486,19 +1482,12 @@ impl BoxTree<'_> {
         })
     }
 
-    /// The containing block of a box with a default anchor. In a scroll container
-    /// that goes on as far as what is in the flow there.
-    fn scrolled_area(
-        &self,
-        user: Id,
-        container: Id,
-        area: OofPositioningArea,
-    ) -> OofPositioningArea {
+    /// A containing block that goes on as far as what is in the flow in it, if it
+    /// scrolls.
+    fn scrolled_area(&self, container: Id, area: OofPositioningArea) -> OofPositioningArea {
         let node = &self[container];
-        let is_fixed = self[user].style.position == taffy::Position::Fixed;
         let is_window = node.kind == FragmentKind::Viewport;
         let flow = match node.content {
-            _ if is_window && is_fixed => return area,
             Content::Container if !is_window && scrolls(&node.style) => node.flow,
             _ if is_window => {
                 let children = node.children.iter().map(|&id| &self[id]);
@@ -1565,6 +1554,7 @@ impl BoxTree<'_> {
         mut placing: Placing,
         container: Id,
         areas: [(OofPositioningArea, Rect<f32>); 2],
+        flow: Rect<f32>,
         direction: Direction,
         find: &mut dyn FnMut(Wanted) -> Option<Rect<f32>>,
     ) -> Tried {
@@ -1636,6 +1626,15 @@ impl BoxTree<'_> {
                     *align = own;
                     *by_area = true;
                 }
+            }
+            // It stays in all that scrolls, also if it is fixed, unless it has
+            // its center by the anchor.
+            let [x, y] = aligned.map(|align| align.value() == AlignFlags::ANCHOR_CENTER);
+            if !x {
+                (place.limit.left, place.limit.right) = (flow.left, flow.right);
+            }
+            if !y {
+                (place.limit.top, place.limit.bottom) = (flow.top, flow.bottom);
             }
         }
         let area = place.area;
@@ -1785,7 +1784,17 @@ impl BoxTree<'_> {
         node.anchored.as_ref()?;
         let mut anchored = node.anchored.take()?;
         anchored.is_late = is_late;
-        let areas = [area, self.scrolled_area(user, container, area)].map(|area| {
+        let scrolled = self.scrolled_area(container, area);
+        let flow = edges_of(scrolled);
+        let is_fixed = self[user].style.position == taffy::Position::Fixed;
+        let is_window = self[container].kind == FragmentKind::Viewport;
+        let anchored_area = if is_fixed && is_window {
+            area
+        } else {
+            scrolled
+        };
+        // The second is for a box with a default anchor.
+        let areas = [area, anchored_area].map(|area| {
             (
                 self.area_in_grid(user, container, area, direction),
                 edges_of(area),
@@ -1797,6 +1806,7 @@ impl BoxTree<'_> {
             at: candidate.static_position,
             own: own.clone(),
             areas,
+            flow,
             direction,
             overflow,
             gutter,
@@ -1806,7 +1816,9 @@ impl BoxTree<'_> {
         if let Some(old) = &anchored.basis
             && self[user].cache.full.is_some()
             && *old == basis(old.place)
-            && !self.finds_others_with(user, &anchored, container, &|_| true)
+            && !self.finds_others_with(user, &anchored, container, &|id| {
+                self.is_placed_before(id, user)
+            })
         {
             let place = old.place;
             self[user].anchored = Some(anchored);
@@ -1829,7 +1841,7 @@ impl BoxTree<'_> {
                     if let Some((_, rect)) = found.iter().find(|(own, _)| *own == wanted) {
                         return *rect;
                     }
-                    let before = &|_| true;
+                    let before = &|id| self.is_placed_before(id, user);
                     let anchor =
                         self.find_anchor(&wanted, user, &anchored, container, before, &mut passed);
                     let rect = anchor.map(|anchor| anchor.rect);
@@ -1837,7 +1849,7 @@ impl BoxTree<'_> {
                     rect
                 };
                 self.try_option(
-                    user, css, &own, placing, container, areas, direction, &mut find,
+                    user, css, &own, placing, container, areas, flow, direction, &mut find,
                 )
             })
             .collect();
@@ -2082,7 +2094,8 @@ impl BoxTree<'_> {
             return true;
         };
         let passed = &mut Vec::new();
-        self.find_anchor(wanted, user, anchored, container, &|_| true, passed)
+        let is_before = &|id| self.is_placed_before(id, user);
+        self.find_anchor(wanted, user, anchored, container, is_before, passed)
             .is_none_or(|anchor| anchor.shows)
     }
 
@@ -2105,8 +2118,28 @@ impl BoxTree<'_> {
         anchored.found.iter().any(|(wanted, rect)| {
             let passed = &mut Vec::new();
             let anchor = self.find_anchor(wanted, user, anchored, container, is_before, passed);
-            anchor.map(|anchor| anchor.rect) != *rect
+            // Boxes that are new on the way to it have to be watched as well.
+            let is_new = |one: &Watched| {
+                let mut watched = anchored.watched.iter();
+                !watched.any(|own| own.id == one.id && own.sized >= one.sized)
+            };
+            anchor.map(|anchor| anchor.rect) != *rect || passed.iter().any(is_new)
         })
+    }
+
+    /// Whether a container places a box before another one. It can still have the
+    /// place that an earlier layout gave it.
+    fn is_placed_before(&self, id: Id, other: Id) -> bool {
+        // What is in a box of the top layer comes right after that.
+        let layer = |id| {
+            let mut around = std::iter::successors(Some(id), |&id| self[id].parent);
+            around.find_map(|id| self.top_layer_place(id))
+        };
+        let layers = match self.anchors.top_layer.is_empty() {
+            true => [None; 2],
+            false => [layer(id), layer(other)],
+        };
+        layers[0] < layers[1] || layers[0] == layers[1] && self.boxes.comes_before(id, other)
     }
 
     /// The place of a box in the top layer. Those come after the others, which

@@ -219,3 +219,16 @@ fn an_empty_block_in_an_empty_inline_box_is_its_place() {
     edits.element(anchor, "div", &[]);
     assert_eq!(place(&mut edits), [8.0, 26.0]);
 }
+
+/// It goes by the first one, which the later box comes after.
+#[test]
+fn a_box_shows_beside_its_anchor_whatever_comes_after_it() {
+    let pack = Fixture::new(CSS).pack();
+    let mut page = Page::new(&pack, "position-area: right");
+    let style = "position: absolute; overflow: hidden; height: 0";
+    let later = page.edits.element(BODY, "div", &[("style", style)]);
+    let anchor = [("class", "anchor")];
+    page.edits.element(later, "div", &anchor);
+    assert_eq!(page.place(), [50.0, 65.0]);
+    assert!(!page.is_hidden());
+}

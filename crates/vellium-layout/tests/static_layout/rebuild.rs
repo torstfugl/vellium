@@ -4392,3 +4392,91 @@ fn color_edits_give_what_a_new_document_gives() {
 fn color_edits_with_overlay_scrollbars_give_what_a_new_document_gives() {
     run_seeds("VELLIUM_COLOR_SEEDS", "6..10", Most::Colors, true);
 }
+
+/// The box is beside the outer anchor once the inner one is in the top layer.
+#[test]
+fn an_anchor_that_opens_leaves_its_boxes_to_the_one_around_it() {
+    let mut ops = Vec::new();
+    let mut put = |parent, name, style: &[Declaration]| {
+        ops.extend([Op::Element(name, "div"), Op::Insert(parent, name, 0)]);
+        let style = style.iter();
+        ops.extend(style.map(|&(property, value)| Op::Style(name, property, value)));
+    };
+    put(super::BODY, 101, &[("anchor-name", "--a")]);
+    let beside = [
+        ("position", "absolute"),
+        ("position-anchor", "--a"),
+        ("place-self", "anchor-center"),
+    ];
+    put(super::BODY, 102, &beside);
+    put(101, 103, &[]);
+    put(103, 104, &[("anchor-name", "--a")]);
+    ops.extend([
+        Op::Frame(true, false),
+        Op::State(103, true, ElementState::POPOVER_OPEN),
+        Op::Frame(true, true),
+    ]);
+    check_edits(&ops);
+}
+
+/// What is around an anchor can get new boxes that are where the old ones were.
+#[test]
+fn a_box_follows_its_anchor_in_a_scroller_with_a_new_box() {
+    let mut ops = Vec::new();
+    let mut put = |parent, name, tag, style: &[Declaration]| {
+        ops.extend([Op::Element(name, tag), Op::Insert(parent, name, 0)]);
+        let style = style.iter();
+        ops.extend(style.map(|&(property, value)| Op::Style(name, property, value)));
+    };
+    put(super::BODY, 100, "span", &[]);
+    let scroller = [("overflow", "auto"), ("width", "50px"), ("height", "50px")];
+    put(100, 101, "div", &scroller);
+    let beside = [
+        ("position", "fixed"),
+        ("position-anchor", "--a"),
+        ("position-area", "right"),
+    ];
+    put(101, 102, "div", &beside);
+    let anchor = [
+        ("anchor-name", "--a"),
+        ("width", "80px"),
+        ("height", "20px"),
+    ];
+    put(101, 103, "div", &anchor);
+    ops.extend([
+        Op::Frame(true, true),
+        Op::Style(101, "display", "flow-root"),
+        Op::Frame(true, true),
+        Op::Scroll(101, 15.0, 0.0),
+        Op::Frame(true, true),
+    ]);
+    check_edits(&ops);
+}
+
+/// Rows mostly take a new style without a new layout.
+#[test]
+fn a_table_row_that_becomes_an_anchor_gets_its_boxes() {
+    let mut ops = Vec::new();
+    let mut put = |parent, name, tag, style: &[Declaration]| {
+        ops.extend([Op::Element(name, tag), Op::Insert(parent, name, 0)]);
+        let style = style.iter();
+        ops.extend(style.map(|&(property, value)| Op::Style(name, property, value)));
+    };
+    let beside = [
+        ("position", "fixed"),
+        ("position-anchor", "--a"),
+        ("inset", "auto auto anchor(top) anchor(right)"),
+    ];
+    put(super::BODY, 102, "div", &beside);
+    put(super::BODY, 101, "table", &[]);
+    put(101, 103, "tr", &[("position", "relative")]);
+    put(103, 104, "td", &[]);
+    ops.extend([
+        Op::Frame(true, true),
+        Op::Style(103, "anchor-name", "--a"),
+        Op::Frame(true, true),
+        Op::Style(103, "anchor-name", ""),
+        Op::Frame(true, true),
+    ]);
+    check_edits(&ops);
+}
