@@ -85,7 +85,7 @@ function random(seed) {
 }
 
 /** A page with a container can crash Chromium, and the kinds for text have texts of their own. */
-const ONLY_WHEN_ASKED = ["container", "tabs", "clamp", "wrap", "caption", "breaks", "lines", "subgrid", "anchor", "shape", "blocks", "fieldset", "field", "limits", "fit", "list"];
+const ONLY_WHEN_ASKED = ["container", "tabs", "clamp", "wrap", "caption", "breaks", "lines", "subgrid", "anchor", "shape", "blocks", "fieldset", "field", "limits", "fit", "list", "hyphens"];
 
 /** Kinds of styles. Each gives the declarations one box gets of it. */
 const KINDS = {
@@ -355,6 +355,16 @@ const KINDS = {
     if (r.chance(0.06)) out.push(r.pick(["text-align: center", "text-align: right", "text-indent: 17px", "letter-spacing: 2px", "white-space: pre", "overflow: hidden", "text-transform: uppercase"]));
     return out;
   },
+  /** Where words are hyphenated, with words and languages of their own. */
+  hyphens(r) {
+    const out = [];
+    if (r.chance(0.6)) out.push(`hyphens: ${r.pick(["auto", "auto", "auto", "auto", "manual", "none"])}`);
+    if (r.chance(0.1)) out.push(`hyphenate-limit-chars: ${r.pick(["auto", "8", "5 3", "5 2 4", "auto auto 5", "7 4 3"])}`);
+    if (r.chance(0.08)) out.push(`hyphenate-character: ${r.pick(["auto", "'-'", "'=='", "''"])}`);
+    if (r.chance(0.35)) out.push(`width: ${r.pick([`${r.int(1, 200)}px`, `${r.int(30, 120)}.${r.int(1, 9)}px`, "min-content", "fit-content"])}`);
+    if (r.chance(0.1)) out.push(`text-transform: ${r.pick(["lowercase", "capitalize"])}`);
+    return out;
+  },
   /** How lines are placed and spaced. */
   lines(r) {
     const out = [];
@@ -382,14 +392,16 @@ const WORDS = "a of the note keeps every block in order while typing continues a
 /** What comes between words, for the kinds of styles that care. */
 const TABS = [" ", " ", "\t", "\t", "\t\t", "\n", " \t", "\t "];
 const BREAKING = "well-known self-made/other extra\u00adordi\u00adnary (see) \"quoted\" 3.14 50% a.b.c https://example.com/path?x=1&y=2 漢字かな、交じり。 カッー한국어 no\u00a0break zero\u200bwidth word\u2014dash … I’m".split(" ");
+const HYPHENATED = "preparation association international Extraordinary understanding (paragraphs) typographical, \u201cconsiderations\u201d self-contained representation responsibility's communication\u2014justification development information2 caf\u00e9teria na\u00efvely asso\u00adciation available menneskerettigheter kj\u00f8leskapsd\u00f8r utviklingsmilj\u00f8 \u00d8stlandssendingen sammenhengende arbeidsgiveravgift s\u00e6rskilt informasjonskapsler attende".split(" ");
+const LANGUAGES = ["en", "en", "en-US", "en-GB", "nb", "nn", "no", "fi", ""];
 const HEBREW = "שלום עולם".split(" ");
 
 export function generate(seed, only) {
   const r = random(seed);
   const names = Object.keys(KINDS).filter((name) => (only ? only.includes(name) : !ONLY_WHEN_ASKED.includes(name)));
   const kinds = only ? names : names.filter((name) => name === "size" || r.chance(0.35));
-  const words = kinds.includes("breaks") ? [...WORDS, ...BREAKING, ...BREAKING, ...(kinds.includes("rtl") ? HEBREW : [])] : WORDS;
-  const most = kinds.some((kind) => ["clamp", "wrap", "breaks", "lines", "tabs"].includes(kind)) ? 25 : 7;
+  const words = kinds.includes("hyphens") ? [...WORDS, ...HYPHENATED, ...HYPHENATED] : kinds.includes("breaks") ? [...WORDS, ...BREAKING, ...BREAKING, ...(kinds.includes("rtl") ? HEBREW : [])] : WORDS;
+  const most = kinds.some((kind) => ["clamp", "wrap", "breaks", "lines", "tabs", "hyphens"].includes(kind)) ? 25 : 7;
   const text = () => {
     let out = r.pick(words);
     for (let count = r.int(0, most - 1); count > 0; count--) out += (kinds.includes("tabs") ? r.pick(TABS) : " ") + r.pick(words);
@@ -418,9 +430,10 @@ export function generate(seed, only) {
   };
   // Text kinds have more text and no blocks among it.
   const inText = most === 25 && !kinds.includes("blocks");
+  const language = (depth) => (kinds.includes("hyphens") && r.chance(depth ? 0.2 : 0.9) ? [["lang", r.pick(LANGUAGES)]] : []);
   const node = (depth, inSpan) => {
-    if (inSpan) return ["span", style(), content(depth + 1, true)];
-    if (inText) return [depth ? "span" : "div", style(), content(depth + 1)];
+    if (inSpan) return ["span", style(), content(depth + 1, true), language(depth)];
+    if (inText) return [depth ? "span" : "div", style(), content(depth + 1), language(depth)];
     if (kinds.includes("table") && depth < 3 && r.chance(0.25)) return table(depth);
     if (kinds.includes("field") && r.chance(0.25)) return field();
     if (kinds.includes("fieldset") && r.chance(0.3)) return fieldset(depth);
