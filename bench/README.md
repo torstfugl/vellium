@@ -44,3 +44,11 @@ note of 10,000 blocks `editing/run.mjs` times the keys right after opening, and
 then one click, key, selection, format, undo, copy and paste at a time. It takes
 several runtimes, and Chromium to compare with, and has them take turns. It runs
 headless on any system, and says at its top how to start it.
+
+## Changing many rows
+
+`updates/run.mjs` changes a list of 1,000 rows the way an app does when its data
+changes: the text in one row or in each, a class on each, sorting, swapping,
+removing, appending and replacing. The rows are those of a table, flex boxes or
+lines of text. It takes several runtimes, and Chromium to compare with, and has them
+take turns. It runs headless on any system, and says at its top what each number is.
