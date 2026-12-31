@@ -2180,7 +2180,11 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
                 active_collapsible_margin_set = active_collapsible_margin_set
                     .collapse_with_set(top_margin_set)
                     .collapse_with_set(bottom_margin_set);
-                y_offset_for_absolute = committed_y_offset + item_layout.size.height + y_margin_offset;
+                // Vellium: an out-of-flow box comes after both of its margins. Those that go out of the
+                // container move that too.
+                let escapes = is_collapsing_with_first_margin_set && own_margins_collapse_with_children.start;
+                let margins = if escapes { 0.0 } else { active_collapsible_margin_set.resolve() };
+                y_offset_for_absolute = committed_y_offset + margins;
             } else {
                 committed_y_offset = location.y - inset_offset.y + item_layout.size.height;
                 // A self-collapsing item with clearance is not collapsed through (its margins do not collapse

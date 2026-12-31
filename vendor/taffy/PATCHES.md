@@ -53,6 +53,8 @@ with `Vellium:` marks it. The tests are in
 - `block.rs`, `traits.rs`: `last_block_child_with_height` can end the content of
   a block before its last child, as `-webkit-line-clamp` does. A group only
   says how much of its height counts (`note_group_height`).
+- `block.rs`: the static position of an out-of-flow box after an empty block that
+  margins collapse through is below the bottom margin of that block as well.
 - `traits.rs`, `oof.rs`: the tree can say that an out-of-flow box
   goes past a containing block (`passes`), as the backdrop of a transformed dialog
   does.

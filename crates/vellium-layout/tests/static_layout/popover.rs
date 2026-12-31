@@ -98,6 +98,49 @@ fn open_popovers_join_the_top_layer_in_the_order_they_opened() {
     assert_eq!(order(ordinary), None);
 }
 
+/// The static position after an empty block is below its margins, which the numbers
+/// of Chromium show. Those that go out of the container move that as well.
+#[test]
+fn a_positioned_box_comes_after_the_margins_of_an_empty_block() {
+    let cases: [(&str, &[&str], f32); 6] = [
+        ("", &["height: 40px", "margin: 0 0 6px"], 46.0),
+        (
+            "",
+            &["height: 40px; margin-bottom: 4px", "margin: 3px 0 9px"],
+            49.0,
+        ),
+        (
+            "",
+            &["height: 40px; margin-bottom: 4px", "margin: -3px 0 9px"],
+            46.0,
+        ),
+        (
+            "",
+            &[
+                "height: 40px; margin-bottom: 4px",
+                "margin: 12px 0 1px",
+                "margin: 1px 0 20px",
+            ],
+            60.0,
+        ),
+        ("border-top: 1px solid", &["margin: 3px 0 9px"], 10.0),
+        ("display: flow-root", &["margin: 3px 0 9px"], 9.0),
+    ];
+    for (style, blocks, expected) in cases {
+        let mut fixture = Fixture::new("body { margin: 0 }");
+        let around = fixture.element(BODY, "div", &[("style", style)]);
+        for block in blocks {
+            fixture.element(around, "div", &[("style", block)]);
+        }
+        let place = "position: absolute; width: 3px; height: 3px";
+        let placed = fixture.element(around, "div", &[("style", place)]);
+        fixture.element(around, "div", &[("style", "height: 4px; margin-top: 20px")]);
+        let tree = layout(&fixture.pack());
+        let at = super::find(&tree, placed).border_box.origin.y;
+        assert_eq!(at, expected, "{style:?} {blocks:?}");
+    }
+}
+
 #[test]
 fn a_closed_popover_has_no_top_layer_place() {
     let mut fixture = Fixture::new("body { margin: 0 } [popover] { display: block }");
