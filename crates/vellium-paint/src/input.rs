@@ -80,11 +80,28 @@ pub enum FragmentContent {
         id: NodeId,
         bitmap_size: [u32; 2],
     },
-    Svg(Arc<[SvgPath]>),
+    Svg(Arc<[SvgItem]>),
     /// The collapsed borders of a table, each as one side of a rectangle.
     Collapsed(Box<[(Rect, [BorderSide; 4])]>),
     /// The cells of a table row or row group.
     Cells(Box<[crate::RoundedRect]>),
+}
+
+#[derive(Debug)]
+pub enum SvgItem {
+    Path(SvgPath),
+    Picture(SvgPicture),
+}
+
+/// A part of an SVG as an image.
+#[derive(Debug)]
+pub struct SvgPicture {
+    pub key: ImageKey,
+    pub rect: Rect,
+    pub clips: Box<[ClipShape]>,
+    /// From the space of the clips.
+    pub transform: Option<Matrix>,
+    pub blend: BlendMode,
 }
 
 #[derive(Debug)]

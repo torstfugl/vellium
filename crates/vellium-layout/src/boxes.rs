@@ -1854,6 +1854,29 @@ impl<'a, 'b> Builder<'a, 'b> {
             })
     }
 
+    /// The `width` or `height` of an SVG, in pixels where it goes by the font.
+    fn svg_size(&self, owner: NodeId, name: &str) -> Option<String> {
+        let value = self.attribute(owner, name)?;
+        let digits = value
+            .trim()
+            .trim_end_matches(|c: char| c.is_ascii_alphabetic());
+        let sized = |owner| {
+            let css = self.document.computed_style(owner)?;
+            Some(css.get_font().font_size.used_size().px())
+        };
+        let em = match &value.trim()[digits.len()..] {
+            "em" => sized(owner),
+            "ex" => sized(owner).map(|size| size / 2.0),
+            "rem" => {
+                let top = self.document.children(self.document.root())?;
+                top.iter().find_map(|&top| sized(top))
+            }
+            _ => None,
+        };
+        let pixels = em.and_then(|em| Some(digits.parse::<f32>().ok()? * em));
+        Some(pixels.map_or(value, |pixels| pixels.to_string()))
+    }
+
     fn attribute(&self, owner: NodeId, name: &str) -> Option<String> {
         self.document
             .attribute(owner, name)
@@ -1908,8 +1931,8 @@ impl<'a, 'b> Builder<'a, 'b> {
         } else if self.document.is_svg_root(owner) {
             Some((
                 svg_intrinsic(
-                    self.attribute(owner, "width").as_deref(),
-                    self.attribute(owner, "height").as_deref(),
+                    self.svg_size(owner, "width").as_deref(),
+                    self.svg_size(owner, "height").as_deref(),
                     self.attribute(owner, "viewBox").as_deref(),
                 ),
                 Replacement::Svg,

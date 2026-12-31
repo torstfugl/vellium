@@ -41,6 +41,7 @@ use crate::{
     image_loads::ImageLoads,
     query::{self, Geometry},
     resources::Uploads,
+    svg::Sources,
     svg_map::SvgMap,
 };
 
@@ -549,7 +550,13 @@ impl<'pack> StaticDocument<'pack> {
                 crate::fragments::inset(crate::fragments::inset(f.border_box, f.border), f.padding)
             });
         let map = self.svg_maps.entry(root).or_insert_with(|| {
-            SvgMap::new(&self.document, &mut self.layout.fonts, root, content.size)
+            let sources = Sources {
+                document: &self.document,
+                cascade: &self.cascade,
+                fonts: &mut self.layout.fonts,
+                images: &mut self.layout.images,
+            };
+            SvgMap::new(sources, root, content.size)
         });
         Some((root, content, map))
     }
@@ -1405,6 +1412,8 @@ impl DocumentEngine for StaticDocument<'_> {
                 self.snapshot.nodes.len()
             );
         }
+        let images = self.layout.images_mut();
+        self.image_loads.fetch(images, self.cascade.resources());
         self.publish_fragments(input, origin, &edits)?;
         self.follow_scrolled_anchors(input, origin)?;
         if let Some(caret) = &mut self.snapshot.caret {
@@ -1829,7 +1838,13 @@ impl DocumentEngine for StaticDocument<'_> {
                 QueryValue::Rect(Rect::new(point.x, point.y, 0.0, 0.0))
             }
             Query::SvgComputedTextLength(_) => QueryValue::Number({
-                let runs = crate::svg_text::runs(&mut self.layout.fonts, &self.document, node);
+                let sources = Sources {
+                    document: &self.document,
+                    cascade: &self.cascade,
+                    fonts: &mut self.layout.fonts,
+                    images: &mut self.layout.images,
+                };
+                let runs = crate::svg_text::runs(sources, node);
                 crate::svg_text::within(&self.document, &runs, node)
                     .map(|run| run.length)
                     .sum()

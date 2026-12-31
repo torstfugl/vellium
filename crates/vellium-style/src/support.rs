@@ -211,6 +211,17 @@ pub enum Values {
     Except(&'static [&'static str]),
     /// Any value that contains one of these tokens.
     Containing(&'static [&'static str]),
+    /// Any value with a URL that names an element in another file.
+    InFile,
+}
+
+/// Whether a value has a URL with a fragment after something else.
+fn names_element_in_file(value: &str) -> bool {
+    value.split("url(").skip(1).any(|url| {
+        let url = url.split(')').next().unwrap_or_default();
+        let url = url.trim().trim_matches(['"', '\'']);
+        !url.starts_with("data:") && url.find('#').is_some_and(|at| at > 0)
+    })
 }
 
 impl Values {
@@ -220,6 +231,7 @@ impl Values {
             Self::Keywords(keywords) => keywords.contains(&value),
             Self::Except(keywords) => !keywords.contains(&value),
             Self::Containing(tokens) => tokens.iter().any(|token| value.contains(token)),
+            Self::InFile => names_element_in_file(value),
         }
     }
 }
@@ -270,25 +282,17 @@ pub const GAPS: &[Gap] = &[
         Values::Containing(&["ruby"]),
         Consumer::Layout,
     ),
-    // A mask can be an image, but not an element of the page.
+    // Only elements of the page are there to draw with, not those of other files.
+    gap(&["clip-path", "filter"], Values::InFile, Consumer::Paint),
     gap(
-        &["mask", "mask-image"],
-        Values::Containing(&["url(#", "url(\"#", "url('#"]),
-        Consumer::Paint,
-    ),
-    gap(
-        &["mask-type", "transform-box"],
-        Values::All,
-        Consumer::Paint,
-    ),
-    gap(
-        &["filter", "backdrop-filter"],
+        &["backdrop-filter"],
         Values::Containing(&["url("]),
         Consumer::Paint,
     ),
+    // It is for the elements in a drawing, which have no such box.
     gap(
-        &["clip-path"],
-        Values::Containing(&["url("]),
+        &["transform-box"],
+        Values::Keywords(&["content-box"]),
         Consumer::Paint,
     ),
 ];
@@ -298,7 +302,6 @@ pub const GAPS: &[Gap] = &[
 /// its initial value.
 const NO_OPS: &[(&[&str], &[&str])] = &[
     (&["column-width", "column-count", "columns"], &["auto"]),
-    (&["transform-box"], &["border-box"]),
     (&["writing-mode"], &["horizontal-tb"]),
     (&["text-orientation"], &["mixed"]),
     (&["zoom"], &["1", "100%"]),
@@ -687,7 +690,7 @@ mod tests {
   .fixture {
     float: left !important;
     background: linear-gradient(red, blue);
-    clip-path: url(#round);
+    clip-path: url(a.svg#round);
     --test: 'column-count: 2';
     & > b { writing-mode: vertical-rl; }
   }
@@ -696,7 +699,7 @@ p { clear: none; writing-mode: horizontal-tb; }
 .code { tab-size: 4; text-shadow: 0 1px red; contain: strict; scroll-behavior: auto; }
 .list { scroll-behavior: smooth; scrollbar-width: thin; scrollbar-color: red blue;
   mask-image: url(fade.svg); overscroll-behavior: contain; column-count: 2; }
-.icon { mask: url('#shape') center }";
+.icon { mask: url('#shape') center; filter: url('a.svg#soft') blur(1px) }";
         let warnings = stylesheet(css, &url, None);
         let actual: Vec<_> = warnings
             .iter()
@@ -716,16 +719,22 @@ p { clear: none; writing-mode: horizontal-tb; }
         assert_eq!(
             actual,
             [
-                ("clip-path", "url(#round)", 6, 5, Consumer::Paint),
+                ("clip-path", "url(a.svg#round)", 6, 5, Consumer::Paint),
                 ("writing-mode", "vertical-rl", 8, 13, Consumer::Style),
                 ("scroll-behavior", "smooth", 13, 9, Consumer::Style),
                 ("column-count", "2", 14, 60, Consumer::Style),
-                ("mask", "url('#shape') center", 15, 9, Consumer::Paint),
+                (
+                    "filter",
+                    "url('a.svg#soft') blur(1px)",
+                    15,
+                    37,
+                    Consumer::Paint
+                ),
             ]
         );
         assert_eq!(
             warnings.last().unwrap().to_string(),
-            "https://example.test/css/limited.css:15:9: paint ignores `mask: url('#shape') center`"
+            "https://example.test/css/limited.css:15:37: paint ignores `filter: url('a.svg#soft') blur(1px)`"
         );
     }
 
@@ -764,8 +773,7 @@ p { clear: none; writing-mode: horizontal-tb; }
 
         assert_eq!(property("mask-size").support, Support::Supported);
         assert_eq!(ignored("-webkit-mask-image", "url(fade.svg)"), None);
-        let element = ignored("mask-image", "url(\"#fade\")");
-        assert_eq!(element, Some(Consumer::Paint));
+        assert_eq!(ignored("mask-image", "url(\"#fade\")"), None);
         assert_eq!(ignored("mask-image", "none"), None);
 
         let color = property("color");
@@ -790,9 +798,12 @@ p { clear: none; writing-mode: horizontal-tb; }
         assert_eq!(clip.kind, PropertyKind::Alias("clip-path"));
         assert_eq!(clip.support, property("clip-path").support);
         assert_eq!(
-            ignored("-webkit-clip-path", "url(#round)"),
+            ignored("-webkit-clip-path", "url(shapes.svg#round)"),
             Some(Consumer::Paint)
         );
+        for value in ["url(#round)", "url('#round')", "url(data:image/svg+xml,#)"] {
+            assert_eq!(ignored("-webkit-clip-path", value), None);
+        }
         assert_eq!(ignored("-webkit-background-clip", "text"), None);
         assert_eq!(
             property("-webkit-backface-visibility").support,
@@ -824,6 +835,7 @@ p { clear: none; writing-mode: horizontal-tb; }
                         let example = match gap.values {
                             Values::Keywords(values) | Values::Containing(values) => values[0],
                             Values::Except(_) => any,
+                            Values::InFile => "url(a.svg#b)",
                             Values::All => unreachable!("{name} would be ignored"),
                         };
                         assert_eq!(ignored(name, example), Some(gap.consumer), "{name}");

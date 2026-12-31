@@ -113,6 +113,20 @@ impl ImageLoads {
         }
     }
 
+    /// Loads what the SVGs of the page draw from other files.
+    pub fn fetch(&mut self, catalog: &mut ImageCatalog, resources: Resources<'_>) {
+        for url in catalog.take_wanted() {
+            if catalog.element_state(&url).is_some() {
+                continue;
+            }
+            if resources.contains_packed(&url) || !self.remote.start(url.clone()) {
+                catalog.finish_element(url, None);
+            } else {
+                catalog.begin_element(url);
+            }
+        }
+    }
+
     /// Loads the images again that only another request can give.
     pub fn renew(&mut self, catalog: &ImageCatalog, resources: Resources<'_>) {
         for url in catalog.remote(resources) {

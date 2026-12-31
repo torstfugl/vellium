@@ -198,6 +198,7 @@ pub(crate) fn control_art(
         FragmentContent::None
     } else {
         FragmentContent::Svg(Arc::new(SvgGeometry {
+            pictures: Box::default(),
             paths: paths.into_boxed_slice(),
         }))
     }
@@ -225,6 +226,7 @@ pub(crate) fn broken_image(size: vellium_types::Size, rtl: bool) -> FragmentCont
         PaintColor::srgb(0.28, 0.55, 0.23, 1.0),
     );
     FragmentContent::Svg(Arc::new(SvgGeometry {
+        pictures: Box::default(),
         paths: Box::new([frame, sky, landscape]),
     }))
 }

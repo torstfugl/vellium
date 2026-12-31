@@ -1045,44 +1045,42 @@ fn content(
         css::FragmentContent::Svg(svg) => {
             let reference = reference_box(fragment, border, css::GeometryBox::Content);
             let origin = svg_paint_origin(fragment, border, mirror, reference.origin);
-            input::FragmentContent::Svg(
-                svg.paths
-                    .iter()
-                    .map(|svg| {
-                        let path = path(&svg.commands, Point::default(), false);
-                        let matrix = multiply(translation(origin.x, origin.y, 0.0), svg.transform);
-                        input::SvgPath {
-                            paint: PathPaint {
-                                path: Arc::new(path),
-                                fill: svg
-                                    .fill
-                                    .as_ref()
-                                    .map(|paint| (svg_brush(paint), fill_rule(svg.fill_rule))),
-                                stroke: svg
-                                    .stroke
-                                    .as_ref()
-                                    .map(|stroke| (svg_brush(&stroke.paint), svg_stroke(stroke))),
-                            },
-                            clips: svg
-                                .clips
-                                .iter()
-                                .map(|clip| {
-                                    clip_shape(
-                                        clip,
-                                        Rect::new(
-                                            0.0,
-                                            0.0,
-                                            reference.size.width,
-                                            reference.size.height,
-                                        ),
-                                    )
-                                })
-                                .collect(),
-                            transform: (matrix != IDENTITY).then_some(matrix),
-                        }
-                    })
-                    .collect(),
-            )
+            let place = |local| {
+                let matrix = multiply(translation(origin.x, origin.y, 0.0), local);
+                (matrix != IDENTITY).then_some(matrix)
+            };
+            let clips = |clips: &[css::Clip]| {
+                let area = Rect::new(0.0, 0.0, reference.size.width, reference.size.height);
+                clips.iter().map(|clip| clip_shape(clip, area)).collect()
+            };
+            let mut items = Vec::with_capacity(svg.paths.len() + svg.pictures.len());
+            let mut pictures = svg.pictures.iter().peekable();
+            for index in 0..=svg.paths.len() {
+                while let Some(picture) = pictures.next_if(|picture| picture.above <= index) {
+                    items.push(input::SvgItem::Picture(input::SvgPicture {
+                        key: picture.key,
+                        rect: picture.rect,
+                        clips: clips(&picture.clips),
+                        transform: place(IDENTITY),
+                        blend: picture.blend,
+                    }));
+                }
+                let Some(svg) = svg.paths.get(index) else {
+                    break;
+                };
+                let fill = svg.fill.as_ref();
+                let stroke = svg.stroke.as_ref();
+                items.push(input::SvgItem::Path(input::SvgPath {
+                    paint: PathPaint {
+                        path: Arc::new(path(&svg.commands, Point::default(), false)),
+                        fill: fill.map(|paint| (svg_brush(paint), fill_rule(svg.fill_rule))),
+                        stroke: stroke.map(|stroke| (svg_brush(&stroke.paint), svg_stroke(stroke))),
+                    },
+                    clips: clips(&svg.clips),
+                    transform: place(svg.transform),
+                }));
+            }
+            input::FragmentContent::Svg(items.into())
         }
     }
 }
@@ -1308,6 +1306,11 @@ pub(crate) fn filter(value: css::Filter) -> Filter {
         css::Filter::Brightness(v) => Filter::Brightness(v),
         css::Filter::Contrast(v) => Filter::Contrast(v),
         css::Filter::DropShadow(v) => Filter::DropShadow(shadow(v)),
+        // Its blur is that of a text shadow, which is given as twice as much.
+        css::Filter::ShadowOnly(v) => Filter::TextShadow(Shadow {
+            blur: v.blur * 2.0,
+            ..shadow(v)
+        }),
         css::Filter::Grayscale(v) => Filter::Grayscale(v),
         css::Filter::HueRotate(v) => Filter::HueRotate(v),
         css::Filter::Invert(v) => Filter::Invert(v),

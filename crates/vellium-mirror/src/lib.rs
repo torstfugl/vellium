@@ -163,6 +163,9 @@ pub struct LayoutChanges {
     pub overlays: bool,
     /// Elements taken from one parent or slot and put in another.
     pub moved: BTreeSet<NodeId>,
+    /// Elements with other attributes, such as an `id` by which others draw with
+    /// them.
+    pub attributes: BTreeSet<NodeId>,
 }
 
 impl LayoutChanges {
@@ -190,6 +193,7 @@ impl LayoutChanges {
         self.lifted.extend(later.lifted);
         self.overlays |= later.overlays;
         self.moved.extend(later.moved);
+        self.attributes.extend(later.attributes);
     }
 }
 
@@ -533,7 +537,9 @@ impl DomNode {
     fn owns_sheets(&self) -> bool {
         match &self.kind {
             NodeKind::Element(element) => {
-                element.namespace == ns!(html) && matches!(&*element.name, "style" | "link")
+                element.namespace == ns!(html) && &*element.name == "link"
+                    || matches!(element.namespace, ns!(html) | ns!(svg))
+                        && &*element.name == "style"
             }
             NodeKind::ShadowRoot { .. } | NodeKind::Sheet { .. } => true,
             _ => false,
@@ -931,6 +937,13 @@ impl Document {
         (element.namespace == ns!(svg)).then_some(&element.name)
     }
 
+    /// The name of an element of HTML, or of a `style` element in an SVG, which
+    /// is for all of the document as well.
+    pub fn sheet_element(&self, id: NodeId) -> Option<&str> {
+        self.html_element(id)
+            .or_else(|| self.svg_element(id).filter(|name| *name == "style"))
+    }
+
     pub fn is_svg_root(&self, id: NodeId) -> bool {
         self.svg_element(id) == Some("svg")
     }
@@ -988,6 +1001,25 @@ impl Document {
                 .map(|attr| attr.scalar.as_str());
         }
         Some(&attr?.scalar)
+    }
+
+    /// The attributes of an element in no namespace, or in that of XLink and the
+    /// like, by their local names.
+    pub fn attributes(&self, id: NodeId) -> impl Iterator<Item = (&str, &str)> {
+        let element = self.node(id).and_then(|node| node.element());
+        let attributes = element.map_or(&[][..], |element| &element.attrs);
+        attributes
+            .iter()
+            .map(|attribute| (&*attribute.name, attribute.scalar.as_str()))
+    }
+
+    /// What an SVG element refers to by its `href`, or by the older `xlink:href`.
+    pub fn href(&self, id: NodeId) -> Option<&str> {
+        let element = self.node(id)?.element()?;
+        let name = markup5ever::local_name!("href");
+        let href = element.attr(&ns!(), &name);
+        let href = href.or_else(|| element.attr(&ns!(xlink), &name));
+        href.map(|href| href.scalar.as_str())
     }
 
     pub fn sheet_rules(&self, id: u32) -> Option<&[Box<[u16]>]> {

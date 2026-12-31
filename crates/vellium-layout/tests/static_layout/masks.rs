@@ -94,8 +94,8 @@ fn masks_compute_as_in_chromium() {
     assert!(supports("(mask-image: linear-gradient(#000, #0000))"));
     assert!(supports("(-webkit-mask-composite: xor)"));
     assert!(!supports("(mask-composite: xor)"));
-    // No element of the page is drawn as a mask.
-    assert!(!supports("(mask: url(#shape) center)"));
+    // Elements of the page are drawn as masks.
+    assert!(supports("(mask: url(#shape) center)"));
 }
 
 fn composes(style: &str) -> Option<Vec<(MaskCompose, bool)>> {
@@ -135,8 +135,12 @@ fn a_layer_without_an_image_does_not_count() {
         composes(&format!("mask: url(missing.png) intersect, {FADE}")),
         Some(vec![(Over, true)])
     );
-    // An element that is not drawn does not hide what it is a mask of.
-    assert_eq!(composes("mask: url(#shape)"), None);
+    // Neither is anything left of one whose mask element is not there.
+    assert_eq!(composes("mask: url(#shape)"), Some(vec![]));
+    assert_eq!(
+        composes(&format!("mask: url(#shape), {FADE}")),
+        Some(vec![(Over, true)])
+    );
     assert_eq!(
         composes(&format!(
             "-webkit-mask: {FADE}, {FADE}; -webkit-mask-composite: copy"

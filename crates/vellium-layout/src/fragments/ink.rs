@@ -197,6 +197,9 @@ fn paints(fragment: &Fragment, add: &mut impl FnMut(Rect)) -> Option<()> {
             // Paths are drawn from the content box, which paint may round to
             // a whole pixel, through their own transforms.
             let origin = inset(inset(border, fragment.border), fragment.padding).origin;
+            for picture in &svg.pictures {
+                add(grow(shift(picture.rect, origin), 1.0));
+            }
             for path in &svg.paths {
                 let mut bounds: Option<Rect> = None;
                 let mut point = |origin: Point| {

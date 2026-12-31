@@ -34,12 +34,13 @@ use style::{
 use vellium_assets::{ImageCatalog, IntrinsicSize, Resources};
 use vellium_types::fragment::{
     ArtValues, Attachment, BackgroundClip, BackgroundImage, BackgroundLayer, BorderImage,
-    BorderSide, BorderStyle, BoxPaintValues, CellArea, CollapsedSide, ColorSpace, Containment,
-    Cursor, DisplayKind, Edges, GeometryBox, Gradient, GradientGeometry, GradientStop,
-    HueInterpolation, ImageOutset, ImageRendering, ImageSideWidth, ImageSize, ImageSlice,
-    ImageTiling, InteractionValues, LengthPercentage, ObjectFit, Outline, Overflow,
+    BorderSide, BorderStyle, BoxPaintValues, CellArea, Clip as BoxClip, CollapsedSide, ColorSpace,
+    Containment, Cursor, DisplayKind, Edges, Filter, GeometryBox, Gradient, GradientGeometry,
+    GradientStop, HueInterpolation, ImageOutset, ImageRendering, ImageSideWidth, ImageSize,
+    ImageSlice, ImageTiling, InteractionValues, LengthPercentage, ObjectFit, Outline, Overflow,
     OverscrollBehavior, PaintColor, PaintValues, PointerEvents, Position2D, PositionKind,
-    PropertyValues, RadialExtent, Repeat, StackingValues, StopPosition, TextStroke, Visibility,
+    PropertyValues, RadialExtent, Repeat, StackingValues, StopPosition, SvgPicture, TextStroke,
+    Visibility,
 };
 
 /// The sizes of the boxes of a fragment, one in the other.
@@ -49,6 +50,17 @@ pub(crate) struct BoxSizes {
     pub border: Size,
     pub padding: Size,
     pub content: Size,
+}
+
+/// What `url()` values with only a fragment give a box, from elements of the page.
+#[derive(Debug, Default)]
+pub(crate) struct Referred {
+    pub clip: Option<BoxClip>,
+    /// Cuts the box after its mask, where no single shape does.
+    pub cut: Option<SvgPicture>,
+    /// The layers of the mask by their place in the style.
+    pub masks: Vec<(usize, SvgPicture)>,
+    pub filters: Option<Box<[Filter]>>,
 }
 
 /// Project one specified/computed background image. `image-set()` stores the
@@ -81,6 +93,7 @@ pub(crate) fn project(
     resources: Resources<'_>,
     images: &mut ImageCatalog,
     sizes: BoxSizes,
+    referred: Referred,
 ) -> PaintValues {
     let background = css.get_background();
     let current = css.get_color();
@@ -225,8 +238,8 @@ pub(crate) fn project(
             ..Default::default()
         },
         properties: PropertyValues {
-            mask: masks::project(css, resources, images),
-            ..effects::project(css, sizes)
+            mask: masks::project(css, resources, images, &referred),
+            ..effects::project(css, sizes, &referred)
         },
         interaction: interaction(css),
     }

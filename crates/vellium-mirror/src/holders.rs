@@ -132,6 +132,21 @@ impl Document {
         found.into_iter().map(|(_, node)| node).collect()
     }
 
+    /// The first holder of a key below `scope` that `matches`.
+    pub(crate) fn first_holder(
+        &self,
+        scope: NodeId,
+        key: &Key,
+        matches: impl Fn(&Node) -> bool,
+    ) -> Option<NodeId> {
+        let index = self.holders.borrow();
+        let found = index
+            .of(key)
+            .filter(|&id| self.node(id).is_some_and(&matches))
+            .filter_map(|id| Some((self.path(scope, id)?, id)));
+        found.min().map(|(_, id)| id)
+    }
+
     /// The place of each ancestor among its siblings, from the child of
     /// `scope` down to the node itself, when the node is below `scope`.
     /// Comparing two paths gives the tree order.

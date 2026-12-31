@@ -15,14 +15,18 @@ use style::{
     },
 };
 use vellium_assets::{ImageCatalog, Resources};
-use vellium_types::fragment::{
-    BackgroundClip, BackgroundImage, BackgroundLayer, ColorSpace, Gradient, ImageSize,
-    LengthPercentage, MaskCompose, MaskLayer, PaintColor, Position2D,
+use vellium_types::{
+    Rect,
+    fragment::{
+        BackgroundClip, BackgroundImage, BackgroundLayer, ColorSpace, GeometryBox, Gradient,
+        ImageSize, LengthPercentage, MaskCompose, MaskLayer, PaintColor, Position2D, Repeat,
+        SvgPicture,
+    },
 };
 
 use super::{
-    clip, image_size, length_percentage, origin, project_background_image, project_gradient,
-    repetition,
+    Referred, clip, image_size, length_percentage, origin, project_background_image,
+    project_gradient, repetition,
 };
 
 /// The image of a layer.
@@ -41,11 +45,13 @@ pub(super) fn project(
     css: &ComputedValues,
     resources: Resources<'_>,
     images: &mut ImageCatalog,
+    referred: &Referred,
 ) -> Option<Arc<[MaskLayer]>> {
     let svg = css.get_svg();
     let sources = &svg.mask_image.0;
+    let cut = referred.cut.as_ref();
     if sources.iter().all(|image| matches!(image, Image::None)) {
-        return None;
+        return cut.map(|cut| [element(cut, MaskCompose::Over)].into());
     }
     let (x, y) = (&svg.mask_position_x.0, &svg.mask_position_y.0);
     let (sizes, repeats) = (&svg.mask_size.0, &svg.mask_repeat.0);
@@ -55,6 +61,22 @@ pub(super) fn project(
     let mut masks = false;
     for (index, source) in sources.iter().enumerate().rev() {
         let bright = modes[index % modes.len()] == MaskMode::Luminance;
+        let drawn = referred.masks.iter().find(|(layer, _)| *layer == index);
+        if let Some((_, picture)) = drawn {
+            masks = true;
+            let composite = composites[index % composites.len()];
+            layers.push(element(
+                picture,
+                match composite {
+                    _ if index + 1 == sources.len() => MaskCompose::Over,
+                    MaskComposite::Intersect => MaskCompose::In,
+                    MaskComposite::Subtract => MaskCompose::Out,
+                    MaskComposite::Exclude => MaskCompose::Xor,
+                    _ => MaskCompose::Over,
+                },
+            ));
+            continue;
+        }
         let image = match image(source, css.get_color(), bright, resources, images) {
             Source::Skipped => continue,
             Source::Missing => None,
@@ -132,7 +154,34 @@ pub(super) fn project(
             });
         }
     }
+    if let Some(cut) = cut.filter(|_| masks) {
+        layers.push(element(cut, MaskCompose::In));
+    }
     masks.then(|| layers.into())
+}
+
+/// A layer that an element of the page draws, which has its own place and size.
+fn element(picture: &SvgPicture, compose: MaskCompose) -> MaskLayer {
+    let px = |px| LengthPercentage { px, fraction: 0.0 };
+    let Rect { origin, size } = picture.rect;
+    MaskLayer {
+        clip: None,
+        bounded: false,
+        compose,
+        image: Some(BackgroundLayer {
+            image: BackgroundImage::Image(picture.key),
+            origin: GeometryBox::Border,
+            clip: Default::default(),
+            size: ImageSize::Explicit([Some(px(size.width)), Some(px(size.height))]),
+            position: Position2D {
+                x: px(origin.x),
+                y: px(origin.y),
+            },
+            repeat: [Repeat::NoRepeat; 2],
+            attachment: Default::default(),
+            blend: Default::default(),
+        }),
+    }
 }
 
 /// With `bright`, the image covers as much as it is bright.
@@ -168,14 +217,6 @@ fn image(
             Source::Image(BackgroundImage::Image(images.luminance(key)))
         }
         (Some(image), _) => Source::Image(image),
-        (None, Image::Url(url)) if url.local().is_some() => Source::Skipped,
-        // Elements such as `<mask>`, which are not drawn.
-        (None, Image::Url(url))
-            if (url.url())
-                .is_some_and(|url| url.scheme() != "data" && url.fragment().is_some()) =>
-        {
-            Source::Skipped
-        }
         (None, _) => Source::Missing,
     }
 }

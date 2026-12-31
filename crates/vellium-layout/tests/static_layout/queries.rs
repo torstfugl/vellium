@@ -1574,12 +1574,12 @@ fn supports_rules_and_css_supports_say_no_to_what_layout_or_paint_ignore() {
     let mut fixture = Fixture::new(
         "
         div { width: 10px }
-        @supports (filter: url(#a)) { .ignored { width: 20px } }
-        @supports not (filter: url(#a)) { .fallback { width: 30px } }
+        @supports (filter: url(a.svg#a)) { .ignored { width: 20px } }
+        @supports not (filter: url(a.svg#a)) { .fallback { width: 30px } }
         @media screen {
             @supports (display: grid) and (not (columns: 2)) { .nested { width: 40px } }
         }
-        .outer { @supports (clip-path: url(#a)) { width: 50px } }
+        .outer { @supports (clip-path: url(a.svg#a)) { width: 50px } }
         @SUPPORTS (tab-size: 8) { .no-op { width: 60px } }
         ",
     );
@@ -1601,22 +1601,25 @@ fn supports_rules_and_css_supports_say_no_to_what_layout_or_paint_ignore() {
         };
         rect.size.width
     });
-    // Filters and clips by an element are not painted, so the rules that
+    // Filters and clips by an element of another file are not painted, so the rules that
     // ask for them stay off and the fallback applies; a value that asks
     // for what the engine does anyway is supported.
     assert_eq!(widths, [10.0, 30.0, 40.0, 10.0, 60.0]);
 
     let supports = |text: &str| engine.css_supports(&text.encode_utf16().collect::<Vec<_>>());
-    assert!(!supports("(filter: url(#a))"));
-    assert!(!supports("filter: URL(#a) !important"));
-    assert!(!supports("(Clip-Path: url(#a))"));
+    assert!(!supports("(filter: url(a.svg#a))"));
+    assert!(!supports("filter: URL(a.svg#a) !important"));
+    assert!(!supports("(Clip-Path: url(a.svg#a))"));
+    for property in ["filter", "clip-path", "mask"] {
+        assert!(supports(&format!("({property}: url(#a))")), "{property}");
+    }
     assert!(supports("(Clip: rect(0, 0, 0, 0))"));
     assert!(supports("(float: left)"));
     assert!(supports("(display: table-caption)"));
     assert!(!supports("(display: ruby)"));
     assert!(!supports("(display: grid) and (columns: 2)"));
     assert!(supports("(display: grid) or (columns: 2)"));
-    assert!(supports("not (filter: url(#a))"));
+    assert!(supports("not (filter: url(a.svg#a))"));
     assert!(supports("(background-attachment: scroll)"));
     assert!(supports("(tab-size: 8)"));
     assert!(supports("(background-attachment: inherit)"));

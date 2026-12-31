@@ -170,6 +170,27 @@ impl<'a> Cascade<'a> {
         document.selection_style(node, &self.stylist)
     }
 
+    /// The style in which all properties have their initial values.
+    pub fn initial_style(&self) -> &ComputedValues {
+        self.stylist.device().default_computed_values()
+    }
+
+    /// See [`Document::style_inside`].
+    pub fn style_inside(
+        &self,
+        document: &Document,
+        node: NodeId,
+        top: NodeId,
+        around: &ComputedValues,
+    ) -> Option<Arc<ComputedValues>> {
+        document.style_inside(node, top, around, &self.stylist)
+    }
+
+    /// The style of an element, also of one in which nothing is displayed.
+    pub fn any_style(&self, document: &Document, node: NodeId) -> Option<Arc<ComputedValues>> {
+        document.queried_style(node, None, &self.stylist)
+    }
+
     pub fn keyframes(
         &self,
         document: &Document,
@@ -1044,7 +1065,7 @@ impl<'a> Cascade<'a> {
             if let Some(style) = attr("style") {
                 inline_styles.push((id, style));
             }
-            let (css, url) = match document.html_element(id) {
+            let (css, url) = match document.sheet_element(id) {
                 Some("style") => {
                     if attr("type").is_some_and(|mime| {
                         !mime.is_empty() && !mime.eq_ignore_ascii_case("text/css")
@@ -1119,7 +1140,7 @@ impl<'a> Cascade<'a> {
                 css,
                 url,
                 media: attr("media").unwrap_or_default(),
-                inline_owner: (document.html_element(id) == Some("style")).then_some(id),
+                inline_owner: (document.sheet_element(id) == Some("style")).then_some(id),
                 owner: Some(id),
                 whole_rules: document.sheet_rules(id.raw()).is_some(),
             };

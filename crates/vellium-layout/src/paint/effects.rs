@@ -22,7 +22,7 @@ use vellium_types::{
     },
 };
 
-use super::{BoxSizes, color, length_percentage, position2d};
+use super::{BoxSizes, Referred, color, length_percentage, position2d};
 use style::values::{animated::ToAnimatedValue, specified::box_::WillChangeBits};
 
 pub(crate) fn has_transform(css: &ComputedValues) -> bool {
@@ -51,6 +51,18 @@ fn own_transform(css: &ComputedValues, border: Size) -> Box<[Transform]> {
     }
     operations.extend(geometry.transform.0.iter().cloned());
     transform(&operations, border).unwrap_or_default()
+}
+
+/// The transform of an SVG element whose reference box has this size, as
+/// `matrix()` takes it.
+pub(crate) fn flat_transform(css: &ComputedValues, area: Size) -> [f32; 6] {
+    match &*own_transform(css, area) {
+        [transform] => {
+            let [x, y, _, w] = transform.matrix(area);
+            [x[0], x[1], y[0], y[1], w[0], w[1]]
+        }
+        _ => [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+    }
 }
 
 /// Where the transform of a box shows an area of it. Both start at its border
@@ -112,7 +124,11 @@ pub(crate) fn transformed(
     }
 }
 
-pub(super) fn project(css: &ComputedValues, sizes: BoxSizes) -> PropertyValues {
+pub(super) fn project(
+    css: &ComputedValues,
+    sizes: BoxSizes,
+    referred: &Referred,
+) -> PropertyValues {
     let border = sizes.border;
     let geometry = css.get_box();
     let effects = css.get_effects();
@@ -149,12 +165,13 @@ pub(super) fn project(css: &ComputedValues, sizes: BoxSizes) -> PropertyValues {
             .will_change
             .bits
             .intersects(WillChangeBits::OPACITY | WillChangeBits::FIXPOS_CB_NON_SVG),
-        clip: super::shapes::clip(css.get_clip_path(), sizes),
+        clip: (referred.clip.clone()).or_else(|| super::shapes::clip(css.get_clip_path(), sizes)),
         clip_rect: matches!(geometry.position, Position::Absolute | Position::Fixed)
             .then(|| super::shapes::clip_rect(&effects.clip, border))
             .flatten(),
         opacity: effects.opacity,
-        filters: filters(&effects.filter.0, css.get_color()),
+        filters: (referred.filters.clone())
+            .unwrap_or_else(|| filters(&effects.filter.0, css.get_color())),
         backdrop_filters: filters(&effects.backdrop_filter.0, css.get_color()),
         blend: blend(effects.mix_blend_mode),
         ..Default::default()

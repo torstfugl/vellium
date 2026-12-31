@@ -1425,7 +1425,14 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
                 );
             }
             FragmentContent::Svg(paths) => {
-                for path in paths.as_ref() {
+                for item in paths.as_ref() {
+                    let path = match item {
+                        SvgItem::Path(path) => path,
+                        SvgItem::Picture(picture) => {
+                            self.picture(picture);
+                            continue;
+                        }
+                    };
                     let mut refs = self.refs;
                     if let Some(local) = path.transform {
                         refs = self.properties.add_transform(refs, fragment.owner, local);
@@ -1441,6 +1448,32 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
                 }
             }
         }
+    }
+
+    fn picture(&mut self, picture: &SvgPicture) {
+        let mut refs = self.refs;
+        if let Some(local) = picture.transform {
+            refs = (self.properties).add_transform(refs, self.fragment.owner, local);
+        }
+        for shape in &picture.clips {
+            refs = self.properties.add_clip(refs, shape.clone());
+        }
+        if picture.blend != BlendMode::Normal {
+            refs = self.properties.add_group(refs, picture.rect, picture.blend);
+        }
+        self.push_with(
+            refs,
+            picture.rect,
+            Primitive::Image(ImageQuad {
+                source: ImageSource::Decoded(picture.key),
+                src: Rect {
+                    origin: Point::default(),
+                    size: picture.rect.size,
+                },
+                dst: picture.rect,
+                sampling: self.fragment.style.image_sampling,
+            }),
+        );
     }
 
     /// Draws text, all in the color of `mask` if there is one.

@@ -41,6 +41,7 @@ fn gap(gap: &Gap) -> String {
         Values::Keywords(values) => ("keywords", values),
         Values::Except(values) => ("except", values),
         Values::Containing(values) => ("containing", values),
+        Values::InFile => ("in file", &[]),
     };
     object(&[
         ("consumer", json!(consumer(gap.consumer)).to_string()),

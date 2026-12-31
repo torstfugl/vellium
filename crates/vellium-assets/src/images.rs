@@ -272,10 +272,35 @@ pub struct DecodedImage {
     svg: Option<Arc<[u8]>>,
 }
 
+/// What an SVG image is drawn from.
+#[derive(Clone, Debug)]
+enum Drawing {
+    File(Arc<[u8]>),
+    /// Of an SVG in the page.
+    Part(Arc<crate::svg::Part>),
+}
+
+impl Drawing {
+    fn rasterize(&self, natural: [u32; 2], scale: [f64; 2]) -> Option<Bitmap> {
+        let part = match self {
+            Self::File(svg) => return rasterize_svg(svg, natural, scale),
+            Self::Part(part) => part,
+        };
+        let size = [0, 1].map(|i| (f64::from(natural[i]) * scale[i]).round() as u32);
+        let image = part.draw(size, scale)?;
+        Some(Bitmap {
+            size,
+            stride: size[0].checked_mul(4)?,
+            format: BitmapFormat::Rgba8SrgbPremultiplied,
+            pixels: image.take().into(),
+        })
+    }
+}
+
 /// An SVG image, which can be drawn sharp at any size.
 #[derive(Debug)]
 struct Vector {
-    svg: Arc<[u8]>,
+    svg: Drawing,
     natural_size: [u32; 2],
     /// Its bitmaps at other sizes, for canvases.
     sizes: Vec<SizedImage>,
@@ -286,7 +311,7 @@ struct Vector {
 }
 
 impl Vector {
-    fn new(svg: Arc<[u8]>, natural_size: [u32; 2]) -> Self {
+    fn new(svg: Drawing, natural_size: [u32; 2]) -> Self {
         Self {
             svg,
             natural_size,
@@ -322,7 +347,7 @@ impl Vector {
 /// An SVG image at the size that a page wants, which any thread can draw.
 #[derive(Clone, Debug)]
 pub struct PageImage {
-    svg: Arc<[u8]>,
+    svg: Drawing,
     natural: [u32; 2],
     scale: [f64; 2],
     bright: bool,
@@ -346,11 +371,12 @@ impl PageImage {
         ];
         // A canvas always stretches the image. A page does not.
         if (x / y - 1.0).abs() > 0.01
-            && let Some(svg) = resize_svg(&self.svg, size)
+            && let Drawing::File(svg) = &self.svg
+            && let Some(svg) = resize_svg(svg, size)
         {
             return rasterize_svg(&svg, size.map(|side| side.round() as u32), [1.0; 2]);
         }
-        rasterize_svg(&self.svg, self.natural, self.scale)
+        self.svg.rasterize(self.natural, self.scale)
     }
 }
 
@@ -386,6 +412,25 @@ impl DecodedImage {
             svg,
         })
     }
+}
+
+/// A PNG file of a bitmap.
+fn png(bitmap: &Bitmap) -> Option<Vec<u8>> {
+    let mut pixels = bitmap.pixels.to_vec();
+    if bitmap.format == BitmapFormat::Rgba8SrgbPremultiplied {
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            let alpha = u32::from(pixel[3]).max(1);
+            for channel in &mut pixel[..3] {
+                *channel = (u32::from(*channel) * 255 / alpha).min(255) as u8;
+            }
+        }
+    }
+    let [width, height] = bitmap.size;
+    let mut file = Cursor::new(Vec::new());
+    image::RgbaImage::from_raw(width, height, pixels)?
+        .write_to(&mut file, image::ImageFormat::Png)
+        .ok()?;
+    Some(file.into_inner())
 }
 
 /// Black that covers as much as each pixel is bright.
@@ -442,6 +487,12 @@ pub struct ImageCatalog {
     bright_of: HashMap<ImageKey, ImageKey>,
     /// The files of blob images, whose URLs are often revoked once they load.
     blobs: HashMap<Url, (Arc<[u8]>, String)>,
+    /// Images as data URLs, for the SVGs that they are in.
+    inlined: HashMap<Url, Option<Arc<str>>>,
+    /// Parts of other SVG files by their URLs with fragments.
+    parts: HashMap<Url, Option<Arc<str>>>,
+    /// What only a request can give.
+    wanted: Vec<Url>,
 }
 
 fn sized_key(urls: &mut Vec<Option<Url>>) -> ImageKey {
@@ -459,7 +510,7 @@ impl ImageCatalog {
             let intrinsic = if is_svg(&resource.mime) {
                 let intrinsic = svg_metadata(&resource.bytes)?;
                 let svg = Arc::from(resource.bytes.as_ref());
-                vector = Some(Vector::new(svg, natural_size(intrinsic)));
+                vector = Some(Vector::new(Drawing::File(svg), natural_size(intrinsic)));
                 intrinsic
             } else if crate::avif::is_avif(&resource.mime, &resource.bytes) {
                 let [width, height] = crate::avif::dimensions(&resource.bytes)?;
@@ -480,6 +531,111 @@ impl ImageCatalog {
         });
         self.images.insert(url.clone(), image);
         image
+    }
+
+    /// Whether an image has loaded or never will. Asks for it if not.
+    fn is_settled(&mut self, resources: Resources<'_>, url: &Url) -> bool {
+        match self.element_state(url) {
+            Some(ElementImage::Finished(_)) => true,
+            Some(ElementImage::Pending) => false,
+            None if self.find(resources, url).is_some() => true,
+            None => {
+                // It is not known to be missing yet.
+                self.images.remove(url);
+                self.wanted.push(url.clone());
+                false
+            }
+        }
+    }
+
+    /// The images to load for the SVGs of the page.
+    pub fn take_wanted(&mut self) -> Vec<Url> {
+        std::mem::take(&mut self.wanted)
+    }
+
+    /// An image as a data URL, or nothing until it has loaded.
+    pub fn inline(&mut self, resources: Resources<'_>, url: &Url) -> Option<Arc<str>> {
+        if let Some(known) = self.inlined.get(url) {
+            return known.clone();
+        }
+        if !self.is_settled(resources, url) {
+            return None;
+        }
+        let key = self.images.get(url).copied().flatten()?.key;
+        let vector = self.vectors.get(&key).map(|vector| &vector.svg);
+        let file = match vector {
+            Some(Drawing::File(svg)) => Some(("image/svg+xml", svg.to_vec())),
+            _ => {
+                let own = resources
+                    .get(url)
+                    .map(|resource| resource.bytes.into_owned());
+                let known = own.and_then(|bytes| {
+                    let format = image::guess_format(&bytes).ok()?;
+                    Some((format.to_mime_type(), bytes))
+                });
+                known.or_else(|| Some(("image/png", png(&self.bitmap(key, resources)?)?)))
+            }
+        };
+        let url = url.clone();
+        let inlined = file.map(|(mime, bytes)| {
+            let engine = base64::engine::general_purpose::STANDARD;
+            Arc::from(format!("data:{mime};base64,{}", engine.encode(bytes)))
+        });
+        self.inlined.insert(url, inlined.clone());
+        inlined
+    }
+
+    /// The element of another SVG file that a URL names, with what it refers to
+    /// in there, and the id it has in that. Nothing until the file has loaded.
+    pub fn part_of_file(
+        &mut self,
+        resources: Resources<'_>,
+        url: &Url,
+    ) -> Option<(Arc<str>, String)> {
+        let id = url.fragment()?;
+        let id = percent_decode_str(id).decode_utf8().ok()?.into_owned();
+        let mut file = url.clone();
+        file.set_fragment(None);
+        if !self.is_settled(resources, &file) {
+            return None;
+        }
+        let key = self.images.get(&file).copied().flatten()?.key;
+        let prefix = format!("file{}-", key.0);
+        let part = match self.parts.get(url) {
+            Some(known) => known.clone(),
+            None => {
+                let part = match &self.vectors.get(&key)?.svg {
+                    Drawing::File(svg) => crate::svg::svg_part(svg, &id, &prefix),
+                    Drawing::Part(_) => None,
+                };
+                let part = part.map(Arc::from);
+                self.parts.insert(url.clone(), part.clone());
+                part
+            }
+        };
+        Some((part?, format!("{prefix}{id}")))
+    }
+
+    /// Takes a part of an SVG in the page as an image, until
+    /// [`Self::drop_part`].
+    pub(crate) fn add_part(&mut self, part: crate::svg::Part, size: [u32; 2]) -> ImageKey {
+        let key = sized_key(&mut self.urls);
+        let vector = Vector::new(Drawing::Part(Arc::new(part)), size);
+        self.vectors.insert(key, vector);
+        key
+    }
+
+    /// Whether an image is a part of an SVG in the page.
+    pub fn is_part(&self, key: ImageKey) -> bool {
+        let vector = self.vectors.get(&key);
+        vector.is_some_and(|vector| matches!(vector.svg, Drawing::Part(_)))
+    }
+
+    /// Forgets a part of an SVG, and returns the key of its bitmap at another size.
+    pub fn drop_part(&mut self, key: ImageKey) -> Option<ImageKey> {
+        self.bitmaps.remove(&key);
+        let vector = self.vectors.remove(&key)?;
+        vector.page.map(|page| page.key)
     }
 
     /// The natural size of an image that [`Self::find`] gave.
@@ -540,7 +696,8 @@ impl ImageCatalog {
             };
             let size = decoded.natural_size;
             if let Some(svg) = decoded.svg {
-                self.vectors.insert(key, Vector::new(svg, size));
+                self.vectors
+                    .insert(key, Vector::new(Drawing::File(svg), size));
             }
             self.bitmaps.insert(key, decoded.bitmap);
             self.images.insert(
@@ -573,7 +730,7 @@ impl ImageCatalog {
             return Some(bitmap.clone());
         }
         if let Some(vector) = self.vectors.get(&key) {
-            return rasterize_svg(&vector.svg, vector.natural_size, [1.0; 2]);
+            return vector.svg.rasterize(vector.natural_size, [1.0; 2]);
         }
         for vector in self.vectors.values() {
             let natural = vector.natural_size;
@@ -581,7 +738,7 @@ impl ImageCatalog {
                 return vector.on_page(sized.scale).draw();
             }
             if let Some(sized) = vector.sizes.iter().find(|sized| sized.key == key) {
-                return rasterize_svg(&vector.svg, natural, sized.scale);
+                return vector.svg.rasterize(natural, sized.scale);
             }
         }
         let url = self.url(key)?;
@@ -633,7 +790,7 @@ impl ImageCatalog {
         self.urls.push(Some(url.clone()));
         let key = ImageKey(self.urls.len() as u64);
         if let Some(svg) = decoded.svg {
-            let vector = Vector::new(svg, decoded.natural_size);
+            let vector = Vector::new(Drawing::File(svg), decoded.natural_size);
             self.vectors.insert(key, vector);
         }
         self.bitmaps.insert(key, decoded.bitmap);

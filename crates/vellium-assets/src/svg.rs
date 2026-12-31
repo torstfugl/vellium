@@ -4,18 +4,20 @@ use std::{borrow::Cow, collections::HashMap, rc::Rc, sync::Arc};
 
 use kurbo::{ParamCurveArclen, PathEl};
 use resvg::{
-    tiny_skia::{PathSegment, Transform},
-    usvg::{self, Color, Group, Node, Paint, PaintOrder},
+    tiny_skia::{PathSegment, Pixmap, Transform},
+    usvg::{self, Color, Group, Node, Opacity, Paint, PaintOrder},
 };
 use vellium_types::{
     Point, Rect,
     fragment::{
-        Clip, ClipShape, ColorSpace, Edges, FillRule, GeometryBox, Gradient, GradientGeometry,
-        GradientStop, HueInterpolation, LengthPercentage, LineCap, LineJoin, PaintColor,
-        PathCommand, Position2D, RadialExtent, StopPosition, SvgGeometry, SvgPaint, SvgPath,
-        SvgStroke,
+        BlendMode, Clip, ClipShape, ColorSpace, Edges, FillRule, GeometryBox, Gradient,
+        GradientGeometry, GradientStop, HueInterpolation, LengthPercentage, LineCap, LineJoin,
+        PaintColor, PathCommand, Position2D, RadialExtent, StopPosition, SvgGeometry, SvgPaint,
+        SvgPath, SvgPicture, SvgStroke,
     },
 };
+
+use crate::ImageCatalog;
 
 /// What starts the ids given to shapes with attributes that usvg drops.
 const MARKED: &str = "vellium-marked-";
@@ -29,18 +31,307 @@ struct Marks {
     length: Option<f32>,
 }
 
-pub fn svg_geometry(xml: &str) -> Option<SvgGeometry> {
+/// What an SVG draws: paths, as far as those can, and images of the rest, which
+/// `images` holds. With `clipped` nothing outside of its size shows.
+pub fn svg_geometry(xml: &str, clipped: bool, images: &mut ImageCatalog) -> Option<SvgGeometry> {
     let (xml, marks) = mark(xml);
     let tree = usvg::Tree::from_str(&xml, &crate::images::svg_options()).ok()?;
+    let tree = Arc::new(tree);
+    let (width, height) = (tree.size().width(), tree.size().height());
+    let around = if clipped { 0.0 } else { UNCLIPPED };
     let mut reader = PathReader {
         marks,
+        images,
+        tree: &tree,
+        area: Rect::new(
+            -around,
+            -around,
+            width + 2.0 * around,
+            height + 2.0 * around,
+        ),
+        place: Vec::new(),
         clips: Vec::new(),
         paths: Vec::new(),
+        pictures: Vec::new(),
     };
     reader.group(tree.root(), 1.0);
     Some(SvgGeometry {
-        paths: reader.paths.into_boxed_slice(),
+        paths: reader.paths.into(),
+        pictures: reader.pictures.into(),
     })
+}
+
+/// All of an SVG as one image, which `images` holds.
+pub fn svg_picture(xml: &str, images: &mut ImageCatalog) -> Option<SvgPicture> {
+    let tree = usvg::Tree::from_str(xml, &crate::images::svg_options()).ok()?;
+    let area = Rect::new(
+        0.0,
+        0.0,
+        tree.size().width().ceil(),
+        tree.size().height().ceil(),
+    );
+    let part = Part {
+        tree: Arc::new(tree),
+        place: Box::default(),
+        origin: Point::default(),
+        opacity: 1.0,
+    };
+    let size = [area.size.width as u32, area.size.height as u32];
+    Some(SvgPicture {
+        key: images.add_part(part, size),
+        rect: area,
+        clips: Box::default(),
+        blend: BlendMode::Normal,
+        above: 0,
+    })
+}
+
+/// The element with an id in an SVG file and what it refers to in there, to put
+/// into another SVG with all ids after a `prefix`.
+pub fn svg_part(file: &[u8], id: &str, prefix: &str) -> Option<String> {
+    let text = std::str::from_utf8(file).ok()?;
+    let xml = roxmltree::Document::parse(text).ok()?;
+    let with_id = |id: &str| {
+        xml.descendants()
+            .find(|node| node.attribute("id") == Some(id))
+    };
+    let mut wanted = vec![with_id(id)?];
+    let mut taken = Vec::new();
+    let mut part = String::from("<defs>");
+    for node in xml.descendants() {
+        if node.has_tag_name((SVG, "style")) {
+            write_part(node, prefix, &mut part);
+        }
+    }
+    while let Some(node) = wanted.pop() {
+        if node.ancestors().any(|around| taken.contains(&around.id())) {
+            continue;
+        }
+        taken.push(node.id());
+        write_part(node, prefix, &mut part);
+        let values = node.descendants().flat_map(|node| node.attributes());
+        for value in values.map(|attribute| attribute.value()) {
+            let whole = value.trim().strip_prefix('#').into_iter();
+            let urls = value.split("url(").skip(1).filter_map(|url| {
+                let url = url.split(')').next()?.trim();
+                url.trim_matches(['"', '\'']).trim().strip_prefix('#')
+            });
+            wanted.extend(whole.chain(urls).filter_map(with_id));
+        }
+    }
+    part.push_str("</defs>");
+    Some(part)
+}
+
+const SVG: &str = "http://www.w3.org/2000/svg";
+
+fn write_part(node: roxmltree::Node<'_, '_>, prefix: &str, to: &mut String) {
+    let escape = |value: &str| {
+        let value = value.replace('&', "&amp;").replace('<', "&lt;");
+        value.replace('"', "&quot;")
+    };
+    if let Some(text) = node.text().filter(|_| node.is_text()) {
+        to.push_str(&escape(text));
+        return;
+    }
+    let name = node.tag_name();
+    if !node.is_element() || name.namespace() != Some(SVG) {
+        return;
+    }
+    to.push('<');
+    to.push_str(name.name());
+    for attribute in node.attributes() {
+        let (name, value) = (attribute.name(), attribute.value());
+        let is_plain = attribute.namespace().is_none();
+        // `href` comes before its older form with a namespace.
+        if !is_plain && (name != "href" || has_plain_href(node)) {
+            continue;
+        }
+        let value = match name {
+            "id" => format!("{prefix}{value}"),
+            "href" if value.trim().starts_with('#') => {
+                format!("#{prefix}{}", &value.trim()[1..])
+            }
+            _ => ["url(#", "url('#", "url(\"#"]
+                .iter()
+                .fold(value.to_owned(), |value, start| {
+                    value.replace(start, &format!("{start}{prefix}"))
+                }),
+        };
+        to.push(' ');
+        to.push_str(name);
+        to.push_str("=\"");
+        to.push_str(&escape(&value));
+        to.push('"');
+    }
+    to.push('>');
+    for child in node.children() {
+        write_part(child, prefix, to);
+    }
+    to.push_str("</");
+    to.push_str(name.name());
+    to.push('>');
+}
+
+fn has_plain_href(node: roxmltree::Node<'_, '_>) -> bool {
+    let mut attributes = node.attributes();
+    attributes.any(|attribute| attribute.name() == "href" && attribute.namespace().is_none())
+}
+
+/// How far around an SVG that nothing clips its pictures go.
+const UNCLIPPED: f32 = 2048.0;
+
+/// A node of an SVG, to draw as an image of its own.
+#[derive(Debug)]
+pub(crate) struct Part {
+    tree: Arc<usvg::Tree>,
+    /// Which child to go to from each group, from the root. All of it without any.
+    place: Box<[usize]>,
+    /// Where the image starts in the SVG.
+    origin: Point,
+    opacity: f32,
+}
+
+impl Part {
+    pub fn draw(&self, size: [u32; 2], scale: [f64; 2]) -> Option<Pixmap> {
+        let Some((last, around)) = self.place.split_last() else {
+            let mut image = Pixmap::new(size[0], size[1])?;
+            let transform = Transform::from_scale(scale[0] as f32, scale[1] as f32);
+            resvg::render(&self.tree, transform, &mut image.as_mut());
+            return Some(image);
+        };
+        let mut group = self.tree.root();
+        for &child in around {
+            let Node::Group(inner) = group.children().get(child)? else {
+                return None;
+            };
+            group = inner;
+        }
+        let node = group.children().get(*last)?;
+        let mut image = Pixmap::new(size[0], size[1])?;
+        let transform = Transform::from_scale(scale[0] as f32, scale[1] as f32)
+            .pre_translate(-self.origin.x, -self.origin.y)
+            .pre_concat(group.abs_transform());
+        // It moves the node to the start of the image itself.
+        let bounds = node.abs_layer_bounding_box()?;
+        let transform = transform.pre_translate(bounds.x(), bounds.y());
+        resvg::render_node(node, transform, &mut image.as_mut());
+        if self.opacity < 1.0 {
+            for channel in image.data_mut() {
+                *channel = (f32::from(*channel) * self.opacity).round() as u8;
+            }
+        }
+        Some(image)
+    }
+}
+
+/// How many times something is painted in a group, of which more than one can
+/// overlap.
+fn layers(group: &Group) -> usize {
+    let count = |node: &Node| match node {
+        Node::Group(group) => layers(group),
+        Node::Path(path) if path.is_visible() => {
+            usize::from(path.fill().is_some()) + usize::from(path.stroke().is_some())
+        }
+        Node::Path(_) => 0,
+        _ => 1,
+    };
+    group.children().iter().map(count).sum()
+}
+
+/// Whether something in a group goes with what is below the group.
+fn blends(group: &Group) -> bool {
+    let blended = |node: &Node| {
+        matches!(node, Node::Group(group)
+            if group.blend_mode() != usvg::BlendMode::Normal || !isolates(group) && blends(group))
+    };
+    group.children().iter().any(blended)
+}
+
+/// Whether nothing in a group sees what is below it.
+fn isolates(group: &Group) -> bool {
+    group.isolate()
+        || group.opacity() != Opacity::ONE
+        || group.clip_path().is_some()
+        || group.mask().is_some()
+        || !group.filters().is_empty()
+        || group.blend_mode() != usvg::BlendMode::Normal
+}
+
+/// Whether one path can stand for all shapes of a clip.
+fn is_plain(clip: &usvg::ClipPath) -> bool {
+    fn shapes(group: &Group, even_odd: &mut usize) -> Option<usize> {
+        let mut count = 0;
+        for child in group.children() {
+            count += match child {
+                Node::Group(group) if group.clip_path().is_some() => return None,
+                Node::Group(group) => shapes(group, even_odd)?,
+                Node::Path(path) => {
+                    *even_odd += usize::from(fill_rule(path) == FillRule::EvenOdd);
+                    1
+                }
+                _ => return None,
+            };
+        }
+        Some(count)
+    }
+    let mut even_odd = 0;
+    let count = shapes(clip.root(), &mut even_odd);
+    count.is_some_and(|count| count < 2 || even_odd == 0) && clip.clip_path().is_none_or(is_plain)
+}
+
+/// Whether a group is more than the paths in it.
+fn needs_picture(group: &Group) -> bool {
+    group.mask().is_some()
+        || !group.filters().is_empty()
+        || group.blend_mode() != usvg::BlendMode::Normal
+        || group.opacity() != Opacity::ONE && layers(group) > 1
+        || isolates(group) && blends(group)
+        || group.clip_path().is_some_and(|clip| !is_plain(clip))
+}
+
+/// Whether the paints of a path can be drawn as they are, in a space that
+/// `own` moves.
+fn is_painted(path: &usvg::Path) -> bool {
+    let is_plain = |paint: &Paint| match paint {
+        Paint::Color(_) | Paint::LinearGradient(_) => true,
+        // Around its center only, and without a turn or skew of its circles.
+        Paint::RadialGradient(gradient) => {
+            let t = path.abs_transform().pre_concat(gradient.transform());
+            let upright = |t: Transform| t.kx == 0.0 && t.ky == 0.0;
+            gradient.fx() == gradient.cx()
+                && gradient.fy() == gradient.cy()
+                && gradient.fr().get() == 0.0
+                && upright(t)
+                && upright(gradient.transform())
+        }
+        Paint::Pattern(_) => false,
+    };
+    path.fill().is_none_or(|fill| is_plain(fill.paint()))
+        && path.stroke().is_none_or(|stroke| is_plain(stroke.paint()))
+}
+
+fn blend(mode: usvg::BlendMode) -> BlendMode {
+    use usvg::BlendMode as Mode;
+    match mode {
+        Mode::Normal => BlendMode::Normal,
+        Mode::Multiply => BlendMode::Multiply,
+        Mode::Screen => BlendMode::Screen,
+        Mode::Overlay => BlendMode::Overlay,
+        Mode::Darken => BlendMode::Darken,
+        Mode::Lighten => BlendMode::Lighten,
+        Mode::ColorDodge => BlendMode::ColorDodge,
+        Mode::ColorBurn => BlendMode::ColorBurn,
+        Mode::HardLight => BlendMode::HardLight,
+        Mode::SoftLight => BlendMode::SoftLight,
+        Mode::Difference => BlendMode::Difference,
+        Mode::Exclusion => BlendMode::Exclusion,
+        Mode::Hue => BlendMode::Hue,
+        Mode::Saturation => BlendMode::Saturation,
+        Mode::Color => BlendMode::Color,
+        Mode::Luminosity => BlendMode::Luminosity,
+        Mode::PlusLighter => BlendMode::PlusLighter,
+    }
 }
 
 /// Gives each shape with such an attribute an id, and returns what they have.
@@ -104,21 +395,72 @@ fn length(commands: &[PathCommand]) -> f64 {
         .sum()
 }
 
-struct PathReader {
+struct PathReader<'a> {
     marks: HashMap<String, Marks>,
+    images: &'a mut ImageCatalog,
+    tree: &'a Arc<usvg::Tree>,
+    /// Outside of it nothing shows.
+    area: Rect,
+    /// Which child of each group is read.
+    place: Vec<usize>,
     /// Around what is read, in the space of the SVG.
     clips: Vec<Rc<[SvgShape]>>,
     paths: Vec<SvgPath>,
+    pictures: Vec<SvgPicture>,
 }
 
-impl PathReader {
+impl PathReader<'_> {
+    /// Has an image stand for a node.
+    fn picture(&mut self, node: &Node, opacity: f32) {
+        let bounds = match node {
+            Node::Group(group) => group.abs_layer_bounding_box().map(|rect| rect.to_rect()),
+            _ => node.abs_stroke_bounding_box(),
+        };
+        // Edges take a part of the pixels around them.
+        let Some(bounds) = bounds.map(rect).and_then(|bounds| {
+            let (left, top) = (bounds.origin.x.floor() - 1.0, bounds.origin.y.floor() - 1.0);
+            let (right, bottom) = (bounds.max_x().ceil() + 1.0, bounds.max_y().ceil() + 1.0);
+            let around = Rect::new(left, top, right - left, bottom - top);
+            around.intersection(&self.area)
+        }) else {
+            return;
+        };
+        let (left, top) = (bounds.origin.x.floor(), bounds.origin.y.floor());
+        let size = [bounds.max_x().ceil() - left, bounds.max_y().ceil() - top];
+        let part = Part {
+            tree: Arc::clone(self.tree),
+            place: self.place.as_slice().into(),
+            origin: Point { x: left, y: top },
+            opacity,
+        };
+        let clips = self.clips.iter();
+        self.pictures.push(SvgPicture {
+            key: self.images.add_part(part, size.map(|side| side as u32)),
+            rect: Rect::new(left, top, size[0], size[1]),
+            clips: clips
+                .map(|shapes| clip(shapes, Transform::identity()))
+                .collect(),
+            blend: match node {
+                Node::Group(group) => blend(group.blend_mode()),
+                _ => BlendMode::Normal,
+            },
+            above: self.paths.len(),
+        });
+    }
+
     fn group(&mut self, group: &Group, opacity: f32) {
         let clips = self.clips.len();
         self.clips.extend(clips_of(group));
         let opacity = opacity * group.opacity().get();
-        for child in group.children() {
+        for (index, child) in group.children().iter().enumerate() {
+            self.place.push(index);
             match child {
+                Node::Group(group) if needs_picture(group) => self.picture(child, opacity),
                 Node::Group(group) => self.group(group, opacity),
+                Node::Image(_) => self.picture(child, opacity),
+                Node::Path(path) if path.is_visible() && !is_painted(path) => {
+                    self.picture(child, opacity);
+                }
                 Node::Path(path) if path.is_visible() => {
                     let t = path.abs_transform();
                     // Normalize uniform viewBox scales into viewport-space paths so
@@ -126,8 +468,15 @@ impl PathReader {
                     // A fixed stroke has the same width in there at any transform.
                     let marks = self.marks.get(path.id()).copied().unwrap_or_default();
                     let fixed = path.stroke().is_some() && marks.fixed_stroke;
-                    let uniform = t.kx == 0.0 && t.ky == 0.0 && t.sx == t.sy && t.sx > 0.0;
-                    let stroke_scale = if uniform && !fixed { t.sx } else { 1.0 };
+                    // Without a stroke any transform does, and with one those that
+                    // keep its width the same all around. A path that is
+                    // transformed as it is drawn has softer edges.
+                    let scale = t.sx.hypot(t.ky);
+                    let near = |a: f32, b: f32| (a - b).abs() <= scale * 1e-5;
+                    let turned = near(t.sx, t.sy) && near(t.kx, -t.ky)
+                        || near(t.sx, -t.sy) && near(t.kx, t.ky);
+                    let uniform = scale > 0.0 && (path.stroke().is_none() || turned);
+                    let stroke_scale = if uniform && !fixed { scale } else { 1.0 };
                     let commands = path
                         .data()
                         .segments()
@@ -201,6 +550,7 @@ impl PathReader {
                 }
                 _ => {}
             }
+            self.place.pop();
         }
         self.clips.truncate(clips);
     }
@@ -630,9 +980,13 @@ fn mapped(r: Rect, t: Transform) -> Rect {
 mod tests {
     use super::*;
 
+    fn drawn(xml: &str) -> Option<SvgGeometry> {
+        svg_geometry(xml, true, &mut ImageCatalog::default())
+    }
+
     #[test]
     fn projects_svg_viewbox_and_stroke_in_viewport_pixels() {
-        let geometry = svg_geometry(
+        let geometry = drawn(
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40" viewBox="0 0 10 10">
             <path d="M1,2 L3,4" fill="none" stroke="red" stroke-width="0.5" stroke-dasharray="1 2"/>
         </svg>"#,
@@ -655,13 +1009,11 @@ mod tests {
 
     #[test]
     fn dashes_are_parts_of_the_length_that_a_path_says_it_has() {
-        let geometry = svg_geometry(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 10 10">
+        let geometry = drawn(r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 10 10">
             <path d="M0,0 H8" pathLength="1" stroke="red" stroke-dasharray="0.5 1" stroke-dashoffset="0.25"/>
             <path d="M0,0 H4" pathLength="8" stroke="red" stroke-dasharray="2"/>
             <path d="M0,0 H4" pathLength="0" stroke="red" stroke-dasharray="2"/>
-        </svg>"#,
-        )
+        </svg>"#)
         .unwrap();
         let dashes = geometry.paths.iter().map(|path| {
             let stroke = path.stroke.as_ref().unwrap();
@@ -679,14 +1031,12 @@ mod tests {
 
     #[test]
     fn a_non_scaling_stroke_keeps_its_width() {
-        let geometry = svg_geometry(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 80 80">
+        let geometry = drawn(r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 80 80">
             <path d="M0,0 L9,9" stroke="red" stroke-width="2" vector-effect="non-scaling-stroke"/>
             <rect id="r" width="9" height="9" stroke="red" stroke-width="2" vector-effect="non-scaling-stroke"/>
             <g transform="scale(2 8)"><line x2="9" stroke="red" stroke-width="2" vector-effect="non-scaling-stroke"/></g>
             <path d="M0,0 L9,9" stroke="red" stroke-width="2"/>
-        </svg>"#,
-        )
+        </svg>"#)
         .unwrap();
         let widths: Vec<_> = geometry
             .paths
@@ -707,7 +1057,7 @@ mod tests {
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><defs>{gradient}</defs>
             <rect x="50" width="100" height="50" fill="url(#g)"/></svg>"#
         );
-        let geometry = svg_geometry(&xml).unwrap();
+        let geometry = drawn(&xml).unwrap();
         let Some(SvgPaint::Gradient(gradient)) = &geometry.paths[0].fill else {
             panic!("a gradient")
         };
@@ -780,16 +1130,96 @@ mod tests {
     }
 
     #[test]
+    fn what_is_more_than_paths_becomes_a_picture_in_its_place() {
+        let mut images = ImageCatalog::default();
+        let xml = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><defs>
+            <mask id="m"><rect width="40" height="40" fill="#fff"/></mask>
+            <pattern id="p" width="4" height="4" patternUnits="userSpaceOnUse"><rect width="2" height="2"/></pattern></defs>
+            <rect width="9" height="9"/>
+            <rect x="10" y="10" width="8" height="6" mask="url(#m)"/>
+            <g opacity=".5"><rect width="9" height="9"/></g>
+            <g opacity=".5"><rect width="9" height="9"/><rect width="5" height="5"/></g>
+            <rect x="30" width="20" height="9" fill="url(#p)"/></svg>"##;
+        let geometry = svg_geometry(xml, true, &mut images).unwrap();
+        // Nothing overlaps in the first group, which needs no picture.
+        assert_eq!(geometry.paths.len(), 2);
+        let above: Vec<_> = geometry.pictures.iter().map(|p| p.above).collect();
+        assert_eq!(above, [1, 2, 2]);
+        assert_eq!(geometry.pictures[0].rect, Rect::new(9.0, 9.0, 10.0, 8.0));
+        // Only as far as the SVG goes.
+        assert_eq!(geometry.pictures[2].rect, Rect::new(29.0, 0.0, 11.0, 10.0));
+        let url = url::Url::parse("https://app.test/").unwrap();
+        let resources = crate::Resources {
+            pack: None,
+            document_url: &url,
+            blob_resolver: None,
+        };
+        let bitmap = images.bitmap(geometry.pictures[1].key, resources).unwrap();
+        // Black at half, and no more where the two are over each other.
+        let at = |x: usize, y: usize| bitmap.pixels[(y * bitmap.size[0] as usize + x) * 4 + 3];
+        assert_eq!((at(2, 2), at(7, 7)), (at(7, 7), at(2, 2)));
+        assert!((127..=128).contains(&at(2, 2)));
+        let key = geometry.pictures[1].key;
+        assert!(images.is_part(key));
+        images.drop_part(key);
+        assert!(images.bitmap(key, resources).is_none());
+    }
+
+    #[test]
+    fn a_part_of_a_file_brings_what_it_refers_to() {
+        let file = br##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+            <linearGradient id="g"><stop stop-color="red"/></linearGradient><path id="other" d="M0 0"/>
+            <symbol id="a"><path fill="url('#g')" d="M1 1"/><use xlink:href="#b"/></symbol><g id="b"/></svg>"##;
+        let part = svg_part(file, "a", "x-").unwrap();
+        for text in [
+            r#"id="x-a""#,
+            r#"id="x-g""#,
+            r#"id="x-b""#,
+            "url('#x-g')",
+            r##"href="#x-b""##,
+        ] {
+            assert!(part.contains(text), "{text} in {part}");
+        }
+        assert!(!part.contains("other"));
+        assert_eq!(svg_part(file, "missing", "x-"), None);
+    }
+
+    #[test]
+    fn turned_shapes_are_drawn_where_they_are() {
+        let geometry = drawn(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 20 20">
+            <path d="M0 0H4" stroke="red" stroke-width="3" transform="rotate(90)"/>
+            <path d="M1 1H4L2 5Z" transform="skewX(45)"/>
+            <path d="M0 0H4" stroke="red" transform="scale(1 2)"/>
+        </svg>"#,
+        )
+        .unwrap();
+        let [turned, skewed, stretched] = &*geometry.paths else {
+            panic!("three shapes")
+        };
+        assert_eq!(turned.stroke.as_ref().unwrap().width, 6.0);
+        let PathCommand::Line(end) = turned.commands[1] else {
+            panic!("a line")
+        };
+        assert!(end.x.abs() < 1e-4 && (end.y - 8.0).abs() < 1e-4, "{end:?}");
+        assert_eq!(
+            skewed.commands[0],
+            PathCommand::Move(Point { x: 4.0, y: 2.0 })
+        );
+        // Its stroke is wider one way than the other.
+        assert_eq!(stretched.transform[1][1], 4.0);
+        assert_eq!(stretched.stroke.as_ref().unwrap().width, 1.0);
+    }
+
+    #[test]
     fn clips_of_all_groups_apply_in_the_space_of_the_path() {
-        let geometry = svg_geometry(
-            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><defs>
+        let geometry = drawn(r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><defs>
             <clipPath id="a"><rect x="10" y="20" width="30" height="40"/></clipPath>
             <clipPath id="b"><circle cx="20" cy="20" r="5"/></clipPath>
             <clipPath id="none"/></defs>
-            <g clip-path="url(#a)"><g transform="scale(2 1)" clip-path="url(#b)"><rect width="9" height="9"/></g></g>
+            <g clip-path="url(#a)"><g transform="scale(2 1)" clip-path="url(#b)"><rect width="9" height="9" stroke="red"/></g></g>
             <rect width="9" height="9"/>
-        </svg>"##,
-        )
+        </svg>"##)
         .unwrap();
         let [clipped, free] = &*geometry.paths else {
             panic!("two shapes")

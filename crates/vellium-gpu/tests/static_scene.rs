@@ -1051,6 +1051,7 @@ fn renders_all_gradient_geometries_and_vello_paths_through_nested_clips() {
     let svg = scene.add(parent, Rect::new(4.0, 35.0, 30.0, 23.0), inner);
     svg.kind = FragmentKind::Replaced;
     svg.content = FragmentContent::Svg(Arc::new(SvgGeometry {
+        pictures: Box::default(),
         paths: Box::new([SvgPath {
             commands: rectangle(0.0, 0.0, 30.0, 23.0).into(),
             fill: Some(SvgPaint::Color(color(0.0, 0.0, 1.0))),
@@ -1115,6 +1116,7 @@ fn conic_gradients_have_no_seam_when_their_center_is_a_pixel_center() {
 
 fn svg_rect(rect: Rect, fill: PaintColor) -> FragmentContent {
     FragmentContent::Svg(Arc::new(SvgGeometry {
+        pictures: Box::default(),
         paths: Box::new([SvgPath {
             commands: rectangle(
                 rect.origin.x,

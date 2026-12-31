@@ -28,6 +28,7 @@ use crate::{
     Css, Id,
     boxes::Principals,
     editing, paint,
+    svg_refs::References,
     text_flow::Flows,
     tree::{BoxNode, BoxTree, Content, Context},
 };
@@ -39,6 +40,7 @@ mod highlight;
 pub(crate) mod ink;
 mod lines;
 mod recolor;
+mod referred;
 mod text_line;
 pub(crate) use lines::Placed;
 
@@ -174,6 +176,7 @@ pub(crate) struct Output {
     /// Groups that moved across since the last `take_changes`.
     shifted: Vec<FragmentId>,
     ink: ink::BlockInk,
+    pub references: References,
 }
 
 /// What the document selection added to the fragments of the paragraphs.
@@ -327,7 +330,7 @@ impl Paints {
         if let Some((_, values)) = self.slices.get(&key) {
             return Arc::clone(values);
         }
-        let mut values = paint::project(css, resources, images, sizes);
+        let mut values = paint::project(css, resources, images, sizes, Default::default());
         untransformed(&mut values.properties);
         let [left, right] = ends;
         if !left {
@@ -829,7 +832,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         };
         let none = paint::BoxSizes::default();
         let css = self.tree[element].css.clone()?;
-        let style = paint::project(&css, self.resources, self.images, none);
+        let style = paint::project(&css, self.resources, self.images, none, Default::default());
         if style.art.background_color.alpha != 0.0
             || css
                 .get_background()
@@ -853,7 +856,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         (!contained(&css)).then(|| {
             (
                 body,
-                paint::project(&css, self.resources, self.images, none),
+                paint::project(&css, self.resources, self.images, none, Default::default()),
             )
         })
     }

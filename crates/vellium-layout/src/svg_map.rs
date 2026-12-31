@@ -6,14 +6,12 @@ use kurbo::{BezPath, Cap, Join, ParamCurve, ParamCurveArclen, Shape, Stroke, Str
 use rustc_hash::{FxHashMap, FxHashSet};
 use style::properties::ComputedValues;
 use vellium_assets::SvgShape;
-use vellium_mirror::Document;
-use vellium_text::Fonts;
 use vellium_types::{
     NodeId, Point, Rect, Size,
     fragment::{LineCap, LineJoin, PathCommand},
 };
 
-use crate::svg::write_node;
+use crate::svg::Sources;
 
 /// What of a shape the pointer hits.
 #[derive(Clone, Copy, Debug, Default)]
@@ -23,7 +21,8 @@ struct Hits {
     even_odd: bool,
 }
 
-/// What `write_node` notes when it writes an SVG to be mapped.
+/// What is noted of an SVG that is written to be mapped.
+#[derive(Default)]
 pub(crate) struct Names {
     /// The elements by the ids they are written with.
     nodes: FxHashMap<String, NodeId>,
@@ -33,32 +32,36 @@ pub(crate) struct Names {
 }
 
 impl Names {
-    /// The id of an element in the written SVG, which is its own if it is the
-    /// first with that.
-    pub fn name(&mut self, document: &Document, node: NodeId, kind: &str) -> String {
-        let own = document.attribute(node, "id").map(String::from_utf16_lossy);
-        let name = own
-            .filter(|id| !id.is_empty() && !self.nodes.contains_key(id))
-            .unwrap_or_else(|| {
-                let mut name = format!("vellium-map-{}", node.raw());
-                while self.nodes.contains_key(&name) {
-                    name.push('_');
-                }
-                name
-            });
-        self.nodes.insert(name.clone(), node);
+    pub fn note(&mut self, name: String, node: NodeId, kind: &str, css: &ComputedValues) {
         if kind == "use" {
             self.uses.insert(name.clone());
         }
-        if let Some(css) = document.computed_style(node) {
-            self.hits.insert(node, hits(&css, kind));
-        }
-        name
+        self.nodes.insert(name, node);
+        self.hits.insert(node, hits(css, kind));
     }
 
     /// Notes that nothing in a group has a box of its own.
     pub fn mark_empty(&mut self, name: &str) {
         self.empty.insert(name.to_owned());
+    }
+
+    fn map(&self, xml: &str) -> vellium_assets::SvgMap {
+        let is_use = |id: &str| self.uses.contains(id);
+        let is_empty = |id: &str| self.empty.contains(id);
+        vellium_assets::svg_map(xml, &is_use, &is_empty).unwrap_or_default()
+    }
+
+    /// The outline of a shape in the coordinates of the SVG.
+    pub fn outline_in(&self, xml: &str, node: NodeId) -> Option<BezPath> {
+        let mut shapes = self.map(xml).shapes.into_iter();
+        let shape = shapes.find(|shape| self.nodes.get(&shape.id) == Some(&node))?;
+        Some(kurbo::Affine::new(shape.transform) * path(&shape.commands))
+    }
+
+    /// The box of an element in its own coordinates.
+    pub fn bounds_in(&self, xml: &str, node: NodeId) -> Option<Rect> {
+        let mut bounds = self.map(xml).bounds.into_iter();
+        bounds.find_map(|(id, own, _)| (self.nodes.get(&id) == Some(&node)).then_some(own))
     }
 }
 
@@ -106,25 +109,11 @@ pub(crate) struct SvgMap {
 }
 
 impl SvgMap {
-    pub fn new(document: &Document, fonts: &mut Fonts, root: NodeId, size: Size) -> Self {
-        let mut names = Names {
-            nodes: FxHashMap::default(),
-            uses: FxHashSet::default(),
-            empty: FxHashSet::default(),
-            hits: FxHashMap::default(),
-        };
-        let mut xml = String::new();
-        write_node(
-            document,
-            fonts,
-            root,
-            Some(size),
-            Some(&mut names),
-            &mut xml,
-        );
+    pub fn new(sources: Sources<'_>, root: NodeId, size: Size) -> Self {
+        let mut names = Names::default();
+        let xml = crate::svg::mapped_markup(sources, root, size, &mut names);
+        let map = names.map(&xml);
         let is_empty = |id: &str| names.empty.contains(id);
-        let map = vellium_assets::svg_map(&xml, &|id| names.uses.contains(id), &is_empty)
-            .unwrap_or_default();
         let bounds = map.bounds.into_iter().filter_map(|(id, own, outer)| {
             let point = |rect: Rect| Rect {
                 size: Size::default(),

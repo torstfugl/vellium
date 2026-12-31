@@ -102,6 +102,7 @@ function describeGap(gap) {
   switch (gap.values) {
     case "keywords": return list(gap.list);
     case "except": return `any value but ${list(gap.list)}`;
+    case "in file": return "the URL of an element in another file, such as `url(a.svg#b)`";
     case "containing": return `any value containing ${gap.list.map(code).join(" or ")}`;
     default: return "every value";
   }
@@ -150,6 +151,14 @@ function cssSection(css, chromium) {
   out.push("### Supported with exceptions", "");
   out.push(...table(["Property", "Ignored values", "Ignored by"], inClass("exceptions").flatMap((entry) =>
     entry.gaps.map((gap) => [propertyName(entry), describeGap(gap), gap.consumer]))), "");
+  out.push(
+    "A `filter` that names a `<filter>` element of the page works in full on what is in an SVG. On other boxes it",
+    "draws what is a chain of the renderer's own filters: `feGaussianBlur`, `feDropShadow`, shadows made of",
+    "`feOffset`, `feFlood`, `feComposite`, `feColorMatrix`, `feMerge` and `feBlend`, a `feColorMatrix` with",
+    "`saturate` or `hueRotate` in sRGB, and an even `feComponentTransfer` in sRGB. A box with any other filter",
+    "stays as it is without one, and `CSS.supports()` cannot tell the two apart.",
+    "",
+  );
 
   for (const key of ["layout", "paint"]) {
     const cls = CLASSES.find((candidate) => candidate.key === key);

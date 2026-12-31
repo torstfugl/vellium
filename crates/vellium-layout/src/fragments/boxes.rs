@@ -15,6 +15,7 @@ use super::{Emitter, edges, inset, untransformed};
 use crate::{
     Id, editing, paint,
     relative::Mover,
+    svg::{Reference, Sources},
     tree::{BoxNode, Content, Context, Replacement},
 };
 
@@ -86,7 +87,11 @@ fn inner_table_paint(style: &mut PaintValues) {
 
 impl Emitter<'_, '_> {
     /// What an inline SVG draws in its box.
-    fn drawing(&mut self, node: Id) -> Option<Arc<vellium_types::fragment::SvgGeometry>> {
+    fn drawing(
+        &mut self,
+        node: Id,
+        references: &mut Vec<Reference>,
+    ) -> Option<Arc<vellium_types::fragment::SvgGeometry>> {
         let data = &self.tree[node];
         let Content::Replaced(replaced) = &data.content else {
             return None;
@@ -97,9 +102,21 @@ impl Emitter<'_, '_> {
         let (owner, layout) = (data.owner, data.layout);
         let rect = Rect::new(0.0, 0.0, layout.size.width, layout.size.height);
         let content = inset(inset(rect, edges(layout.border)), edges(layout.padding));
-        let xml = crate::svg::markup(self.document, self.tree.fonts, owner, content.size);
+        let clipped = data
+            .css
+            .as_ref()
+            .is_none_or(|css| *css.get_overflow_x() != Overflow::Visible);
+        let sources = Sources {
+            document: self.document,
+            cascade: self.cascade,
+            fonts: self.tree.fonts,
+            images: self.images,
+        };
+        let (xml, named) = crate::svg::markup(sources, owner, content.size);
+        references.extend(named);
+        let images = &mut *self.images;
         let drawing = self.drawings.entry(xml).or_insert_with_key(|xml| {
-            Arc::new(vellium_assets::svg_geometry(xml).unwrap_or_default())
+            Arc::new(vellium_assets::svg_geometry(xml, clipped, images).unwrap_or_default())
         });
         Some(Arc::clone(drawing))
     }
@@ -116,7 +133,23 @@ impl Emitter<'_, '_> {
     ) {
         let canvas = (self.tree[node].kind == FragmentKind::Viewport).then(|| self.canvas(node));
         let paints = repaint || !self.fragments.nodes.contains_key(&id);
-        let drawing = paints.then(|| self.drawing(node)).flatten();
+        let mut references = Vec::new();
+        let drawing = paints
+            .then(|| self.drawing(node, &mut references))
+            .flatten();
+        let named = self.tree[node].css.clone().filter(|_| paints);
+        let mut referred = named.map(|css| {
+            let data = &self.tree[node];
+            let (owner, size) = (data.owner, data.layout.size);
+            let size = Size {
+                width: size.width,
+                height: size.height,
+            };
+            self.refer(owner, &css, size, &mut references)
+        });
+        if paints && self.principals.get(&self.tree[node].owner) == Some(&node) {
+            self.out.references.set(self.tree[node].owner, references);
+        }
         let data = &self.tree[node];
         let owner = data.owner;
         let kind = data.kind;
@@ -326,6 +359,7 @@ impl Emitter<'_, '_> {
                                 padding: scrollport.size,
                                 content: content_box.size,
                             },
+                            referred.take().unwrap_or_default(),
                         )
                     })
                 });

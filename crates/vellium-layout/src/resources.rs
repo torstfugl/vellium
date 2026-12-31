@@ -147,6 +147,22 @@ impl DrawnImages {
         }
     }
 
+    /// Takes the unused images that `goes` names, whatever they take.
+    fn take_parts(&mut self, goes: impl Fn(ImageKey) -> bool) -> Vec<ImageKey> {
+        if !self.more_unused {
+            return Vec::new();
+        }
+        let bytes = &mut self.bytes;
+        let parts = self.unused.extract_if(.., |key| {
+            let goes = goes(*key);
+            if goes {
+                bytes.remove(key);
+            }
+            goes
+        });
+        parts.collect()
+    }
+
     /// Takes the oldest unused images that go beyond `limit`, of those that
     /// `can_go`.
     fn take_unused(&mut self, limit: u64, can_go: impl Fn(ImageKey) -> bool) -> Vec<ImageKey> {
@@ -738,6 +754,12 @@ impl Uploads {
         catalog: &mut ImageCatalog,
         resources: Resources<'_>,
     ) -> Result<(), EngineError> {
+        // Another drawing takes the place of an SVG in the page that changes.
+        let parts = self.drawn.take_parts(|key| catalog.is_part(key));
+        for key in parts {
+            let sized = catalog.drop_part(key);
+            self.free_images([Some(key), sized].into_iter().flatten().collect())?;
+        }
         let can_go = |key| catalog.can_decode_again(key, resources);
         let mut gone = self.drawn.take_unused(UNUSED_IMAGE_BYTES, can_go);
         for index in 0..gone.len() {
@@ -859,6 +881,13 @@ impl Uploads {
                     if let Some(natural) = catalog.vector_size(*key) {
                         let scale = image_scale::content(fragment, natural);
                         vectors.extend(scale.map(|scale| (*key, scale)));
+                    }
+                }
+                FragmentContent::Svg(svg) => {
+                    for picture in &svg.pictures {
+                        add_image(picture.key, &mut pending);
+                        drawn.push(picture.key);
+                        vectors.push((picture.key, [1.0; 2]));
                     }
                 }
                 FragmentContent::Text(runs) => {

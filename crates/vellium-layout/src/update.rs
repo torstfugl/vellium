@@ -178,6 +178,16 @@ impl LayoutEngine {
                 update.rebuild(&mut tree, &units, splices);
                 update.restyle_parts(&mut tree, &parts);
                 update.recolor(&mut tree, &recolored, &repainted);
+                for owner in
+                    update
+                        .out
+                        .references
+                        .affected(document, cascade.sheets_revision(), changes)
+                {
+                    if let Some(&id) = update.principals.get(&owner) {
+                        tree.boxes.mark_recolored(id);
+                    }
+                }
                 update.check_tables(&mut tree);
                 // Decorations reach text from wherever it is now.
                 for &node in changes.decorated.iter().chain(&changes.moved) {

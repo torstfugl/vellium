@@ -424,6 +424,12 @@ impl Document {
                         {
                             self.selector_dirty.insert(node.id);
                             self.selector_pending.insert(node.id);
+                            self.layout_changes.attributes.insert(node.id);
+                            // No restyle tells of one that is not displayed, but
+                            // a drawing elsewhere can show it.
+                            if new.namespace == ns!(svg) && !node.has_data.get() {
+                                self.layout_changes.content.insert(node.id);
+                            }
                         }
                         if dom.children != node.dom.children {
                             self.layout_changes

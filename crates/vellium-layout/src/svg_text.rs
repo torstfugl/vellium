@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 
+use kurbo::{Affine, BezPath, ParamCurve, ParamCurveArclen, PathSeg};
 use parley::TextStyle;
-use style::{computed_values::direction::T, properties::ComputedValues};
+use style::{
+    computed_values::direction::T, properties::ComputedValues, values::computed::svg::TextAnchor,
+};
 use vellium_mirror::Document;
 use vellium_text::{Fonts, TextBrush};
 use vellium_types::{
@@ -10,7 +13,10 @@ use vellium_types::{
     fragment::PathCommand,
 };
 
-/// Text in one element of an SVG text, where it is drawn.
+use crate::svg::{Reference, Sources};
+
+/// Text in one element of an SVG text, where it is drawn. A text node has more
+/// than one where its characters have places of their own.
 pub(crate) struct Run {
     pub node: NodeId,
     pub rect: Rect,
@@ -18,25 +24,31 @@ pub(crate) struct Run {
     /// The text node with the text, which is as it is drawn.
     pub source: NodeId,
     text: Vec<u16>,
-    baseline: f32,
-    /// Counts the places that `x` and `y` set.
-    chunk: usize,
+    /// Where its baseline starts.
+    start: Point,
+    /// From its own coordinates, in which it starts at zero, to those of the text
+    /// element, unless it only moves.
+    turned: Option<Affine>,
+    /// Counts the places that `x` and `y` set. On a path none does.
+    chunk: Option<usize>,
 }
 
 /// The runs of the text that an element is or is in.
-pub(crate) fn runs(fonts: &mut Fonts, document: &Document, target: NodeId) -> Vec<Run> {
+pub(crate) fn runs(sources: Sources<'_>, target: NodeId) -> Vec<Run> {
+    let document = sources.document;
     let mut ancestors = std::iter::successors(Some(target), |id| document.parent(*id));
-    let Some(root) =
-        ancestors.find(|&id| crate::svg::element_name(document, id).as_deref() == Some("text"))
+    let Some(root) = ancestors.find(|&id| crate::svg::element_name(document, id) == Some("text"))
     else {
         return Vec::new();
     };
     let mut writer = Writer {
-        fonts,
+        sources,
         document,
         point: Point::default(),
         whitespace: Whitespace::default(),
         chunk: 0,
+        count: 0,
+        places: Vec::new(),
         runs: Vec::new(),
     };
     writer.visit(root);
@@ -48,14 +60,28 @@ pub(crate) fn runs(fonts: &mut Fonts, document: &Document, target: NodeId) -> Ve
             .iter()
             .position(|run| run.chunk != chunk)
             .map_or(runs.len(), |count| start + count);
-        let length: f64 = runs[start..end].iter().map(|run| run.length).sum();
-        let shift = length as f32 * anchor(document, runs[start].node);
-        for run in &mut runs[start..end] {
-            run.rect.origin.x -= shift;
+        if chunk.is_some() {
+            let first = &runs[start];
+            let last = &runs[end - 1];
+            let length = last.start.x + last.length as f32 - first.start.x;
+            let shift = length * anchor(document, first.node);
+            for run in &mut runs[start..end] {
+                run.shift(-shift);
+            }
         }
         start = end;
     }
     runs
+}
+
+impl Run {
+    fn shift(&mut self, by: f32) {
+        self.rect.origin.x += by;
+        self.start.x += by;
+        if let Some(turned) = &mut self.turned {
+            *turned = turned.then_translate((f64::from(by), 0.0).into());
+        }
+    }
 }
 
 /// The glyphs of a run.
@@ -64,16 +90,20 @@ pub(crate) fn draw(fonts: &mut Fonts, document: &Document, run: &Run) -> Vec<Pat
         return Vec::new();
     };
     let style = vellium_text::style(run.node, &css);
-    let start = Point {
-        x: run.rect.origin.x,
-        y: run.baseline,
-    };
     let request = request(&run.text, &style, &css, run.node);
     let outline = fonts.draw(request, &css);
-    let moved = outline.into_iter();
-    moved
-        .map(|command| command.map(|point| point.offset(start)))
-        .collect()
+    let place = |point: Point| match run.turned {
+        None => point.offset(run.start),
+        Some(turned) => {
+            let to = turned * kurbo::Point::new(point.x.into(), point.y.into());
+            Point {
+                x: to.x as f32,
+                y: to.y as f32,
+            }
+        }
+    };
+    let placed = outline.into_iter();
+    placed.map(|command| command.map(place)).collect()
 }
 
 fn request<'a>(
@@ -133,14 +163,14 @@ pub(crate) fn within<'a>(
 
 /// How much of a chunk goes before its place.
 fn anchor(document: &Document, node: NodeId) -> f32 {
-    let is_rtl = document
-        .computed_style(node)
-        .is_some_and(|css| *css.get_direction() == T::Rtl);
-    match (inherited(document, node, "text-anchor").as_deref(), is_rtl) {
-        (Some("middle"), _) => 0.5,
-        (Some("end"), false) => 1.0,
-        (Some("end"), true) => 0.0,
-        (_, is_rtl) => f32::from(u8::from(is_rtl)),
+    let Some(css) = document.computed_style(node) else {
+        return 0.0;
+    };
+    let is_rtl = *css.get_direction() == T::Rtl;
+    match css.get_inherited_svg().text_anchor {
+        TextAnchor::Middle => 0.5,
+        TextAnchor::End => f32::from(u8::from(!is_rtl)),
+        TextAnchor::Start => f32::from(u8::from(is_rtl)),
     }
 }
 
@@ -186,31 +216,139 @@ impl Whitespace {
     }
 }
 
-/// The axes of charts move their labels by parts of an em.
-fn length(value: &str, font_size: f32) -> Option<f32> {
-    let digits = value.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+/// A length in an attribute, with what percentages are of. The axes of charts move
+/// their labels by parts of an em.
+pub(crate) fn length(value: &str, font_size: f32, all: f32) -> Option<f32> {
+    let value = value.trim();
+    let digits = value.trim_end_matches(|c: char| c.is_ascii_alphabetic() || c == '%');
     // The e of an exponent has a number after it.
     let scale = match &value[digits.len()..] {
         "" | "px" => 1.0,
         "em" => font_size,
         "ex" => font_size / 2.0,
         "pt" => 4.0 / 3.0,
+        "%" => all / 100.0,
         _ => return None,
     };
     let number = digits.parse::<f32>().ok()?;
     number.is_finite().then_some(number * scale)
 }
 
+/// The places that an element gives the characters in it.
+struct Places {
+    /// The number of the first character.
+    from: usize,
+    x: Vec<f32>,
+    y: Vec<f32>,
+    dx: Vec<f32>,
+    dy: Vec<f32>,
+    /// In degrees. The last one is for all after it as well.
+    rotate: Vec<f32>,
+}
+
+/// The place of one character, as far as it has one.
+#[derive(Clone, Copy, Debug, Default)]
+struct Place {
+    x: Option<f32>,
+    y: Option<f32>,
+    dx: f32,
+    dy: f32,
+    rotate: f32,
+}
+
 struct Writer<'a> {
-    fonts: &'a mut Fonts,
+    sources: Sources<'a>,
     document: &'a Document,
     point: Point,
     whitespace: Whitespace,
     chunk: usize,
+    /// The characters so far.
+    count: usize,
+    places: Vec<Places>,
     runs: Vec<Run>,
 }
 
+/// A path that text goes along.
+struct Line {
+    segments: Vec<(PathSeg, f64)>,
+    length: f64,
+}
+
+impl Line {
+    fn new(path: &BezPath) -> Self {
+        let segments = path.segments().map(|part| (part, part.arclen(1e-2)));
+        let segments: Vec<_> = segments.collect();
+        let length = segments.iter().map(|(_, length)| length).sum();
+        Self { segments, length }
+    }
+
+    /// The point and the direction this far along, unless it ends before that.
+    fn at(&self, mut distance: f64) -> Option<(kurbo::Point, f64)> {
+        if !(0.0..=self.length).contains(&distance) {
+            return None;
+        }
+        for (segment, length) in &self.segments {
+            if distance <= *length && *length > 0.0 {
+                let at = segment.inv_arclen(distance, 1e-2);
+                let near = |at: f64| segment.eval(at.clamp(0.0, 1.0));
+                let along = near(at + 1e-3) - near(at - 1e-3);
+                return Some((segment.eval(at), along.atan2()));
+            }
+            distance -= length;
+        }
+        None
+    }
+}
+
+/// Where each character of a text starts, with marks along with their letters.
+fn starts(text: &[u16]) -> Vec<usize> {
+    let joins =
+        |unit: u16| matches!(unit, 0xDC00..=0xDFFF | 0x300..=0x36F | 0x200D | 0xFE00..=0xFE0F);
+    (0..text.len())
+        .filter(|&at| at == 0 || !joins(text[at]))
+        .collect()
+}
+
 impl Writer<'_> {
+    fn places(&self, node: NodeId, font_size: f32) -> Places {
+        let document = self.document;
+        let list = |name| -> Vec<f32> {
+            let value = document.attribute_str(node, name).unwrap_or_default();
+            value
+                .split(|c: char| c.is_ascii_whitespace() || c == ',')
+                .filter(|part| !part.is_empty())
+                .map_while(|part| length(part, font_size, 0.0))
+                .collect()
+        };
+        Places {
+            from: self.count,
+            x: list("x"),
+            y: list("y"),
+            dx: list("dx"),
+            dy: list("dy"),
+            rotate: list("rotate"),
+        }
+    }
+
+    /// The place that the innermost element that has one gives a character.
+    fn place(&self, index: usize) -> Place {
+        let find = |list: fn(&Places) -> &Vec<f32>| {
+            let mut around = self.places.iter().rev();
+            around.find_map(|places| list(places).get(index - places.from).copied())
+        };
+        let turned = self.places.iter().rev().find_map(|places| {
+            let own = places.rotate.get(index - places.from);
+            own.or(places.rotate.last()).copied()
+        });
+        Place {
+            x: find(|places| &places.x),
+            y: find(|places| &places.y),
+            dx: find(|places| &places.dx).unwrap_or_default(),
+            dy: find(|places| &places.dy).unwrap_or_default(),
+            rotate: turned.unwrap_or_default(),
+        }
+    }
+
     fn visit(&mut self, node: NodeId) {
         let document = self.document;
         let Some(css) = document.computed_style(node) else {
@@ -220,52 +358,235 @@ impl Writer<'_> {
             return;
         }
         let font_size = css.get_font().font_size.used_size().px();
-        let attr = |key| {
-            let value = String::from_utf16_lossy(document.attribute(node, key)?);
-            value
-                .split(|c: char| c.is_ascii_whitespace() || c == ',')
-                .find(|s| !s.is_empty())
-                .and_then(|value| length(value, font_size))
-        };
-        let (x, y) = (attr("x"), attr("y"));
-        self.chunk += usize::from(x.is_some() || y.is_some());
-        self.point.x = x.unwrap_or(self.point.x) + attr("dx").unwrap_or_default();
-        self.point.y = y.unwrap_or(self.point.y) + attr("dy").unwrap_or_default();
-        let text_style = vellium_text::style(node, &css);
+        self.places.push(self.places(node, font_size));
+        let first = self.runs.len();
         for &child in document.children(node).unwrap_or_default() {
             if document.is_text(child) {
-                let preserve = matches!(
-                    text_style.white_space_collapse,
-                    parley::WhiteSpaceCollapse::Preserve | parley::WhiteSpaceCollapse::BreakSpaces
-                );
-                let text = document.text(child).unwrap_or_default();
-                let text = self.whitespace.prepare(text, preserve);
-                if text.is_empty() {
-                    continue;
+                self.write(node, child, &css);
+            } else {
+                match crate::svg::element_name(document, child) {
+                    Some("tspan" | "a") => self.visit(child),
+                    Some("textPath") => {
+                        let from = self.runs.len();
+                        self.visit(child);
+                        self.follow(child, from, font_size);
+                    }
+                    _ => {}
                 }
-                let request = request(&text, &text_style, &css, node);
-                let metrics = self.fonts.measure(request, &css);
-                let width = metrics.width as f32;
-                let ascent = metrics.font_ascent as f32;
-                let descent = metrics.font_descent as f32;
-                let baseline =
-                    self.point.y + baseline_shift(self.fonts, document, node, &css, &metrics);
-                self.runs.push(Run {
-                    node,
-                    rect: Rect::new(self.point.x, baseline - ascent, width, ascent + descent),
-                    length: metrics.width,
-                    source: child,
-                    text,
-                    baseline,
-                    chunk: self.chunk,
-                });
-                self.point.x += width;
-            } else if matches!(
-                crate::svg::element_name(document, child).as_deref(),
-                Some("tspan" | "textPath" | "a")
-            ) {
-                self.visit(child);
             }
         }
+        self.places.pop();
+        self.stretch(node, first, font_size);
     }
+
+    /// Writes the text of a text node.
+    fn write(&mut self, node: NodeId, source: NodeId, css: &ComputedValues) {
+        let document = self.document;
+        let style = vellium_text::style(node, css);
+        let preserve = matches!(
+            style.white_space_collapse,
+            parley::WhiteSpaceCollapse::Preserve | parley::WhiteSpaceCollapse::BreakSpaces
+        );
+        let text = document.text(source).unwrap_or_default();
+        let text = self.whitespace.prepare(text, preserve);
+        if text.is_empty() {
+            return;
+        }
+        let is_placed = |places: &Places| {
+            let lists = [&places.x, &places.y, &places.dx, &places.dy, &places.rotate];
+            lists.iter().any(|list| !list.is_empty())
+        };
+        // Most text has no more than the place of its first character.
+        let starts = if self.places.iter().any(is_placed) {
+            starts(&text)
+        } else {
+            vec![0]
+        };
+        // On a path and stretched text each character goes on its own.
+        let is_split = self.is_split(node);
+        let starts = if is_split {
+            self::starts(&text)
+        } else {
+            starts
+        };
+        let mut from = 0;
+        let mut place = self.place(self.count);
+        for index in 1..=starts.len() {
+            let end = starts.get(index).copied().unwrap_or(text.len());
+            let next = (index < starts.len()).then(|| self.place(self.count + index));
+            let goes_on = next.is_some_and(|next| {
+                !is_split
+                    && (next.x, next.y, next.dx, next.dy) == (None, None, 0.0, 0.0)
+                    && next.rotate == 0.0
+                    && place.rotate == 0.0
+            });
+            if goes_on {
+                continue;
+            }
+            self.chunk += usize::from(place.x.is_some() || place.y.is_some());
+            self.point.x = place.x.unwrap_or(self.point.x) + place.dx;
+            self.point.y = place.y.unwrap_or(self.point.y) + place.dy;
+            let part = text[from..end].to_vec();
+            let request = request(&part, &style, css, node);
+            let metrics = self.sources.fonts.measure(request, css);
+            // As far as it goes with the letters around it.
+            let width = if from == 0 && end == text.len() {
+                metrics.width
+            } else {
+                let fonts = &mut *self.sources.fonts;
+                let mut upto = |end: usize| {
+                    fonts
+                        .measure(self::request(&text[..end], &style, css, node), css)
+                        .width
+                };
+                upto(end) - if from == 0 { 0.0 } else { upto(from) }
+            };
+            let (ascent, descent) = (metrics.font_ascent as f32, metrics.font_descent as f32);
+            let shift = baseline_shift(self.sources.fonts, document, node, css, &metrics);
+            let start = Point {
+                x: self.point.x,
+                y: self.point.y + shift,
+            };
+            let own = Rect::new(0.0, -ascent, width as f32, ascent + descent);
+            let turned = (place.rotate != 0.0).then(|| {
+                Affine::translate((f64::from(start.x), f64::from(start.y)))
+                    * Affine::rotate(f64::from(place.rotate).to_radians())
+            });
+            self.runs.push(Run {
+                node,
+                rect: placed(own, start, turned),
+                length: width,
+                source,
+                text: part,
+                start,
+                turned,
+                chunk: Some(self.chunk),
+            });
+            self.point.x += width as f32;
+            from = end;
+            place = next.unwrap_or_default();
+        }
+        self.count += starts.len();
+    }
+
+    fn is_split(&self, node: NodeId) -> bool {
+        let document = self.document;
+        std::iter::successors(Some(node), |&id| document.parent(id))
+            .take_while(|&id| document.svg_element(id).is_some_and(|name| name != "svg"))
+            .any(|id| {
+                document.svg_element(id) == Some("textPath")
+                    || document.attribute(id, "textLength").is_some()
+            })
+    }
+
+    /// Makes the text from run `first` on as long as an element says it is.
+    fn stretch(&mut self, node: NodeId, first: usize, font_size: f32) {
+        let wanted = self.document.attribute_str(node, "textLength");
+        let Some(wanted) = wanted.and_then(|value| length(value, font_size, 0.0)) else {
+            return;
+        };
+        let runs = &mut self.runs[first..];
+        let (Some(start), Some(last)) = (runs.first().map(|run| run.start.x), runs.last()) else {
+            return;
+        };
+        let natural = last.start.x + last.length as f32 - start;
+        let count = runs.len();
+        if natural <= 0.0 || wanted < 0.0 {
+            return;
+        }
+        if self.document.attribute_str(node, "lengthAdjust") == Some("spacingAndGlyphs") {
+            let by = f64::from(wanted / natural);
+            let around = Affine::translate((f64::from(start), 0.0));
+            let wider = around * Affine::scale_non_uniform(by, 1.0) * around.inverse();
+            for run in runs {
+                let own = Affine::translate((f64::from(run.start.x), f64::from(run.start.y)));
+                run.turned = Some(wider * run.turned.unwrap_or(own));
+                run.start.x = start + (run.start.x - start) * by as f32;
+                run.rect.origin.x = start + (run.rect.origin.x - start) * by as f32;
+                run.rect.size.width *= by as f32;
+                run.length *= by;
+            }
+        } else if count > 1 {
+            let more = (wanted - natural) / (count - 1) as f32;
+            for (index, run) in runs.iter_mut().enumerate() {
+                run.shift(more * index as f32);
+            }
+        }
+        self.point.x = start + wanted;
+    }
+
+    /// Puts the text from run `first` on along the path that a `textPath` names.
+    fn follow(&mut self, node: NodeId, first: usize, font_size: f32) {
+        let document = self.document;
+        let href = document.href(node);
+        let target = href
+            .and_then(|href| href.trim().strip_prefix('#'))
+            .and_then(|id| Reference::find(document, node, id).target);
+        let path = target.and_then(|id| crate::svg::outline(self.sources.again(), id));
+        let Some(path) = path else {
+            // Without one the text does not show.
+            self.runs.truncate(first);
+            return;
+        };
+        let line = Line::new(&path);
+        let said = target.and_then(|id| document.attribute_str(id, "pathLength"));
+        let said = said.and_then(|said| said.trim().parse::<f64>().ok());
+        let scale = said
+            .filter(|said| *said > 0.0)
+            .map_or(1.0, |said| line.length / said);
+        let offset = document
+            .attribute_str(node, "startOffset")
+            .map_or(0.0, |value| {
+                let all = line.length / scale;
+                length(value, font_size, all as f32).map_or(0.0, f64::from) * scale
+            });
+        let runs = &mut self.runs[first..];
+        let (Some(start), Some(last)) = (runs.first().map(|run| run.start.x), runs.last()) else {
+            return;
+        };
+        let natural = f64::from(last.start.x + last.length as f32 - start);
+        let offset = offset - natural * f64::from(anchor(document, node));
+        for run in runs {
+            // The middle of each letter is on the line, which turns it.
+            let middle = f64::from(run.start.x - start) + run.length / 2.0;
+            let above = f64::from(run.start.y);
+            run.chunk = None;
+            let Some((point, angle)) = line.at(offset + middle) else {
+                run.text.clear();
+                run.rect = Rect::default();
+                continue;
+            };
+            let turned = Affine::translate(point.to_vec2())
+                * Affine::rotate(angle)
+                * Affine::translate((-run.length / 2.0, above));
+            let own = Rect::new(
+                0.0,
+                run.rect.origin.y - run.start.y,
+                run.length as f32,
+                run.rect.size.height,
+            );
+            run.rect = placed(own, run.start, Some(turned));
+            run.turned = Some(turned);
+        }
+        self.point = Point::default();
+    }
+}
+
+/// The box around one in the coordinates of a run.
+fn placed(own: Rect, start: Point, turned: Option<Affine>) -> Rect {
+    let Some(turned) = turned else {
+        return Rect {
+            origin: own.origin.offset(start),
+            ..own
+        };
+    };
+    let (x, y) = (f64::from(own.origin.x), f64::from(own.origin.y));
+    let own = kurbo::Rect::new(x, y, f64::from(own.max_x()), f64::from(own.max_y()));
+    let around = turned.transform_rect_bbox(own);
+    Rect::new(
+        around.x0 as f32,
+        around.y0 as f32,
+        around.width() as f32,
+        around.height() as f32,
+    )
 }

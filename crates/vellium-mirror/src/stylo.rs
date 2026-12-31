@@ -38,6 +38,7 @@ use style::selector_parser::{
 use style::selector_parser::{ServoElementSnapshot, SnapshotMap};
 use style::servo_arc::{Arc, ArcBorrow};
 use style::shared_lock::{Locked, SharedRwLock, StylesheetGuards};
+use style::style_resolver::{PseudoElementResolution, StyleResolverForElement};
 use style::stylesheets::{CssRuleType, UrlExtraData, layer_rule::LayerOrder};
 use style::stylist::{CascadeData, Stylist};
 use style::thread_state::{self, ThreadState};
@@ -3373,6 +3374,50 @@ impl Document {
 
     /// The styles of an element that no restyle reaches, since something around it is not displayed.
     fn undisplayed_styles(&self, id: NodeId, stylist: &Stylist) -> Option<ElementStyles> {
+        self.resolve_apart(id, stylist, |context, element| {
+            style::traversal::resolve_style(
+                context,
+                element,
+                style::stylist::RuleInclusion::All,
+                None,
+                None,
+            )
+        })
+    }
+
+    /// The style of an element as if it were in one with the style `around`, as the
+    /// copies are that an SVG `use` element shows. Classes, ids and names of the
+    /// elements around `top`, which is what it copies, do not count.
+    pub fn style_inside(
+        &self,
+        id: NodeId,
+        top: NodeId,
+        around: &ComputedValues,
+        stylist: &Stylist,
+    ) -> Option<Arc<ComputedValues>> {
+        let top = self.node(top)?;
+        self.resolve_apart(id, stylist, |context, element| {
+            (context.thread_local.bloom_filter).rebuild_in(element, NodeRef(top));
+            context.thread_local.current_dom_depth = TNode::depth(&element);
+            StyleResolverForElement::new(
+                element,
+                context,
+                style::stylist::RuleInclusion::All,
+                PseudoElementResolution::IfApplicable,
+            )
+            .resolve_primary_style(Some(around), Some(around))
+            .style
+            .0
+        })
+    }
+
+    /// Has `resolve` find styles for an element without keeping them.
+    fn resolve_apart<'a, T>(
+        &'a self,
+        id: NodeId,
+        stylist: &Stylist,
+        resolve: impl FnOnce(&mut StyleContext<'_, NodeRef<'a>>, NodeRef<'a>) -> T,
+    ) -> Option<T> {
         let _layout = LayoutThread::enter();
         let _tree = TraversalTree::new(self);
         let element = NodeRef(self.node(id)?).as_element()?;
@@ -3396,13 +3441,16 @@ impl Document {
             shared: &shared,
             thread_local: &mut style::context::ThreadLocalStyleContext::new(),
         };
-        Some(style::traversal::resolve_style(
-            &mut context,
-            element,
-            style::stylist::RuleInclusion::All,
-            None,
-            None,
-        ))
+        Some(resolve(&mut context, element))
+    }
+
+    /// The first element with an id in the tree with this root.
+    pub fn element_by_id(&self, root: NodeId, id: &str) -> Option<NodeId> {
+        let key = [Key::Attribute(markup5ever::local_name!("id"))];
+        self.count_holders(&key)?;
+        let id = style::Atom::from(id);
+        let has_id = |node: &Node| node.selectors.id.as_ref() == Some(&id);
+        self.first_holder(root, &key[0], has_id)
     }
 
     pub fn computed_style(&self, id: NodeId) -> Option<Arc<ComputedValues>> {

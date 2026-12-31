@@ -31,7 +31,9 @@ mod sources;
 mod splice;
 mod stacks;
 mod svg;
+mod svg_filter;
 mod svg_map;
+mod svg_refs;
 mod svg_text;
 mod worker_pool;
 pub use counts::LayoutCounts;
@@ -87,7 +89,7 @@ pub struct LayoutEngine {
     /// own faces changed since.
     font_sheets: Option<u64>,
     lines: inline::LineCache,
-    images: ImageCatalog,
+    pub(crate) images: ImageCatalog,
     out: fragments::Output,
     /// The boxes of the last update, until something outside the document
     /// changes that went into them.

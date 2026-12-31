@@ -1549,9 +1549,25 @@ pub struct SvgPath {
     pub transform: [[f32; 4]; 4],
 }
 
+/// A part of an SVG that is more than paths, such as one with a mask or a filter,
+/// as an image of its own.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SvgPicture {
+    pub key: ImageKey,
+    /// In the space of the SVG. It is as large as the image.
+    pub rect: Rect,
+    pub clips: Box<[Clip]>,
+    /// How it goes with what is below the SVG as well.
+    pub blend: BlendMode,
+    /// How many of the paths are below it.
+    pub above: usize,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SvgGeometry {
     pub paths: Box<[SvgPath]>,
+    /// The lowest first.
+    pub pictures: Box<[SvgPicture]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1633,6 +1649,8 @@ pub enum Filter {
     Brightness(f32),
     Contrast(f32),
     DropShadow(Shadow),
+    /// A drop shadow in the place of what it is of.
+    ShadowOnly(Shadow),
     Grayscale(f32),
     HueRotate(f32),
     Invert(f32),
