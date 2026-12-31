@@ -584,6 +584,7 @@ impl<'engine> RealmInit<'_, 'engine> {
         let network = Local::<Object>::try_from(network).map_err(setup)?;
         let flush_local_storage = function(scope, network, "flushLocalStorage")?;
         let load_script = function(scope, network, "loadScript")?;
+        let script_runs = function(scope, network, "scriptRuns")?;
         let fetch_module = function(scope, network, "fetchModule")?;
         loader::install_module_fetch(scope, fetch_module);
         let network = function(scope, network, "dispatch")?;
@@ -676,6 +677,7 @@ impl<'engine> RealmInit<'_, 'engine> {
             pending_records: Global::new(scope, pending_records),
             network: Global::new(scope, network),
             load_script: Global::new(scope, load_script),
+            script_runs: Global::new(scope, script_runs),
             font_resource: Global::new(scope, font_resource),
             canvas_lost: Global::new(scope, canvas_lost),
             image_resource: Global::new(scope, image_resource),

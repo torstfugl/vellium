@@ -29,7 +29,7 @@ export { AbortController, AbortSignal } from "./abort.js";
 
 export { installInput } from "./input.js";
 
-export { CSSRule, CSSRuleList, CSSStyleSheet, StyleSheetList } from "./stylesheet.js";
+export { CSSRule, CSSRuleList, CSSStyleSheet, StyleSheet, StyleSheetList } from "./stylesheet.js";
 export { installObservers } from "./observers.js";
 export { dispatchAnimationEvent, installMedia } from "./media.js";
 export { installAnimations } from "./animation/index.js";

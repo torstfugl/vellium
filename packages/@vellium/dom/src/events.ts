@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+import { webInterfaces } from "./interfaces.js";
 import { createRecords } from "./records.js";
 import type { DataTransfer } from "./clipboard.js";
 import type { StaticRange } from "./range.js";
@@ -648,7 +649,17 @@ export function installWindowEventTarget(global: object, prototype: object = Win
   return target;
 }
 
-type UIInit = EventInit & { view?: EventTarget | null; detail?: number };
+type UIInit = EventInit & { view?: EventTarget | null; detail?: number; sourceCapabilities?: InputDeviceCapabilities | null };
+
+export class InputDeviceCapabilities {
+  readonly #touch: boolean;
+  constructor(init: { firesTouchEvents?: boolean } | null = {}) { this.#touch = Boolean(init?.firesTouchEvents); }
+  get firesTouchEvents(): boolean { return this.#touch; }
+}
+webInterfaces(InputDeviceCapabilities);
+/** Of all devices, as none fires touch events here. */
+const device = new InputDeviceCapabilities();
+const givenCapabilities = new WeakMap<UIEvent, InputDeviceCapabilities>();
 type FocusInit = UIInit & { relatedTarget?: EventTarget | null };
 export type MouseInit = FocusInit & ModifierInit & {
   button?: number; buttons?: number; clientX?: number; clientY?: number; screenX?: number; screenY?: number;
@@ -671,8 +682,14 @@ export class UIEvent extends Event {
     super(type, init);
     this.#view = windowView(init?.view);
     this.#detail = Number(init?.detail ?? 0) | 0;
+    if (init?.sourceCapabilities != null) givenCapabilities.set(this, init.sourceCapabilities);
   }
 
+  /** As in Chromium, the events of pointers and wheels have none, but a click does. */
+  get sourceCapabilities(): InputDeviceCapabilities | null {
+    const isDevice = this.isTrusted && (this instanceof MouseEvent || this instanceof KeyboardEvent) && !/^(?:(?:got|lost)?pointer|wheel$)/.test(this.type);
+    return givenCapabilities.get(this) ?? (isDevice ? device : null);
+  }
   get view(): EventTarget | null { return this.#view; }
   get detail(): number { return this.#detail; }
   get which(): number { return 0; }
@@ -959,16 +976,25 @@ export class WheelEvent extends MouseEvent {
   readonly deltaY: number;
   readonly deltaZ: number;
   readonly deltaMode: number;
+  /** A notch of a wheel is 120. */
+  readonly wheelDeltaX: number;
+  readonly wheelDeltaY: number;
 
-  constructor(type: string, init: MouseInit & { deltaX?: number; deltaY?: number; deltaZ?: number; deltaMode?: number } | null = {}) {
+  constructor(type: string, init: MouseInit & { deltaX?: number; deltaY?: number; deltaZ?: number; deltaMode?: number; wheelDeltaX?: number; wheelDeltaY?: number } | null = {}) {
     init ??= {};
     if (arguments.length === 0) throw new TypeError("WheelEvent requires a type");
     super(type, init);
-    this.deltaX = Number(init.deltaX ?? 0);
-    this.deltaY = Number(init.deltaY ?? 0);
+    const wheelX = Number(init.wheelDeltaX) | 0, wheelY = Number(init.wheelDeltaY) | 0;
+    this.deltaX = Number(init.deltaX) || -wheelX || 0;
+    this.deltaY = Number(init.deltaY) || -wheelY || 0;
     this.deltaZ = Number(init.deltaZ ?? 0);
     this.deltaMode = Number(init.deltaMode) >>> 0;
+    // As in Chromium, only what a script makes has the sign of the other delta.
+    this.wheelDeltaX = wheelX || this.deltaX | 0;
+    this.wheelDeltaY = wheelY || this.deltaY | 0;
   }
+
+  get wheelDelta(): number { return this.wheelDeltaY || this.wheelDeltaX; }
 }
 
 function interfaceConstants(constructor: object, prefix: string): void {

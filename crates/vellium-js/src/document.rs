@@ -347,6 +347,8 @@ struct Realm {
     pending_records: Global<Function>,
     network: Global<Function>,
     load_script: Global<Function>,
+    /// Tells vellium-dom which classic script runs, for `currentScript`.
+    script_runs: Global<Function>,
     font_resource: Global<Function>,
     canvas_lost: Global<Function>,
     image_resource: Global<Function>,
@@ -1909,6 +1911,19 @@ impl Realm {
             let promise = Local::<v8::Promise>::try_from(result).map_err(setup)?;
             promise.mark_as_handled();
             Ok(Some(Global::new(scope, promise)))
+        } else if matches!(
+            script.kind,
+            ScriptKind::InlineClassic | ScriptKind::ExternalClassic
+        ) {
+            let runs = Local::new(scope, &self.script_runs);
+            let node = v8::Integer::new_from_unsigned(scope, script.node.raw());
+            call(scope, runs, &[node.into()]).map_err(js_error)?;
+            let pending = execute_script(scope, script);
+            // It still counts as the one that runs in its microtasks.
+            self.tasks.checkpoint_after_startup(scope);
+            let none = v8::Integer::new(scope, 0);
+            call(scope, runs, &[none.into()]).map_err(js_error)?;
+            Ok(pending)
         } else {
             Ok(execute_script(scope, script))
         }

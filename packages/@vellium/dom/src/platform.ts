@@ -114,6 +114,7 @@ function isTextClipboardType(essence: string): boolean {
 export class Navigator {
   readonly userAgent: string;
   readonly platform: string;
+  readonly product = "Gecko";
   readonly language = "en-US";
   readonly languages = Object.freeze([this.language]);
   readonly maxTouchPoints = 0;

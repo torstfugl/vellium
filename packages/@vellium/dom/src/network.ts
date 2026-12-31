@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-import { connectedInputTarget, Document, DOMParser, HTMLScriptElement, installScriptLoader, installFrameNetwork, nodeId } from "./document.js";
+import { connectedInputTarget, Document, DOMParser, HTMLScriptElement, installScriptLoader, installFrameNetwork, nodeId, noteRunning } from "./document.js";
 import { dispatchTrustedEvent, DOMException, Event } from "./events.js";
 import { installTransport } from "./transport.js";
 import { reflectedEvent } from "./handlers.js";
@@ -140,8 +140,10 @@ export function installNetworking(global: Record<PropertyKey, unknown>, document
       dispatchTrustedEvent(script, new Event("error"));
       return;
     }
+    const around = noteRunning(document, script);
     try { host.runClassicScript(code, sourceURL); }
     catch (error) { (global.reportError as (error: unknown) => void)(error); }
+    finally { noteRunning(document, around); }
     if (src !== null) dispatchTrustedEvent(script, new Event("load"));
   }
 
@@ -173,6 +175,11 @@ export function installNetworking(global: Record<PropertyKey, unknown>, document
     dispatch,
     flushLocalStorage(): boolean { return host.storageFlush(); },
     fetchModule,
+    /** Tells which script of the document runs, or with 0 that it is over. */
+    scriptRuns(id: number): void {
+      const script = id === 0 ? null : connectedInputTarget(document, id);
+      noteRunning(document, script instanceof HTMLScriptElement ? script : null);
+    },
     async loadScript(id: number, src: string, module: boolean): Promise<void> {
       const script = connectedInputTarget(document, id);
       if (script instanceof HTMLScriptElement) {

@@ -6,9 +6,9 @@
 // instanceof checks and feature detection see that behaviour as missing.
 
 import { fallbackBaseURL, implementsNode } from "./document.js";
-import { defineElementInterface, Element, formFor, HTMLElement, HTMLFormElement, reflect, resolvedURL, Text } from "./document.js";
+import { defineElementInterface, Element, formFor, HTMLAnchorElement, HTMLElement, HTMLFormElement, HTMLLinkElement, reflect, resolvedURL, Text } from "./document.js";
 import type { Node } from "./document.js";
-import { HTMLCollection } from "./collections.js";
+import { DOMTokenList, HTMLCollection } from "./collections.js";
 import { DOMException } from "./events.js";
 
 const HTML_NAMESPACE = "http://www.w3.org/1999/xhtml";
@@ -99,6 +99,66 @@ function live(element: Element, key: string, items: () => HTMLElement[]): HTMLCo
   if (collection === undefined) cache.set(key, collection = new HTMLCollection(items));
   return collection;
 }
+
+type URLParts = { protocol: string; username: string; password: string; host: string; hostname: string; port: string; pathname: string; search: string; hash: string };
+type AnyURL = URLParts & { readonly href: string; readonly origin: string };
+
+/** The address of a link, if it has one that is valid. */
+function addressOf(link: Element): AnyURL | null {
+  const URL = (globalThis as { URL?: new (url: string, base: string) => AnyURL }).URL, href = link.getAttribute("href");
+  if (href === null || URL === undefined) return null;
+  try { return new URL(href, link.ownerDocument.baseURI); }
+  catch { return null; }
+}
+
+/** Gives links their address and its parts, which change the attribute. */
+function reflectAddress(prototype: Element): void {
+  reflectURL(prototype, { href: "href" });
+  Object.defineProperty(prototype, "origin", { configurable: true, enumerable: true, get(this: Element) {
+    const url = addressOf(this);
+    // As in Chromium, a file has another origin here than its URL.
+    return url === null ? "" : url.protocol === "file:" ? "file://" : url.origin;
+  } });
+  for (const part of ["protocol", "username", "password", "host", "hostname", "port", "pathname", "search", "hash"] as const) {
+    Object.defineProperty(prototype, part, {
+      configurable: true, enumerable: true,
+      get(this: Element) { return addressOf(this)?.[part] ?? (part === "protocol" ? ":" : ""); },
+      set(this: Element, value: unknown) {
+        const url = addressOf(this);
+        if (url === null) return;
+        url[part] = String(value);
+        this.setAttribute("href", url.href);
+      },
+    });
+  }
+  Object.defineProperty(prototype, "toString", { configurable: true, enumerable: true, writable: true, value: function toString(this: Element & { href: string }) { return this.href; } });
+}
+
+const relLists = new WeakMap<Element, DOMTokenList>();
+/** `relList`, which knows the names of `rel` that do something here. */
+function reflectRel(prototype: object, ...names: string[]): void {
+  const known: ReadonlySet<string> = new Set(names);
+  Object.defineProperty(prototype, "relList", {
+    configurable: true, enumerable: true,
+    get(this: Element) {
+      let list = relLists.get(this);
+      if (list === undefined) relLists.set(this, list = new DOMTokenList({ read: () => this.getAttribute("rel"), write: value => this.setAttribute("rel", value), known }));
+      return list;
+    },
+    set(this: Element & { relList: DOMTokenList }, value: string) { this.relList.value = value; },
+  });
+}
+
+reflectAddress(HTMLAnchorElement.prototype);
+reflectRel(HTMLAnchorElement.prototype, "noopener", "noreferrer", "opener");
+reflectRel(HTMLLinkElement.prototype, "stylesheet");
+
+export class HTMLAreaElement extends HTMLElement {}
+reflect(HTMLAreaElement.prototype, { alt: "alt", coords: "coords", shape: "shape", target: "target", download: "download", rel: "rel" });
+reflect(HTMLAreaElement.prototype, { noHref: "nohref" }, true);
+reflectAddress(HTMLAreaElement.prototype);
+reflectRel(HTMLAreaElement.prototype, "noopener", "noreferrer", "opener");
+defineElementInterface(HTMLAreaElement, "area");
 
 export class HTMLHtmlElement extends HTMLElement {}
 reflect(HTMLHtmlElement.prototype, { version: "version" });

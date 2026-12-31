@@ -697,8 +697,30 @@ function ruleOrder(rule: CSSRule): number {
   return isLayerStatement(rule.cssText) ? 0 : 3;
 }
 
-export class CSSStyleSheet {
+/** What a sheet of any language has. */
+export class StyleSheet {
+  constructor(token: symbol) { if (token !== internal) throw new TypeError("Failed to construct 'StyleSheet': Illegal constructor"); }
+
+  get type(): string { return "text/css"; }
+  get href(): string | null { return sheetState(this).href; }
+  get ownerNode(): Element | null { return sheetState(this).owner; }
+  get parentStyleSheet(): CSSStyleSheet | null { return sheetState(this).importer?.parentStyleSheet ?? null; }
+  get title(): string | null { return this.ownerNode?.getAttribute("title") ?? null; }
+  get disabled(): boolean { return sheetState(this).disabled; }
+  set disabled(value: boolean) {
+    const state = sheetState(this);
+    const disabled = Boolean(value);
+    const changed = disabled !== state.disabled;
+    state.disabled = disabled;
+    state.owner?.toggleAttribute("disabled", state.disabled);
+    if (changed) state.constructed?.disabledChanged();
+  }
+}
+const sheetState = (sheet: StyleSheet): SheetState => sheets.get(sheet as CSSStyleSheet)!;
+
+export class CSSStyleSheet extends StyleSheet {
   constructor(options?: SheetInit | null, state?: SheetState) {
+    super(internal);
     if (options === internal as unknown && state !== undefined) {
       sheets.set(this, state);
       return;
@@ -718,21 +740,7 @@ export class CSSStyleSheet {
     sheets.set(this, { owner: null, href: null, source, disabled: Boolean(init.disabled), constructed });
   }
 
-  get type(): string { return "text/css"; }
-  get href(): string | null { return sheets.get(this)!.href; }
-  get ownerNode(): Element | null { return sheets.get(this)!.owner; }
-  get parentStyleSheet(): CSSStyleSheet | null { return this.ownerRule?.parentStyleSheet ?? null; }
   get ownerRule(): CSSImportRule | null { return sheets.get(this)!.importer ?? null; }
-  get title(): string | null { return this.ownerNode?.getAttribute("title") ?? null; }
-  get disabled(): boolean { return sheets.get(this)!.disabled; }
-  set disabled(value: boolean) {
-    const state = sheets.get(this)!;
-    const disabled = Boolean(value);
-    const changed = disabled !== state.disabled;
-    state.disabled = disabled;
-    state.owner?.toggleAttribute("disabled", state.disabled);
-    if (changed) state.constructed?.disabledChanged();
-  }
 
   replace(text: string): Promise<CSSStyleSheet> {
     const constructed = sheets.get(this)!.constructed;

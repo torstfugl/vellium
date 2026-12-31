@@ -80,7 +80,9 @@ export class DOMStringList {
 }
 webInterfaces(DOMStringList);
 
-type ClassAttribute = { read(): string | null; write(value: string): void };
+type ClassAttribute = { read(): string | null; write(value: string): void;
+  /** The names that mean something here, for an attribute that has such. */
+  known?: ReadonlySet<string> };
 const classAttributes = new WeakMap<DOMTokenList, ClassAttribute>();
 const whiteSpace = /[\t\n\f\r ]/;
 
@@ -155,8 +157,10 @@ export class DOMTokenList implements Iterable<string> {
     return true;
   }
 
-  supports(_token: string): boolean {
-    throw new TypeError("Class names do not have a set of supported tokens");
+  supports(token: string): boolean {
+    const { known } = classAttributes.get(this)!;
+    if (known === undefined) throw new TypeError("Failed to execute 'supports' on 'DOMTokenList': DOMTokenList has no supported tokens.");
+    return known.has(String(token).toLowerCase());
   }
 }
 

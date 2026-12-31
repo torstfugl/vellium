@@ -106,6 +106,13 @@ const DOUBLE_CLICK_MS = 500;
 const DOUBLE_CLICK_TOLERANCE = 2;
 const pointerEvents = { bubbles: true, cancelable: true, composed: true };
 
+/** The pixels that the host scrolls for a notch of a wheel, by system. */
+const NOTCH = { windows: 100, macos: 40 } as const, NOTCH_ELSEWHERE = 53;
+const notches = ({ deltaX, deltaY }: WheelFields, os: string | undefined) => {
+  const factor = -120 / (NOTCH[os as keyof typeof NOTCH] ?? NOTCH_ELSEWHERE);
+  return { wheelDeltaX: Math.round(deltaX * factor), wheelDeltaY: Math.round(deltaY * factor) };
+};
+
 /** As in Chromium, a disabled option or group gets no mouse events either. */
 const takesNoPress = (element: Element) => disabledControl(element) || disabledRow(element);
 
@@ -610,7 +617,7 @@ class InputController {
         }
         const { x, y, ...init } = message.fields;
         return !dispatchTrustedEvent(target, new WheelEvent("wheel", {
-          ...init, clientX: x, clientY: y, screenX: message.fields.screenX ?? x, screenY: message.fields.screenY ?? y, bubbles: true, composed: true, cancelable: message.cancelable,
+          ...init, ...notches(message.fields, this.os), clientX: x, clientY: y, screenX: message.fields.screenX ?? x, screenY: message.fields.screenY ?? y, bubbles: true, composed: true, cancelable: message.cancelable,
           view: this.document.defaultView,
         }), time);
       }

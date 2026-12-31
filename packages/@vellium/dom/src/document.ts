@@ -13,7 +13,7 @@ import { AtomKind, ElementState, FocusFlags, Journal, NO_STRING, NodeType, Opcod
 import type { JournalAtom } from "./journal.js";
 import {
   CompositionEvent, createLegacyEvent, CustomEvent, defaultPassive, dispatchTrustedEvent, DOMException,
-  ErrorEvent, BeforeUnloadEvent, PromiseRejectionEvent, Event, eventActivation, EventTarget, eventParent, FocusEvent, InputEvent, installShadowTrees, installDocumentWindow,
+  ErrorEvent, BeforeUnloadEvent, PromiseRejectionEvent, Event, eventActivation, EventTarget, eventParent, FocusEvent, InputDeviceCapabilities, InputEvent, installShadowTrees, installDocumentWindow,
   KeyboardEvent, listenerFlagsChanged, MouseEvent, nodeTarget, observeListenerFlags, PointerEvent, ProgressEvent, retarget, SubmitEvent, ToggleEvent, UIEvent,
   WheelEvent, Window,
 } from "./events.js";
@@ -67,7 +67,7 @@ import {
   createSheet, CSSConditionRule, CSSContainerRule, CSSCounterStyleRule, CSSFontFaceRule, CSSGroupingRule, CSSImportRule, CSSKeyframeRule, CSSKeyframesRule,
   CSSLayerBlockRule, CSSLayerStatementRule, CSSMediaRule, CSSNamespaceRule, CSSNestedDeclarations, CSSPropertyRule, CSSRule, CSSRuleList,
   CSSScopeRule, CSSStartingStyleRule,
-  CSSStyleRule, CSSStyleSheet, CSSSupportsRule, detachSheet, installConstructedSheets, isConstructed, MediaList, styleSheetList,
+  CSSStyleRule, StyleSheet, CSSStyleSheet, CSSSupportsRule, detachSheet, installConstructedSheets, isConstructed, MediaList, styleSheetList,
   StyleSheetList,
 } from "./stylesheet.js";
 import type { Constructed } from "./stylesheet.js";
@@ -480,6 +480,8 @@ type DocumentState = {
   frameServiceBase?: string;
   baseElements?: boolean;
   loadScript?: (script: HTMLScriptElement) => void;
+  /** The classic script that runs. */
+  currentScript?: HTMLScriptElement | null;
   platform?: PlatformActions;
   navigateLink?: (url: string, target: string, rel: string) => void;
   active: FocusTarget | null;
@@ -3080,6 +3082,17 @@ export class HTMLElement extends Element {
   }
   set spellcheck(value: boolean) { this.setAttribute("spellcheck", String(Boolean(value))); }
 
+  /** What the nearest element that says something says. Nothing translates, so no more than that. */
+  get translate(): boolean {
+    for (let element: Element | null = this; element !== null; element = element.parentElement) {
+      const value = element.getAttribute("translate")?.toLowerCase();
+      if (value === "no") return false;
+      if (value === "yes" || value === "") return true;
+    }
+    return true;
+  }
+  set translate(value: boolean) { this.setAttribute("translate", value ? "yes" : "no"); }
+
   click(): void {
     if (disabledControl(this) || clicking.has(this)) return;
     clicking.add(this);
@@ -4005,6 +4018,9 @@ export class HTMLFormElement extends HTMLElement {
   get elements(): HTMLFormControlsCollection { return formElements(this); }
   get length(): number { return formElements(this).length; }
 
+  /** Submits without a check and without an event. */
+  submit(): void { sendForm(this, null); }
+
   requestSubmit(submitter?: HTMLButtonElement | HTMLInputElement): void {
     if (submitter !== undefined) {
       if (!isSubmitter(submitter)) throw new TypeError("Expected a submit button");
@@ -4066,7 +4082,16 @@ function isSubmitter(element: unknown): element is HTMLButtonElement | HTMLInput
 
 function submitForm(form: HTMLFormElement, submitter: HTMLElement | null, time?: number): void {
   if (!form.isConnected || !formHooks.canSubmit(form, submitter)) return;
-  dispatchTrustedEvent(form, new SubmitEvent("submit", { bubbles: true, cancelable: true, submitter }), time);
+  if (dispatchTrustedEvent(form, new SubmitEvent("submit", { bubbles: true, cancelable: true, submitter }), time)) sendForm(form, submitter);
+}
+
+/** What a submission does that the page did not take on. Nothing goes to a server from here, so only a dialog closes. */
+function sendForm(form: HTMLFormElement, submitter: HTMLElement | null): void {
+  const method = submitter?.hasAttribute("formmethod") ? lowerAscii(submitter.getAttribute("formmethod")!) : form.method;
+  if (!form.isConnected || method !== "dialog") return;
+  let dialog = form.parentElement;
+  while (dialog !== null && !implementsNode(dialog, HTMLDialogElement)) dialog = dialog.parentElement;
+  if (dialog?.open) dialog.close(submitter === null ? "" : submitter.getAttribute("value") ?? undefined);
 }
 
 function toggling(input: HTMLInputElement, event: MouseEvent): (canceled: boolean) => void {
@@ -5618,10 +5643,18 @@ export class HTMLImageElement extends HTMLElement {
   get complete(): boolean { return this.#status !== "pending" || this.getAttribute("src") === ""; }
   get naturalWidth(): number { return this.#width; }
   get naturalHeight(): number { return this.#height; }
+  /** Where it is in the window, in whole pixels. */
+  get x(): number { return this.#place()[0]; }
+  get y(): number { return this.#place()[1]; }
   get width(): number { return this.#dimension("width", this.naturalWidth); }
   set width(value: number) { this.setAttribute("width", String(Number(value) >>> 0)); }
   get height(): number { return this.#dimension("height", this.naturalHeight); }
   set height(value: number) { this.setAttribute("height", String(Number(value) >>> 0)); }
+
+  #place(): [x: number, y: number] {
+    const [box] = hasLayout(this) ? nativeRead(this, 2) as Rect[] : [];
+    return box === undefined ? [0, 0] : [Math.floor(box.x), Math.floor(box.y)];
+  }
 
   #dimension(name: string, intrinsic: number): number {
     const parsed = this.getAttribute(name)?.match(/^[\t\n\f\r ]*\+?(\d+)/)?.[1];
@@ -5703,11 +5736,13 @@ export function dispatchImageResult(document: Document, id: number, generation: 
 Object.defineProperty(HTMLImageElement.prototype, Symbol.toStringTag, { value: "HTMLImageElement", configurable: true });
 reflect(HTMLImageElement.prototype, { name: "name", alt: "alt", srcset: "srcset", sizes: "sizes", loading: "loading", crossOrigin: "crossorigin" });
 
+/** Its address and the parts of that are in html-elements.ts. */
 export class HTMLAnchorElement extends HTMLElement {
-  get href(): string { return resolvedURL(this, "href"); }
-  set href(value: string) { this.setAttribute("href", value); }
+  declare href: string;
+  get text(): string { return this.textContent ?? ""; }
+  set text(value: string) { this.textContent = value; }
 }
-reflect(HTMLAnchorElement.prototype, { target: "target", download: "download", rel: "rel", name: "name" });
+reflect(HTMLAnchorElement.prototype, { target: "target", download: "download", rel: "rel", name: "name", hreflang: "hreflang", type: "type", coords: "coords", charset: "charset", shape: "shape", rev: "rev" });
 
 const parserInsertedScripts = shared("document.parserInsertedScripts", () => new WeakSet<HTMLScriptElement>());
 
@@ -5723,6 +5758,13 @@ export class HTMLScriptElement extends HTMLElement {
 }
 reflect(HTMLScriptElement.prototype, { type: "type", integrity: "integrity", crossOrigin: "crossorigin" });
 reflect(HTMLScriptElement.prototype, { async: "async", defer: "defer", noModule: "nomodule" }, true);
+
+/** Notes which classic script runs now, and returns the one before. As in Chromium, one in a shadow tree is none. */
+export function noteRunning(document: Document, script: HTMLScriptElement | null): HTMLScriptElement | null {
+  const state = documents.get(document)!, before = state.currentScript ?? null;
+  state.currentScript = script !== null && implementsNode(script.getRootNode(), ShadowRoot) ? null : script;
+  return before;
+}
 
 export function installScriptLoader(document: Document, load: (script: HTMLScriptElement) => void): void {
   documents.get(document)!.loadScript = load;
@@ -6091,6 +6133,20 @@ Object.defineProperty(HTMLTemplateElement.prototype, Symbol.toStringTag, { value
 type TemplateElement = HTMLTemplateElement;
 const TemplateElement = HTMLTemplateElement;
 
+/** The nonce that a script gave an element does not show in its attribute, which counts again once it changes. */
+const givenNonces = new WeakMap<Element, { nonce: string; attribute: string | null }>();
+function holdNonce(prototype: object): void {
+  Object.defineProperty(prototype, "nonce", {
+    configurable: true, enumerable: true,
+    get(this: Element) {
+      const given = givenNonces.get(this), attribute = this.getAttribute("nonce");
+      return given !== undefined && given.attribute === attribute ? given.nonce : attribute ?? "";
+    },
+    set(this: Element, value: unknown) { givenNonces.set(this, { nonce: String(value), attribute: this.getAttribute("nonce") }); },
+  });
+}
+holdNonce(HTMLElement.prototype);
+
 export class SVGElement extends Element {
   declare tabIndex: number;
   declare focus: HTMLElement["focus"];
@@ -6105,6 +6161,7 @@ export class SVGElement extends Element {
   }
   get viewportElement(): SVGElement | null { return this.ownerSVGElement; }
 }
+holdNonce(SVGElement.prototype);
 // The other elements have text there.
 Object.defineProperty(SVGElement.prototype, "className", {
   configurable: true, enumerable: true,
@@ -6411,6 +6468,14 @@ export class Document extends ParentNode {
   get scripts(): HTMLCollection<HTMLScriptElement> {
     return byTagNS(this, HTML_NAMESPACE, "script") as HTMLCollection<HTMLScriptElement>;
   }
+  get currentScript(): HTMLScriptElement | null { return documents.get(this)!.currentScript ?? null; }
+  /** The `dir` of the root element, if it is one of those that there are. */
+  get dir(): string {
+    const value = lowerAscii(this.documentElement?.getAttribute("dir") ?? "");
+    return ["ltr", "rtl", "auto"].includes(value) ? value : "";
+  }
+  set dir(value: string) { this.documentElement?.setAttribute("dir", String(value)); }
+
   get images(): HTMLCollection<HTMLImageElement> {
     return byTagNS(this, HTML_NAMESPACE, "img") as HTMLCollection<HTMLImageElement>;
   }
@@ -7846,7 +7911,7 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
   const interfaces = {
     Window: windowType, Node, Element, CharacterData, Text, Comment, DocumentFragment,
     Document, XMLDocument, DOMParser, XMLSerializer, DocumentType, Attr, NamedNodeMap, EventTarget, Event, UIEvent, CompositionEvent, CustomEvent, FocusEvent, MouseEvent, KeyboardEvent,
-    PointerEvent, WheelEvent, InputEvent, SubmitEvent, ToggleEvent, ErrorEvent, PromiseRejectionEvent, BeforeUnloadEvent, ProgressEvent,
+    PointerEvent, WheelEvent, InputEvent, InputDeviceCapabilities, StyleSheet, SubmitEvent, ToggleEvent, ErrorEvent, PromiseRejectionEvent, BeforeUnloadEvent, ProgressEvent,
     CSSStyleSheet, CSSRule, CSSGroupingRule, CSSConditionRule, CSSContainerRule, CSSLayerBlockRule, CSSLayerStatementRule, CSSMediaRule, CSSSupportsRule, MediaList,
     CSSCounterStyleRule, CSSImportRule, CSSKeyframeRule, CSSKeyframesRule, CSSNamespaceRule, CSSNestedDeclarations, CSSPropertyRule,
     CSSScopeRule, CSSStartingStyleRule,

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-import { Document, fallbackBaseURL, documentServiceBase, installLinkNavigation, openExternal, reflectedEvent, setDocumentURL } from "./document.js";
+import { Document, embeddingFrame, fallbackBaseURL, documentServiceBase, installLinkNavigation, openExternal, reflectedEvent, setDocumentURL } from "./document.js";
 import { dispatchTrustedEvent, runDispatchTask, DOMException, Event, EventTarget } from "./events.js";
 import { cloneError, transferList } from "./worker.js";
 import { MessageEvent } from "./timing.js";
@@ -50,7 +50,14 @@ function withHash(href: string, value: string): string {
   return href.replace(/#.*$/, "") + (value ? "#" + value.replace(/^#/, "") : "");
 }
 
-type Entry = { url: ParsedURL; state: unknown };
+type Entry = {
+  url: ParsedURL; state: unknown;
+  /** Whether the page scrolls itself after it went back or forward to it. */
+  manual?: boolean;
+  /** Where the page was when it left. */
+  left?: { x: number; y: number };
+};
+type View = EventTarget & { scrollX: number; scrollY: number; scrollTo(x: number, y: number): void };
 
 type Send = (receiver: unknown, target: string, data: unknown, buffers: ArrayBuffer[]) => void;
 
@@ -89,7 +96,7 @@ export function installNavigation(global: Record<PropertyKey, unknown>, document
   if (start === undefined) throw new TypeError("Invalid document URL");
   const effectiveOrigin = host.parseURL(documentServiceBase(document))?.origin ?? start.origin;
   Object.defineProperty(global, "origin", { configurable: true, enumerable: true, get: () => effectiveOrigin });
-  const view = document.defaultView as EventTarget;
+  const view = document.defaultView as View;
   const entries: Entry[] = [{ url: start, state: null }];
   let index = 0;
   const current = () => entries[index];
@@ -108,9 +115,12 @@ export function installNavigation(global: Record<PropertyKey, unknown>, document
     host.documentBaseChanged?.(fallbackBaseURL(document));
     host.documentURLChanged?.(url);
   }
+  function leave(): void { current().left = { x: view.scrollX, y: view.scrollY }; }
   function set(entry: Entry, replace: boolean): void {
+    entry.manual = current().manual;
     if (replace) entries[index] = entry;
     else {
+      leave();
       entries.splice(index + 1, entries.length, entry);
       index++;
     }
@@ -172,6 +182,10 @@ export function installNavigation(global: Record<PropertyKey, unknown>, document
     constructor(token: typeof secret) { if (token !== secret) throw new TypeError("Illegal constructor"); }
     get state(): unknown { return current().state; }
     get length(): number { return entries.length; }
+    get scrollRestoration(): "auto" | "manual" { return current().manual ? "manual" : "auto"; }
+    set scrollRestoration(value: "auto" | "manual") {
+      if (value === "auto" || value === "manual") current().manual = value === "manual";
+    }
     pushState(data: unknown, _unused: string, url?: string | null): void { writeHistory(data, url, false); }
     replaceState(data: unknown, _unused: string, url?: string | null): void { writeHistory(data, url, true); }
     back(): void { this.go(-1); }
@@ -186,10 +200,12 @@ export function installNavigation(global: Record<PropertyKey, unknown>, document
         const next = index + delta;
         if (next < 0 || next >= entries.length) return;
         const old = current().url;
+        leave();
         index = next;
-        const { url, state } = current();
+        const { url, state, manual, left } = current();
         commitURL(url.href);
         dispatchTrustedEvent(view, new PopStateEvent("popstate", { state }));
+        if (!manual && left !== undefined && index === next) view.scrollTo(left.x, left.y);
         hashChanged(old, url);
       });
     }
@@ -259,7 +275,13 @@ export function installNavigation(global: Record<PropertyKey, unknown>, document
     Object.defineProperty(global, "closed", { configurable: true, get: () => host.windowAction!(currentId, "closed") });
     Object.defineProperty(global, "name", { configurable: true, get: () => host.windowInfo!("name"),
       set: value => host.windowInfo!("name", String(value)) });
+  } else {
+    // A frame starts with the name of its element.
+    let name = embeddingFrame(document)?.getAttribute("name") ?? "";
+    Object.defineProperty(global, "name", { configurable: true, enumerable: true, get: () => name, set: value => { name = String(value); } });
+    Object.defineProperty(global, "closed", { configurable: true, enumerable: true, get: () => false });
   }
+  global.event = undefined;
   const location = new Location(secret);
   Object.assign(global, { Location, History, history: new History(secret), HashChangeEvent, PopStateEvent, URLSearchParams, URL: makeURL(host) });
   Object.defineProperty(global, "location", {
