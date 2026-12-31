@@ -152,18 +152,128 @@ fn style_cost() {
     }
 }
 
+/// Notes of 10,000 blocks, most of them hidden or all shown. 1,200 list items have a rule of
+/// their own that says what their number is.
+fn notes_css() -> String {
+    let mut css = String::from(
+        ":root { --ink: oklch(0.25 0.02 260); --unused: 1 }
+        :root[data-theme=dark] { --ink: oklch(0.92 0.02 260) }
+        *, ::before, ::after { box-sizing: border-box;",
+    );
+    for index in 0..50 {
+        match index % 5 {
+            0 => write!(css, "--tw-{index}: 0 0 #0000;"),
+            1 => write!(css, "--tw-{index}: ;"),
+            2 => write!(css, "--tw-{index}: 1;"),
+            3 => write!(css, "--tw-{index}: {index}%;"),
+            _ => write!(css, "--tw-{index}: solid;"),
+        }
+        .unwrap();
+    }
+    css += "}
+        body { margin: 0; font: 15px/1.5 sans-serif; color: var(--ink) }
+        .hidden { display: none; background-image: repeating-linear-gradient(to bottom,
+            color-mix(in oklch, var(--ink) 12%, transparent) 0 1px, transparent 1px 24px) }
+        .scope > * { margin: 0; padding: 3px 2px }
+        .scope [data-numbered] { --label: \"1.\"; --label-chars: 2; position: relative;
+            padding-left: calc(var(--label-chars) * 1ch + 12px) }
+        .scope [data-numbered]::before { content: var(--label); position: absolute; left: 0;
+            color: color-mix(in oklch, var(--ink) 60%, transparent) }
+        .scope [data-dot] { position: relative; padding-left: 24px }
+        .scope [data-dot]::before { content: \"\"; position: absolute; left: 8px; top: 12px;
+            width: 5px; height: 5px; border-radius: 50%; background: var(--ink) }
+    ";
+    for number in 1..=1200 {
+        let chars = number.to_string().len() + 1;
+        write!(
+            css,
+            ".scope .n-{number}[data-numbered] {{ --label: \"{number}.\"; --label-chars: {chars} }}"
+        )
+        .unwrap();
+    }
+    css
+}
+
+fn notes(edits: &mut Edits, all_shown: bool) {
+    let scope = edits.element(
+        BODY,
+        "div",
+        &[("class", "scope"), ("contenteditable", "true")],
+    );
+    let mut number = 0;
+    for index in 0..10_000 {
+        let height = format!("height: {}px", 24 + index % 7 * 24);
+        let hidden = index >= 100 && !all_shown;
+        let mut attributes = Vec::new();
+        if index >= 100 {
+            attributes.push(("style", height.as_str()));
+        }
+        let shown = if hidden { "hidden" } else { "shown" };
+        let mut class = shown.to_owned();
+        // Of 25 blocks, three have a number and four a dot.
+        let tag = match index % 25 {
+            1..=3 => {
+                number += 1;
+                write!(class, " n-{number}").unwrap();
+                attributes.push(("data-numbered", ""));
+                "li"
+            }
+            7..=10 => {
+                attributes.push(("data-dot", ""));
+                "li"
+            }
+            13 => "h2",
+            17 => "h3",
+            21 | 22 => "blockquote",
+            _ => "p",
+        };
+        attributes.push(("class", &class));
+        let block = edits.element(scope, tag, &attributes);
+        edits.text(block, "a note");
+    }
+    assert_eq!(number, 1200);
+}
+
+#[test]
+#[ignore = "prints timings"]
+fn own_rules_cost() {
+    let only = std::env::var("VELLIUM_STYLE_CASE").ok();
+    let runs = std::env::var("VELLIUM_STYLE_RUNS").map_or(15, |runs| runs.parse().unwrap());
+    for (all_shown, page) in [(false, ""), (true, "  all shown")] {
+        let mut edits = Edits::new();
+        notes(&mut edits, all_shown);
+        let names = ["unused", "theme", "cursor"];
+        print_medians(&notes_css(), edits, 0, &names, only.as_deref(), runs, page);
+    }
+}
+
 /// The medians for the page, or with `own` for the one whose rows have a variable.
 fn measure(only: Option<&str>, runs: usize, own: bool) {
-    let pack = Fixture::new(&component_css()).pack();
-    let mut engine = engine(&pack);
     let mut edits = Edits::new();
     let button = rows(&mut edits, 600, own);
+    let names = [
+        "theme", "class", "few", "many", "cursor", "color", "media", "has",
+    ];
+    let page = if own { "  own" } else { "" };
+    print_medians(&component_css(), edits, button, &names, only, runs, page);
+}
+
+/// Prints the median of each kind of change to a page.
+fn print_medians(
+    css: &str,
+    mut edits: Edits,
+    button: u32,
+    names: &[&str],
+    only: Option<&str>,
+    runs: usize,
+    page: &str,
+) {
+    let pack = Fixture::new(css).pack();
+    let mut engine = engine(&pack);
     edits.flush(&mut [&mut engine]);
     let mut frame = input();
     engine.update_layout(&frame).unwrap();
-    for name in [
-        "theme", "class", "few", "many", "cursor", "color", "media", "has",
-    ] {
+    for &name in names {
         if only.is_some_and(|only| only != name) {
             continue;
         }
@@ -175,6 +285,7 @@ fn measure(only: Option<&str>, runs: usize, own: bool) {
                 "theme" => edits.attribute(HTML, "data-theme", pick("light", "dark")),
                 "class" => edits.attribute(HTML, "class", pick("", "dark")),
                 "few" => edits.inline_style(HTML, "--few", pick("0.5", "0.7")),
+                "unused" => edits.inline_style(HTML, "--unused", pick("2", "3")),
                 "many" => edits.inline_style(HTML, "--many", pick("#123", "#246")),
                 "cursor" => edits.inline_style(BODY, "cursor", pick("wait", "")),
                 "color" => edits.inline_style(BODY, "color", pick("#123", "")),
@@ -197,9 +308,6 @@ fn measure(only: Option<&str>, runs: usize, own: bool) {
         }
         times.sort();
         let median = times[times.len() / 2].as_secs_f64() * 1000.0;
-        println!(
-            "{name:<8} {median:>8.2} ms{}",
-            if own { "  own" } else { "" }
-        );
+        println!("{name:<8} {median:>8.2} ms{page}");
     }
 }
