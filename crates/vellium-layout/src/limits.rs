@@ -183,7 +183,8 @@ impl BoxNode {
 impl BoxTree<'_> {
     /// Gives the children of a box the lengths of their limits.
     pub fn resolve_limits(&mut self, id: Id, input: &LayoutInput) {
-        if !self.boxes.has_limits {
+        // As in Chromium, keywords are no limits for a cell.
+        if !self.boxes.has_limits || self[id].content.holds_cells() {
             return;
         }
         let mut around = None;

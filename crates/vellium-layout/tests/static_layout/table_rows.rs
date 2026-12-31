@@ -429,3 +429,30 @@ fn will_change_keeps_what_is_behind_a_box_in_front_of_its_background() {
         assert_eq!(page.hit(x + 1., y + 1.), expected, "{style}");
     }
 }
+
+/// As in Chromium.
+#[test]
+fn keywords_do_not_limit_the_width_of_cells() {
+    let pack = Fixture::new("body { margin: 0 } table { border-spacing: 0 }").pack();
+    let mut widths = Vec::new();
+    for count in [3, 100] {
+        for limit in [
+            "",
+            "max-width: min-content",
+            "min-width: max-content",
+            "max-width: stretch",
+        ] {
+            let mut rows: Vec<(&str, &[&str])> = vec![("", &["", ""]); count];
+            let cells = [limit, ""];
+            rows[1].1 = &cells;
+            let mut page = Page::new(&pack, "width: 120px", &[("", &rows)]);
+            for cell in [page.cells[2], page.cells[3]] {
+                page.edits.text(cell, "one two three");
+            }
+            page.edits.flush(&mut [&mut page.engine]);
+            let [_, _, width, height] = page.rect(page.cells[2]);
+            widths.push([width, height]);
+        }
+    }
+    assert_eq!(widths, [[60.0, widths[0][1]]; 8]);
+}
