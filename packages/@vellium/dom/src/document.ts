@@ -1398,7 +1398,7 @@ export class ShadowRoot extends DocumentFragment {
   }
 
   get innerHTML(): string {
-    return documents.get(ownerOf(this))!.html ? [...this.childNodes].map(serializeHTML).join("") : serializeXMLChildren(this);
+    return documents.get(ownerOf(this))!.html ? htmlChildren(this) : serializeXMLChildren(this);
   }
   set innerHTML(value: string) {
     const html = value == null ? "" : String(value);
@@ -6274,14 +6274,16 @@ function htmlEscape(value: string, attribute: boolean): string {
   return attribute ? value.replaceAll('"', "&quot;") : value;
 }
 
-function htmlChildren(node: Element): string {
+function htmlChildren(node: Node): string {
   const parent = implementsNode(node, TemplateElement) ? node.content ?? node : node;
-  return [...parent.childNodes].map(serializeHTML).join("");
+  let html = "";
+  for (const child of nodeState(parent).children ?? noChildren) html += serializeHTML(child);
+  return html;
 }
 
 function htmlStartTag(node: Element): string {
-  const name = node.prefix === null ? node.localName : node.prefix + ":" + node.localName;
-  let html = "<" + name;
+  const { localName, prefix } = nodeState(node).name!;
+  let html = "<" + (prefix === null ? localName : prefix + ":" + localName);
   for (const attribute of attributeRecords(node)) {
     html += " " + attribute.name + '="' + htmlEscape(attribute.value, true) + '"';
   }
@@ -6289,17 +6291,20 @@ function htmlStartTag(node: Element): string {
 }
 
 function serializeHTML(node: Node): string {
+  const { type, name, parent, value } = nodeState(node);
+  if (type === ELEMENT) {
+    const { localName, namespaceURI, prefix } = name!;
+    const html = htmlStartTag(node as Element);
+    return namespaceURI === HTML_NAMESPACE && voidElements.has(localName) ?
+      html : html + htmlChildren(node) + "</" + (prefix === null ? localName : prefix + ":" + localName) + ">";
+  }
   if (implementsNode(node, Text)) {
-    const parent = node.parentElement;
-    return parent?.namespaceURI === HTML_NAMESPACE && rawText.has(parent.localName) ? node.data : htmlEscape(node.data, false);
+    const within = parent === null ? undefined : nodeState(parent).name;
+    return within?.namespaceURI === HTML_NAMESPACE && rawText.has(within.localName) ? value! : htmlEscape(value!, false);
   }
   if (implementsNode(node, Comment)) return "<!--" + node.data + "-->";
   if (implementsNode(node, DocumentType)) return "<!DOCTYPE " + node.name + ">";
-  if (!implementsNode(node, Element)) return "";
-  const name = node.prefix === null ? node.localName : node.prefix + ":" + node.localName;
-  const html = htmlStartTag(node);
-  return node.namespaceURI === HTML_NAMESPACE && voidElements.has(node.localName) ?
-    html : html + htmlChildren(node) + "</" + name + ">";
+  return "";
 }
 
 export class XMLSerializer {
