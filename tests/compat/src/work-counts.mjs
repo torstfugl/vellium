@@ -91,15 +91,17 @@ export class CountingDriver {
     return this._lines.splice(0, this._lines.indexOf(mark) + 1);
   }
 
-  /** Waits for what a page still does on its own after a change, such as a scrollbar that fades. */
+  /** Waits for what a page still does on its own after a change, such as fragments out of view or a scrollbar that fades. */
   async settle() {
     for (let turn = 0; turn < 40; turn++) {
       await this.driver.waitForIdle(3);
       await this.lines();
-      await new Promise((resolve) => setTimeout(resolve, 700));
-      if (sumCounts(await this.lines()).frames === 0) return;
+      // Work out of view waits this long for another key.
+      await new Promise((resolve) => setTimeout(resolve, 1600));
+      const { frames, visited } = sumCounts(await this.lines());
+      if (frames === 0 && visited === 0) return;
     }
-    throw new Error("the page never stops drawing");
+    throw new Error("the page never stops working");
   }
 
   /** What an action and the frames after it do. */

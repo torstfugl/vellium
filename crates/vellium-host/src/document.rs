@@ -329,7 +329,8 @@ pub(crate) fn runner<'pack>(
     };
     let engine = configure(
         StaticDocument::from_pack(pack, url.clone(), resources.clone())
-            .map_err(|error| failure("DocumentError", error))?,
+            .map_err(|error| failure("DocumentError", error))?
+            .with_late_fragments(true),
     );
     let mut sources =
         ScriptSources::from_pack(Arc::clone(pack), |path| dom_module(path).map(str::to_owned))
