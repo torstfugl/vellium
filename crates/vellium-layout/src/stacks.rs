@@ -5,9 +5,11 @@
 //! of segments and not every sibling.
 //!
 //! A segment has no margin, padding or border, so margins collapse through
-//! it as they do between the children. A stack where that could place a
-//! box differently stays flat, and the reason is counted. Floats reach into
-//! the segments after them as they reach into any block.
+//! it as they do between the children. A few children that a segment would place
+//! differently, such as an open popover, stand apart: the stack lays them out
+//! itself, between its segments. With more of them, or where the segments
+//! themselves do not work out, it stays flat, and the reason is counted. Floats
+//! reach into the segments after them as they reach into any block.
 
 use taffy::{BlockContext, LayoutInput, LayoutOutput, Rect, ResolveOrZero};
 use vellium_types::fragment::FragmentKind;
@@ -31,14 +33,35 @@ const MAX: usize = 32;
 /// keeps an update's segments those of a fresh layout.
 const ENTER: usize = 128;
 
+/// The most children that can stand apart from the segments of a stack.
+pub(crate) const MAX_APART: usize = 16;
+
 /// The segments that Taffy lays out in place of a stack's children.
 #[derive(Debug)]
 pub(crate) struct Stack {
+    /// The segments, and between them the children that stand apart.
     pub top: Vec<Id>,
     /// Whether an item's marker may count the items before it.
     pub numbered: bool,
     /// Whether an item may have floats that others are beside.
     pub floats: bool,
+    /// Whether an item may be a float or have one in it.
+    pub floating: bool,
+}
+
+/// The segments to cut again, by level.
+#[derive(Debug, Default)]
+struct Recut(Vec<Vec<Id>>);
+
+impl Recut {
+    fn add(&mut self, level: usize, segment: Id) {
+        if self.0.len() <= level {
+            self.0.resize_with(level + 1, Vec::new);
+        }
+        if !self.0[level].contains(&segment) {
+            self.0[level].push(segment);
+        }
+    }
 }
 
 /// A box that gained or lost children, and the segments of a stack they were
@@ -46,7 +69,14 @@ pub(crate) struct Stack {
 #[derive(Debug)]
 pub(crate) struct Spliced {
     pub parent: Id,
+    /// Among them can be items that stand apart, new ones and those beside a
+    /// change.
     pub segments: Vec<Id>,
+    /// Whether an item that stood between two segments is gone.
+    pub joins: bool,
+    /// Whether that many items came beside one that stands apart that the whole
+    /// stack is grouped again.
+    pub regroup: bool,
 }
 
 /// Why a stack fell back to a flat layout while being laid out, kept while
@@ -228,11 +258,9 @@ impl BoxTree<'_> {
         // A collapsed-through box at a segment's start sits where the margins
         // after it end, not where the flat stack puts it. What follows items
         // that end above their segment's start would not move up as far.
-        let differs = top.iter().any(|&segment| {
-            let Content::Segment(data) = &self[segment].content else {
-                unreachable!("a stack holds segments")
-            };
-            data.leading || data.inner || data.negative
+        let differs = top.iter().any(|&item| match &self[item].content {
+            Content::Segment(data) => data.leading || data.inner || data.negative,
+            _ => false,
         });
         let reason = if differs {
             Some(StackFallback::CollapseCase)
@@ -259,9 +287,11 @@ impl BoxTree<'_> {
                 .resolve_or_zero(input.parent_size.width, |handle, basis| {
                     self.calcs.resolve(handle, basis)
                 });
-            let ends = top.iter().filter_map(|&segment| {
-                let far = overflow_contribution(&self[segment])?;
-                Some(self[segment].layout.location.y - border.top + far.bottom)
+            let in_flow = top.iter().map(|&item| &self[item]);
+            let in_flow = in_flow.filter(|node| !node.style.position.is_out_of_flow());
+            let ends = in_flow.filter_map(|node| {
+                let far = overflow_contribution(node)?;
+                Some(node.layout.location.y - border.top + far.bottom)
             });
             let overflow = output.scrollable_overflow_rect;
             output.scrollable_overflow_rect = taffy::ScrollableOverflow::new(
@@ -329,10 +359,13 @@ impl BoxTree<'_> {
         let padding = style.padding.resolve_or_zero(basis, calc);
         let border = style.border.resolve_or_zero(basis, calc);
         let mut data = Segment::default();
+        let mut content_width = 0.0;
         for &segment in top {
+            // The others are laid out as in a flat stack.
             let Content::Segment(inner) = &self[segment].content else {
                 continue;
             };
+            content_width = self[segment].layout.size.width;
             // Segments sit at the content edge, where Taffy measures from the
             // padding edge.
             let at = taffy::Point {
@@ -342,7 +375,7 @@ impl BoxTree<'_> {
             data.add(at, inner.far, inner.near);
         }
         // The width Taffy checks a child's start against.
-        let width = self[top[0]].layout.size.width + padding.left + padding.right;
+        let width = content_width + padding.left + padding.right;
         let in_reach = if output.scrollable_overflow_rect.is_reversed().x {
             data.near.left < width
         } else {
@@ -367,6 +400,7 @@ impl BoxTree<'_> {
 
     /// Removes the segments of `stack` and those inside them.
     pub fn remove_segments(&mut self, stack: Id, mut pending: Vec<Id>) {
+        pending.retain(|&item| self.is_own_segment(stack, item));
         while let Some(segment) = pending.pop() {
             let node = self.drop_segment(segment);
             pending.extend(
@@ -420,7 +454,7 @@ impl BoxTree<'_> {
         // The other steps read the segments, so they come once all are cut.
         let flattened: Vec<_> = spliced
             .into_iter()
-            .filter_map(|splice| self.finish_splice(splice))
+            .filter_map(|splice| self.finish_splice(splice, &new))
             .collect();
         for (id, old) in before.into_iter().chain(flattened) {
             self.recheck(id, old, &new, enabled);
@@ -438,15 +472,22 @@ impl BoxTree<'_> {
             let new = self[id].escapes;
             if !fresh.contains(&parent) {
                 let counts = has_number(&self[id]);
+                let was_apart = self[id].segment.is_none();
+                let is_item = !self.split_children(parent).0.contains(&id);
                 if let Some(stack) = &mut self[parent].stack {
                     stack.numbered |= counts;
                     stack.floats |= new.floats;
-                    if let Some(reason) = child_fallback(self, id) {
-                        self.flatten(parent, reason);
-                        self.boxes.invalidate(parent);
-                        self.boxes.mark_stale(parent);
-                    } else if new.solid != old.solid {
-                        self.update_stack(parent, fresh, enabled);
+                    stack.floating |= new.floating;
+                    let changes =
+                        child_fallback(self, id).is_some() != was_apart || new.solid != old.solid;
+                    if is_item && changes {
+                        self.counts.stacks_segmented += 1;
+                        self.counts.stacks_spliced += 1;
+                        let mut recut = Recut::default();
+                        self.recut_around(id, &mut recut, 0);
+                        if let Some(reason) = self.regroup(parent, vec![id], recut) {
+                            self.flatten(parent, reason);
+                        }
                         self.boxes.invalidate(parent);
                         self.boxes.mark_stale(parent);
                     }
@@ -463,7 +504,10 @@ impl BoxTree<'_> {
                 return;
             }
             old = self[parent].escapes;
-            self[parent].escapes = escapes(self, parent);
+            self[parent].escapes = match fresh.contains(&parent) {
+                true => escapes(self, parent),
+                false => self.escapes_of_kept(parent),
+            };
             self.draw_items_apart(parent, old);
             id = parent;
         }
@@ -507,31 +551,62 @@ impl BoxTree<'_> {
             }
             self[id].held = None;
         }
-        let reason = stack_fallback(self, id)
-            .or_else(|| {
-                // Every segment but the stack's first starts with a solid box.
-                (!self.starts_solid(id)).then_some(StackFallback::CollapseCase)
-            })
-            .or_else(|| {
-                let mut items = self.split_children(id).1.iter();
-                items.find_map(|&child| child_fallback(self, child))
-            });
-        if let Some(reason) = reason {
-            if stacked {
-                self.flatten(id, reason);
-            } else {
-                self.counts.stacks_rejected[reason as usize] += 1;
+        let apart = stack_fallback(self, id).map_or_else(|| self.find_apart(id), Err);
+        match apart {
+            Ok(apart) => {
+                self.counts.stacks_segmented += 1;
+                self.group(id, fresh, &apart);
             }
-            return;
+            Err(reason) if stacked => self.flatten(id, reason),
+            Err(reason) => self.counts.stacks_rejected[reason as usize] += 1,
         }
-        self.counts.stacks_segmented += 1;
-        self.group(id, fresh);
+    }
+
+    /// The items of a stack that stand apart from its segments: those that no
+    /// segment can hold, and since a segment starts with a solid box, the ones
+    /// after them up to the next such box.
+    fn find_apart(&self, id: Id) -> Result<FxHashSet<Id>, StackFallback> {
+        let (floats, floats_apart) = self.leading_floats(id)?;
+        let mut apart = FxHashSet::default();
+        let mut reason = None;
+        let mut after_apart = false;
+        for (index, &item) in self.split_children(id).1.iter().enumerate() {
+            let own = child_fallback(self, item);
+            let solid = self[item].escapes.solid;
+            let leads = index < floats && floats_apart;
+            after_apart = own.is_some() || !solid && (after_apart || leads);
+            if after_apart {
+                reason = reason.or(own);
+                apart.insert(item);
+                if apart.len() > MAX_APART {
+                    return Err(reason.unwrap_or(StackFallback::CollapseCase));
+                }
+            }
+        }
+        Ok(apart)
+    }
+
+    /// How many floats a stack starts with, and whether they stand apart, as they do
+    /// before an item that does. Those before a solid box are in its segment. No
+    /// segment can start with another box.
+    fn leading_floats(&self, stack: Id) -> Result<(usize, bool), StackFallback> {
+        let items = self.split_children(stack).1;
+        let first = items.iter().position(|&item| {
+            child_fallback(self, item).is_some() || !self[item].escapes.only_floats()
+        });
+        let first = first.ok_or(StackFallback::CollapseCase)?;
+        let apart = child_fallback(self, items[first]).is_some();
+        if apart || self[items[first]].escapes.solid {
+            Ok((first, apart))
+        } else {
+            Err(StackFallback::CollapseCase)
+        }
     }
 
     /// Groups a stack's children into segments. Where a segment ends depends
     /// only on the items, so that an update gives the segments a fresh
     /// layout would, and an old segment with the same items keeps its layout.
-    fn group(&mut self, id: Id, fresh: &FxHashSet<Id>) {
+    fn group(&mut self, id: Id, fresh: &FxHashSet<Id>, apart: &FxHashSet<Id>) {
         let style = segment_style(&self[id].style);
         // The old segments at every level, by their first item.
         let mut old = FxHashMap::default();
@@ -539,9 +614,14 @@ impl BoxTree<'_> {
             .stack
             .take()
             .map_or_else(Vec::new, |stack| stack.top);
+        pending.retain(|&item| self.is_own_segment(id, item));
         while let Some(segment) = pending.pop() {
             let children = &self[segment].children;
-            old.insert(children[0], segment);
+            let Some(&first) = children.first() else {
+                self.drop_segment(segment);
+                continue;
+            };
+            old.insert(first, segment);
             pending.extend(
                 children
                     .iter()
@@ -556,9 +636,13 @@ impl BoxTree<'_> {
             .iter()
             .any(|&item| splice::holds_number(&self.boxes, item));
         let mut level = 0;
-        while level == 0 || items.len() > MAX {
+        while level == 0 || self.count_segments(&items) > MAX {
             let mut segments = Vec::with_capacity(items.len() / MIN + 1);
-            for run in self.cut(&items, level) {
+            for run in self.cut(&items, level, apart) {
+                if apart.contains(&run[0]) {
+                    segments.push(run[0]);
+                    continue;
+                }
                 let kept = old.get(&run[0]).copied().filter(|&segment| {
                     let node = &self[segment];
                     node.children == run
@@ -590,15 +674,32 @@ impl BoxTree<'_> {
         for segment in old.into_values() {
             self.drop_segment(segment);
         }
-        let floats = self[id]
-            .children
-            .iter()
-            .any(|&item| self[item].escapes.floats);
+        let escapes = self[id].children.iter().map(|&item| self[item].escapes);
+        let (floats, floating) = escapes.fold((false, false), |(floats, floating), item| {
+            (floats || item.floats, floating || item.floating)
+        });
         self[id].stack = Some(Box::new(Stack {
             top: items,
             numbered,
             floats,
+            floating,
         }));
+    }
+
+    fn count_segments(&self, items: &[Id]) -> usize {
+        items.iter().filter(|&&item| self.is_segment(item)).count()
+    }
+
+    /// The escapes of a box that has its children and their segments already.
+    /// Only the items that stand apart and floats escape a stack.
+    fn escapes_of_kept(&self, id: Id) -> Escapes {
+        match &self[id].stack {
+            Some(stack) if !stack.floating => {
+                let apart = stack.top.iter().filter(|&&item| !self.is_segment(item));
+                escapes_with(self, id, apart)
+            }
+            _ => escapes(self, id),
+        }
     }
 
     /// Makes a segment of `stack` around items.
@@ -622,79 +723,246 @@ impl BoxTree<'_> {
         segment
     }
 
-    /// Whether the first item after floats at the start of a stack is solid.
-    fn starts_solid(&self, stack: Id) -> bool {
-        let mut items = (self.split_children(stack).1.iter()).map(|&item| &self[item].escapes);
-        items
-            .find(|item| !item.only_floats())
-            .is_some_and(|item| item.solid)
-    }
-
-    /// The segment that holds a stack's first items.
-    pub fn first_leaf(&self, stack: Id) -> Id {
-        let mut segment = self[stack].stack.as_ref().expect("a stack").top[0];
-        while let Some(&first) = self[segment].children.first()
-            && self.is_segment(first)
-        {
-            segment = first;
-        }
-        segment
-    }
-
     /// Cuts a spliced stack's segments again where that is needed, or lays it
     /// out flat for what it holds now. Returns a flat stack with what escaped
     /// it before.
-    fn finish_splice(&mut self, splice: Spliced) -> Option<(Id, Escapes)> {
+    fn finish_splice(&mut self, splice: Spliced, new: &FxHashSet<Id>) -> Option<(Id, Escapes)> {
         let Spliced {
             parent: stack,
             segments,
+            joins,
+            regroup,
         } = splice;
         let node = &self[stack];
+        let old = node.escapes;
         if node.stack.is_none() {
-            let old = node.escapes;
             self[stack].escapes = escapes(self, stack);
             return Some((stack, old));
         }
-        let reason = if node.children.len() < ENTER {
-            Some(StackFallback::FewChildren)
-        } else if !self.starts_solid(stack) {
-            Some(StackFallback::CollapseCase)
-        } else {
-            segments
-                .iter()
-                .flat_map(|&segment| &self[segment].children)
-                .find_map(|&item| child_fallback(self, item))
-        };
-        let Some(reason) = reason else {
-            let mut items = segments.iter().flat_map(|&segment| &self[segment].children);
-            let old = self[stack].escapes;
-            // Nothing else can escape the items of a stack with segments.
-            let changed = old.floating || items.any(|&item| self[item].escapes.floating);
-            if changed {
-                let new = escapes(self, stack);
-                self[stack].escapes = new;
-                let mut items = self[stack].children.iter();
-                let floats = items.any(|&item| self[item].escapes.floats);
-                if let Some(stack) = &mut self[stack].stack {
-                    stack.floats = floats;
+        let mut reason = (node.children.len() < ENTER).then_some(StackFallback::FewChildren);
+        if reason.is_none() && regroup {
+            for &segment in &segments {
+                self.boxes.invalidate(segment);
+                self.boxes.mark_stale(segment);
+            }
+            match self.find_apart(stack) {
+                Ok(apart) => {
+                    self.group(stack, new, &apart);
+                    self[stack].escapes = self.escapes_of_kept(stack);
+                    self.counts.stacks_segmented += 1;
+                    self.counts.stacks_spliced -= 1;
+                    return Some((stack, old));
+                }
+                Err(why) => reason = Some(why),
+            }
+        }
+        if reason.is_none() {
+            let mut items = Vec::new();
+            let mut recut = Recut::default();
+            for segment in segments {
+                if !self.is_segment(segment) {
+                    items.push(segment);
+                    continue;
+                }
+                recut.add(0, segment);
+                if joins {
+                    self.recut_around(segment, &mut recut, 1);
+                }
+                items.extend(&self[segment].children);
+                // The item after them can have come to another one.
+                let mut last = Some(segment);
+                while let Some(segment) = last.filter(|&last| self.is_segment(last)) {
+                    let next = self.boxes.beside(segment, true);
+                    let first = next.map(|next| match self.is_segment(next) {
+                        true => self[next].children.first().copied(),
+                        false => Some(next),
+                    });
+                    if let Some(Some(first)) = first {
+                        items.push(first);
+                        break;
+                    }
+                    last = next;
                 }
             }
+            let floating = items.iter().any(|&item| self[item].escapes.floating);
+            if let Some(stack) = &mut self[stack].stack {
+                stack.floating |= floating;
+            }
+            reason = self.regroup(stack, items, recut);
+        }
+        let Some(reason) = reason else {
+            if self[stack]
+                .stack
+                .as_ref()
+                .is_some_and(|stack| stack.floating)
+            {
+                let items = self[stack].children.iter().map(|&item| self[item].escapes);
+                let (floats, floating) = items.fold((false, false), |(floats, floating), item| {
+                    (floats || item.floats, floating || item.floating)
+                });
+                if let Some(stack) = &mut self[stack].stack {
+                    (stack.floats, stack.floating) = (floats, floating);
+                }
+            }
+            let now = self.escapes_of_kept(stack);
+            self[stack].escapes = now;
             self.counts.stacks_segmented += 1;
-            self.cut_again(stack, segments);
-            return changed.then_some((stack, old));
+            return (now != old).then_some((stack, old));
         };
         self.flatten(stack, reason);
-        let old = self[stack].escapes;
         self[stack].escapes = escapes(self, stack);
         Some((stack, old))
     }
 
-    /// Gives a stack the segments `group` would, where only the items of
-    /// `changed` differ. On each level the cuts of a fresh layout fall in with
+    /// Notes the segments around an item or a segment, the first of which is on
+    /// `level`.
+    fn recut_around(&self, item: Id, recut: &mut Recut, level: usize) {
+        let segments = std::iter::successors(self[item].segment, |&id| self[id].segment);
+        for (above, segment) in segments.enumerate() {
+            recut.add(level + above, segment);
+        }
+    }
+
+    /// Takes the items that can no longer be in a segment out of theirs, puts
+    /// those that can into one, and cuts the segments in `recut` again. `items` are
+    /// those that changed or came to lie after another one. Gives the reason if the
+    /// stack cannot have segments now.
+    fn regroup(
+        &mut self,
+        stack: Id,
+        mut items: Vec<Id>,
+        mut recut: Recut,
+    ) -> Option<StackFallback> {
+        let (count, floats_apart) = match self.leading_floats(stack) {
+            Ok(floats) => floats,
+            Err(reason) => return Some(reason),
+        };
+        // What comes after them can be new.
+        let floats = &self.split_children(stack).1[..count];
+        let floats: FxHashSet<Id> = floats.iter().copied().collect();
+        items.extend(&floats);
+        let mut reason = None;
+        while let Some(item) = items.pop() {
+            let own = child_fallback(self, item);
+            reason = reason.or(own);
+            let apart = own.is_some()
+                || !self[item].escapes.solid
+                    && if floats.contains(&item) {
+                        floats_apart
+                    } else {
+                        let before = self.boxes.beside(item, false);
+                        before.is_some_and(|before| self[before].segment.is_none())
+                    };
+            if apart == self[item].segment.is_none() {
+                continue;
+            }
+            if apart {
+                self.take_apart(stack, item, &mut recut);
+            } else {
+                self.put_in(stack, item, &mut recut);
+            }
+            items.extend(self.boxes.beside(item, true));
+        }
+        let top = &self[stack].stack.as_ref().expect("a stack").top;
+        let segments = self.count_segments(top);
+        if segments == 0 || top.len() - segments > MAX_APART {
+            let mut apart = top.iter().filter(|&&item| !self.is_segment(item));
+            let own = apart.find_map(|&item| child_fallback(self, item));
+            return Some(own.or(reason).unwrap_or(StackFallback::CollapseCase));
+        }
+        self.cut_again(stack, recut);
+        None
+    }
+
+    /// Splits the segments around an item, which then stands between them.
+    fn take_apart(&mut self, stack: Id, item: Id, recut: &mut Recut) {
+        let style = segment_style(&self[stack].style);
+        let mut at = item;
+        // What comes after the item on this level, in the segment around it.
+        let mut after: Option<Id> = None;
+        let mut level = 0;
+        while let Some(segment) = self[at].segment {
+            let place = splice::position(&self[segment].children, at);
+            let mut rest = self[segment].children.split_off(place + 1);
+            if level == 0 {
+                self[segment].children.pop();
+            }
+            rest.splice(0..0, after.take());
+            recut.add(level, segment);
+            if !rest.is_empty() {
+                let new = self.add_segment(stack, rest, &style);
+                recut.add(level, new);
+                after = Some(new);
+            }
+            at = segment;
+            level += 1;
+        }
+        self[item].segment = None;
+        let top = self.segments_of(stack);
+        let place = splice::position(top, at) + 1;
+        top.splice(place..place, std::iter::once(item).chain(after));
+    }
+
+    /// Puts an item that stood apart into the segment before or after it, or into
+    /// one of its own.
+    fn put_in(&mut self, stack: Id, item: Id, recut: &mut Recut) {
+        let top = &self[stack].stack.as_ref().expect("a stack").top;
+        let place = splice::position(top, item);
+        let before = place.checked_sub(1).map(|before| top[before]);
+        let beside = [before, top.get(place + 1).copied()];
+        let any = top.iter().copied().find(|&item| self.is_segment(item));
+        self.segments_of(stack).remove(place);
+        for (index, segment) in beside.into_iter().enumerate() {
+            let Some(mut segment) = segment.filter(|&segment| self.is_segment(segment)) else {
+                continue;
+            };
+            let is_before = index == 0;
+            loop {
+                let children = &self[segment].children;
+                let nearest = if is_before {
+                    children.last()
+                } else {
+                    children.first()
+                };
+                match nearest {
+                    Some(&inner) if self.is_segment(inner) => segment = inner,
+                    _ => break,
+                }
+            }
+            let children = &mut self[segment].children;
+            let at = if is_before { children.len() } else { 0 };
+            children.insert(at, item);
+            self[item].segment = Some(segment);
+            self.recut_around(item, recut, 0);
+            return;
+        }
+        let depth = any.map_or(1, |mut segment| {
+            let mut depth = 1;
+            while let Some(&inner) = self[segment].children.first()
+                && self.is_segment(inner)
+            {
+                segment = inner;
+                depth += 1;
+            }
+            depth
+        });
+        let style = segment_style(&self[stack].style);
+        let mut inner = item;
+        for level in 0..depth {
+            inner = self.add_segment(stack, vec![inner], &style);
+            recut.add(level, inner);
+        }
+        self.segments_of(stack).insert(place, inner);
+    }
+
+    /// Gives a stack the segments `group` would, where only the items of those in
+    /// `recut` differ. On each level the cuts of a fresh layout fall in with
     /// the old ones again soon after a change.
-    fn cut_again(&mut self, stack: Id, mut changed: Vec<Id>) {
+    fn cut_again(&mut self, stack: Id, recut: Recut) {
         let style = segment_style(&self[stack].style);
         let mut level = 0;
+        let mut known = recut.0.into_iter();
+        let mut changed = known.next().unwrap_or_default();
         while !changed.is_empty() {
             let mut above = Vec::new();
             let mut pending: FxHashSet<Id> = changed.iter().copied().collect();
@@ -703,41 +971,70 @@ impl BoxTree<'_> {
                     self.cut_from(stack, segment, level, &style, &mut pending, &mut above);
                 }
             }
+            above.extend(known.next().unwrap_or_default());
             changed = above;
             level += 1;
         }
         // The top is the lowest level of segments that has few enough.
-        let mut top = std::mem::take(self.top(stack));
+        let mut top = std::mem::take(self.segments_of(stack));
         loop {
-            let below: Vec<Id> = top
-                .iter()
-                .flat_map(|&segment| &self[segment].children)
-                .copied()
-                .take(MAX + 1)
-                .collect();
-            if below.len() > MAX || !self.is_segment(below[0]) {
+            let first = top.iter().find(|&&item| self.is_segment(item));
+            let inner = first.and_then(|&first| self[first].children.first());
+            if !inner.is_some_and(|&inner| self.is_segment(inner)) {
                 break;
             }
-            for segment in top {
-                self.drop_segment(segment);
+            let inside = |&item: &Id| match self.is_segment(item) {
+                true => self[item].children.len(),
+                false => 0,
+            };
+            if top.iter().map(inside).sum::<usize>() > MAX {
+                break;
             }
-            for &segment in &below {
-                self[segment].segment = None;
+            let mut below = Vec::new();
+            for item in top {
+                if self.is_segment(item) {
+                    below.extend(self.drop_segment(item).children);
+                } else {
+                    below.push(item);
+                }
+            }
+            for &item in &below {
+                self[item].segment = None;
             }
             top = below;
         }
-        while top.len() > MAX {
-            top = self
-                .cut(&top, level)
-                .into_iter()
-                .map(|run| self.add_segment(stack, run, &style))
+        while self.count_segments(&top) > MAX {
+            let apart = top.iter().copied().filter(|&item| !self.is_segment(item));
+            let apart = apart.collect();
+            let runs = self.cut(&top, level, &apart).into_iter();
+            top = runs
+                .map(|run| match apart.contains(&run[0]) {
+                    true => run[0],
+                    false => self.add_segment(stack, run, &style),
+                })
                 .collect();
             level += 1;
         }
-        *self.top(stack) = top;
+        *self.segments_of(stack) = top;
     }
 
-    fn top(&mut self, stack: Id) -> &mut Vec<Id> {
+    /// The segment that holds a stack's first items, unless the first one stands
+    /// apart.
+    pub fn first_leaf(&self, stack: Id) -> Option<Id> {
+        let mut segment = self[stack].stack.as_ref().expect("a stack").top[0];
+        if !self.is_segment(segment) {
+            return None;
+        }
+        while let Some(&first) = self[segment].children.first()
+            && self.is_segment(first)
+        {
+            segment = first;
+        }
+        Some(segment)
+    }
+
+    /// The segments of a stack, with what stands apart from them.
+    pub fn segments_of(&mut self, stack: Id) -> &mut Vec<Id> {
         &mut self[stack].stack.as_mut().expect("a stack").top
     }
 
@@ -745,7 +1042,7 @@ impl BoxTree<'_> {
     fn level_list(&mut self, stack: Id, around: Option<Id>) -> &mut Vec<Id> {
         match around {
             Some(around) => &mut self[around].children,
-            None => self.top(stack),
+            None => self.segments_of(stack),
         }
     }
 
@@ -767,6 +1064,7 @@ impl BoxTree<'_> {
         let mut first = changed;
         while pending.contains(&first)
             && let Some(before) = self.boxes.beside(first, false)
+            && self.is_segment(before)
         {
             first = before;
         }
@@ -791,11 +1089,12 @@ impl BoxTree<'_> {
             }
             old.push(segment);
             next = self.boxes.beside(segment, true);
+            next = next.filter(|&next| self.is_segment(next));
         }
         if !run.is_empty() {
             runs.push(run);
         }
-        if kept.is_some_and(|kept| runs[0] == self[kept].children) {
+        if kept.is_some_and(|kept| runs.first() == Some(&self[kept].children)) {
             old.remove(0);
             runs.remove(0);
         }
@@ -833,12 +1132,17 @@ impl BoxTree<'_> {
         }
     }
 
-    /// Splits all items of a level into the runs its segments hold.
-    fn cut(&self, items: &[Id], level: u64) -> Vec<Vec<Id>> {
+    /// Splits all items of a level into the runs its segments hold. Each of
+    /// `apart` is one of its own.
+    fn cut(&self, items: &[Id], level: u64, apart: &FxHashSet<Id>) -> Vec<Vec<Id>> {
         let mut runs = Vec::with_capacity(items.len() / MIN + 1);
         let mut start = 0;
         for end in 1..=items.len() {
-            if end == items.len() || self.ends_before(items[end], end - start, level) {
+            if end == items.len()
+                || !apart.is_empty()
+                    && (apart.contains(&items[end]) || apart.contains(&items[end - 1]))
+                || self.ends_before(items[end], end - start, level)
+            {
                 runs.push(items[start..end].to_vec());
                 start = end;
             }
@@ -976,10 +1280,15 @@ fn child_fallback(tree: &BoxTree<'_>, id: Id) -> Option<StackFallback> {
 /// What of a box's subtree reaches the box around it, from its own style and
 /// its children's escapes.
 pub(crate) fn escapes(tree: &BoxTree<'_>, id: Id) -> Escapes {
+    escapes_with(tree, id, tree[id].children.iter())
+}
+
+/// The same, where nothing escapes the children that are not among these.
+fn escapes_with<'a>(tree: &BoxTree<'_>, id: Id, children: impl Iterator<Item = &'a Id>) -> Escapes {
     let node = &tree[id];
     let style = &node.style;
     let mut inner = Escapes::default();
-    for &child in &node.children {
+    for &child in children {
         let child = tree[child].escapes;
         inner.sticky |= child.sticky;
         inner.absolute |= child.absolute;

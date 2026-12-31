@@ -337,7 +337,7 @@ fn stacks_are_built_again_for_what_a_splice_cannot_hold() {
     }
     // The stack's tag and class, the edit at its middle, and how many stacks it
     // splices.
-    let cases: [(&str, &str, Edit, Result<u64, SpliceFallback>); 18] = [
+    let cases: [(&str, &str, Edit, Result<u64, SpliceFallback>); 19] = [
         ("div", "", |e, s, at| add(e, "p", "", s, at), Ok(1)),
         ("div", "striped", |e, s, at| add(e, "p", "", s, at), Ok(1)),
         ("div", "", |e, s, at| add(e, "p", "hidden", s, at), Ok(0)),
@@ -386,10 +386,11 @@ fn stacks_are_built_again_for_what_a_splice_cannot_hold() {
             |e, s, at| add(e, "p", "row", s, at),
             Err(SpliceFallback::ChildKind),
         ),
+        ("div", "", |e, s, at| add(e, "p", "absolute", s, at), Ok(1)),
         (
             "div",
             "",
-            |e, s, at| add(e, "p", "absolute", s, at),
+            |e, s, at| add(e, "span", "absolute", s, at),
             Err(SpliceFallback::ChildKind),
         ),
         (
@@ -472,16 +473,23 @@ fn a_spliced_stack_falls_back_to_a_flat_layout() {
     edits.remove(scroll, empty);
     let counts = pair.check(&mut edits, &|| "no empty first".into());
     assert_eq!(counts.stacks_segmented, 1, "{counts}");
-    let tall = edits.create("p");
-    edits.attribute(tall, "style", "height: 50%");
-    edits.insert(scroll, tall, nodes[60]);
-    let counts = pair.check(&mut edits, &|| "percentage".into());
-    assert_eq!(
-        counts.rejected(StackFallback::PercentUnderDefinite),
-        1,
-        "{counts}"
-    );
-    edits.remove(scroll, tall);
+    // A few of them stand apart from the segments, but not 17.
+    let mut tall = Vec::new();
+    for count in [1, 16, 17] {
+        while tall.len() < count {
+            let node = edits.create("p");
+            edits.attribute(node, "style", "height: 50%");
+            edits.insert(scroll, node, nodes[60 + tall.len() % 3]);
+            tall.push(node);
+        }
+        let counts = pair.check(&mut edits, &|| format!("{count} percentages"));
+        let rejected = counts.rejected(StackFallback::PercentUnderDefinite);
+        assert_eq!(rejected, u64::from(count == 17), "{count}: {counts}");
+        assert_eq!(counts.stacks_spliced, 1, "{count}: {counts}");
+    }
+    for tall in tall {
+        edits.remove(scroll, tall);
+    }
     pair.check(&mut edits, &|| "no percentage".into());
     for &node in &nodes[..2] {
         edits.remove(scroll, node);

@@ -3,6 +3,7 @@
 //! open one, and the top layer puts open popovers above everything else.
 
 use vellium_types::{
+    engine::DocumentEngine,
     fragment::FragmentKind,
     journal::{ElementState, Opcode},
 };
@@ -96,6 +97,92 @@ fn open_popovers_join_the_top_layer_in_the_order_they_opened() {
         "closing and opening again goes on top"
     );
     assert_eq!(order(ordinary), None);
+}
+
+/// A page of many lines with a popover, a field with an open popup in one of the
+/// lines and a dialog among them does as much for each as a short page.
+#[test]
+fn what_opens_among_many_blocks_costs_as_much_as_among_a_few() {
+    let css = "
+        body { margin: 0; font: 15px/20px sans-serif } p { margin: 0 0 8px }
+        #menu { padding: 9px; border: 1px solid } #menu.on { color: red }";
+    let pack = Fixture::new(css).pack();
+    let input = super::query_tests::input();
+    let mut works = Vec::new();
+    for count in [1000, 10_000] {
+        let mut updated = super::accessibility::engine(&pack);
+        let mut reference = super::accessibility::engine(&pack).with_full_layout(true);
+        let mut edits = super::editor::Edits::new();
+        let mut lines = Vec::new();
+        let mut menus = Vec::new();
+        for index in 0..count {
+            let line = edits.element(BODY, "p", &[]);
+            edits.text(line, &super::editor::sentence(index, 5));
+            lines.push(line);
+            if index == count / 2 {
+                menus.push(edits.element(BODY, "div", &[("id", "menu"), ("popover", "manual")]));
+                menus.push(edits.element(line, "div", &[("id", "menu"), ("popover", "manual")]));
+            }
+        }
+        for &menu in &menus {
+            for word in ["One", "Two"] {
+                let item = edits.element(menu, "div", &[]);
+                edits.text(item, word);
+            }
+        }
+        let bit = ElementState::POPOVER_OPEN.bits();
+        let mut work = Vec::new();
+        for step in [
+            "load",
+            "open",
+            "change",
+            "edit beside",
+            "close",
+            "portal",
+            "gone",
+        ] {
+            match step {
+                "open" | "close" => {
+                    for &menu in &menus {
+                        let state = if step == "open" { bit } else { 0 };
+                        edits.record(Opcode::SetState, menu, state, bit);
+                    }
+                }
+                "change" => edits.attribute(menus[0], "class", "on"),
+                "edit beside" => {
+                    edits.text(lines[count / 2 + 3], "more");
+                }
+                "portal" => {
+                    let portal = edits.create("div");
+                    edits.attribute(portal, "style", "position: fixed; top: 9px");
+                    edits.text(portal, "toast");
+                    edits.insert(BODY, portal, 0);
+                    menus.push(portal);
+                }
+                "gone" => edits.remove(BODY, menus.pop().unwrap()),
+                _ => {}
+            }
+            edits.flush(&mut [&mut updated, &mut reference]);
+            updated.update_layout(&input).unwrap();
+            reference.update_layout(&input).unwrap();
+            let shown = super::incremental::dump(updated.snapshot().0);
+            let expected = super::incremental::dump(reference.snapshot().0);
+            assert!(shown == expected, "{count} lines: {step}");
+            let counts = updated.layout_counts();
+            let laid_out = counts.layouts_recomputed + counts.segments_recomputed;
+            assert!(step == "load" || laid_out < 60, "{count}, {step}: {counts}");
+            assert!(
+                step == "load" || counts.boxes_visited < 250,
+                "{count}, {step}: {counts}"
+            );
+            work.push(laid_out);
+        }
+        works.push(work);
+    }
+    // A long page has a level of segments more.
+    let near = |(short, long): (&u64, &u64)| short.abs_diff(*long) < 20;
+    let mut pairs = works[0].iter().zip(&works[1]).skip(1);
+    assert!(pairs.all(near), "{works:?}");
 }
 
 /// The static position after an empty block is below its margins, which the numbers

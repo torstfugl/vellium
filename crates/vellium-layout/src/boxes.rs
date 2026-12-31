@@ -2035,7 +2035,7 @@ fn is_from_right(unit: u16) -> bool {
 }
 
 /// Whether a box was block-level before its position made it so.
-fn was_block(css: &Css) -> bool {
+pub(crate) fn was_block(css: &Css) -> bool {
     css.get_box().original_display.outside() != DisplayOutside::Inline
 }
 

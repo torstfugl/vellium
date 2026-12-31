@@ -133,6 +133,9 @@ struct Engines<'pack> {
     queries: Vec<Query<'static>>,
     /// The accessibility trees, once a check projects them.
     accessibility: Option<[vellium_types::a11y::A11yNodeIds; 4]>,
+    /// Whether a stack that is flat can stay so where a new one has segments, as it
+    /// does while it has the same children. The numbers are those of a flat one then.
+    stays_flat: bool,
 }
 
 impl<'pack> Engines<'pack> {
@@ -154,6 +157,7 @@ impl<'pack> Engines<'pack> {
             flat_reference: engine(true, false),
             queries: Vec::new(),
             accessibility: None,
+            stays_flat: false,
         }
     }
 
@@ -175,13 +179,16 @@ impl<'pack> Engines<'pack> {
             flat_reference,
             queries,
             accessibility,
+            stays_flat,
         } = self;
         let mut engines = [updated, reference, flat, flat_reference];
         edits.flush(&mut engines);
         let mut dumps = Vec::new();
         let mut raw = Vec::new();
+        let mut rejected = Vec::new();
         for engine in &mut engines {
             engine.update_layout(&frame).unwrap();
+            rejected.push(engine.layout_counts().stacks_rejected.iter().sum::<u64>());
             engine.make_late_fragments(None).unwrap();
             raw.push(dump(engine.snapshot().0));
             let mut text = dump_resolved(engine.snapshot().0);
@@ -220,7 +227,11 @@ impl<'pack> Engines<'pack> {
                 .map(|(a, b)| format!("{a}\n{b}"))
                 .or(line.then(|| "line counts differ".into()))
         };
+        let stays_flat = *stays_flat && rejected[0] > rejected[1];
         for (a, b, what) in [(0, 1, "segments"), (2, 3, "flat stacks")] {
+            if stays_flat && a == 0 {
+                continue;
+            }
             if let Some(lines) = differ(&raw[a], &raw[b], |a, b| a == b)
                 .or_else(|| differ(&dumps[a], &dumps[b], |a, b| a == b))
             {
@@ -300,10 +311,14 @@ fn hit_points(random: &mut Random) -> Vec<Point> {
         .collect()
 }
 
-const POSITIONS: [&str; 3] = [
+const POSITIONS: [&str; 7] = [
     "position: relative; top: 3px; height: 10px",
     "position: sticky; top: 0; height: 10px",
     "position: absolute; height: 10px",
+    "position: absolute; height: 10px; bottom: 5px; left: 9px; width: 30px",
+    "position: fixed; height: 10px; top: 50px; width: 30px",
+    "height: 50%",
+    "float: left; height: 30px; width: 40px",
 ];
 
 fn run(seed: u64, variant: Variant) {
@@ -675,8 +690,9 @@ fn an_edit_lays_out_one_path_of_segments() {
     assert!(counts.segments_recomputed <= 4 * (DEPTH + 1), "{counts}");
 }
 
-/// A stack is laid out flat, for a counted reason, once its children or what
-/// is inside them could be placed differently in segments.
+/// A few children that could be placed differently in segments, by themselves or
+/// by what is inside them, stand apart. With more of them a stack is laid out flat,
+/// for a counted reason.
 #[test]
 fn stacks_fall_back_for_what_segments_cannot_hold() {
     fn expect(
@@ -730,12 +746,14 @@ fn stacks_fall_back_for_what_segments_cannot_hold() {
         ("height: 50%", StackFallback::PercentUnderDefinite),
     ];
     for (style, reason) in own {
-        edits.attribute(nodes[60], "style", style);
-        expect(&mut engines, &mut edits, scroll, style, Some(reason));
-        // The stack gets segments again with the child's style.
-        edits.attribute(nodes[60], "style", "");
-        let counts = expect(&mut engines, &mut edits, scroll, style, None);
-        assert_eq!(counts.stacks_segmented, 1, "{style}");
+        for (last, expected) in [(75, None), (76, Some(reason)), (75, None), (59, None)] {
+            for (index, &node) in nodes.iter().enumerate().take(77).skip(60) {
+                edits.attribute(node, "style", if index <= last { style } else { "" });
+            }
+            // The stack gets segments again with the children's styles.
+            let counts = expect(&mut engines, &mut edits, scroll, style, expected);
+            assert!(expected.is_some() || counts.stacks_segmented > 0, "{style}");
+        }
     }
     let inside = [
         ("position: sticky; top: 0", StackFallback::SubtreeSticky),
@@ -748,13 +766,21 @@ fn stacks_fall_back_for_what_segments_cannot_hold() {
     ];
     for (style, reason) in inside {
         let style = format!("display: block; {style}");
-        let span = edits.element(nodes[40], "span", &[("style", &style)]);
-        expect(&mut engines, &mut edits, scroll, &style, Some(reason));
-        edits.remove(nodes[40], span);
-        let counts = expect(&mut engines, &mut edits, scroll, &style, None);
-        assert_eq!(counts.stacks_segmented, 1, "{style}");
+        let mut spans = Vec::new();
+        for (count, expected) in [(1, None), (16, None), (17, Some(reason)), (0, None)] {
+            while spans.len() < count {
+                let node = nodes[40 + spans.len()];
+                spans.push((node, edits.element(node, "span", &[("style", &style)])));
+            }
+            for (node, span) in spans.drain(count..) {
+                edits.remove(node, span);
+            }
+            let counts = expect(&mut engines, &mut edits, scroll, &style, expected);
+            assert!(expected.is_some() || counts.stacks_segmented > 0, "{style}");
+        }
     }
-    // A box on a line of the stack itself takes percentages of its height.
+    // A box on a line of the stack itself takes percentages of its height, so
+    // the line stands apart.
     let line = edits.element(
         scroll,
         "span",
@@ -767,7 +793,7 @@ fn stacks_fall_back_for_what_segments_cannot_hold() {
         &mut edits,
         scroll,
         "a percentage on a line",
-        Some(StackFallback::PercentUnderDefinite),
+        None,
     );
     // So does a relative inline box there.
     edits.attribute(line, "style", "position: relative; top: 5px");
@@ -779,7 +805,7 @@ fn stacks_fall_back_for_what_segments_cannot_hold() {
         &mut edits,
         scroll,
         "a moved text by a percentage",
-        Some(StackFallback::PercentUnderDefinite),
+        None,
     );
     edits.remove(scroll, line);
     expect(&mut engines, &mut edits, scroll, "without the line", None);
@@ -813,6 +839,94 @@ fn stacks_fall_back_for_what_segments_cannot_hold() {
         "table",
         Some(StackFallback::ExcludedKind),
     );
+}
+
+/// Items stand apart from the segments of a stack and go back into them, at its
+/// start and between floats and empty blocks, also beside a legend.
+#[test]
+fn items_that_stand_apart_come_and_go_as_in_a_flat_stack() {
+    const STYLES: [&str; 9] = [
+        "",
+        "position: absolute; width: 30px; height: 10px",
+        "position: fixed; top: 9px; width: 30px; height: 10px",
+        "position: sticky; top: 3px",
+        "height: 10%",
+        "float: left; width: 40px; height: 30px",
+        "float: left; width: 40px; height: 10%",
+        "margin: 3px 0 9px; height: 0; overflow: visible",
+        "margin: -8px 0 2px; height: 0",
+    ];
+    let pack = Fixture::new(PARAGRAPHS).pack();
+    let seeds = std::env::var("VELLIUM_APART_SEEDS").unwrap_or_else(|_| "0..6".into());
+    let (from, to) = seeds.split_once("..").expect("a range of seeds");
+    let mut steps = [0, 0];
+    for seed in from.parse::<u64>().unwrap()..to.parse().unwrap() {
+        let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        let mut engines = Engines::new(&pack);
+        engines.stays_flat = true;
+        let mut edits = Edits::new();
+        let tag = random.pick(&["div", "div", "fieldset"]);
+        let stack = edits.element(super::BODY, tag, &[]);
+        let legend = (tag == "fieldset").then(|| edits.element(stack, "legend", &[]));
+        let count = random.pick(&[130, 200, 700]);
+        let mut nodes: Vec<u32> = (0..count)
+            .map(|index| {
+                let node = edits.element(stack, "div", &[]);
+                edits.text(node, &sentence(index, 3));
+                node
+            })
+            .collect();
+        let mut log = format!("seed {seed}, <{tag}> of {count}\n");
+        for step in 0..30 {
+            // Most of them are near the start or beside each other.
+            let near = random.below(nodes.len());
+            for _ in 0..1 + random.below(3) {
+                let index = match random.below(3) {
+                    0 => random.below(4),
+                    _ => (near + random.below(4)).min(nodes.len() - 1),
+                };
+                let style = random.pick(&STYLES);
+                match random.below(8) {
+                    0 => {
+                        let node = edits.create("div");
+                        edits.attribute(node, "style", style);
+                        if random.below(3) == 0 {
+                            edits.text(node, "new");
+                        }
+                        edits.insert(stack, node, nodes[index]);
+                        nodes.insert(index, node);
+                        log += &format!("{step}: {node} before {index} '{style}'\n");
+                    }
+                    1 => {
+                        edits.remove(stack, nodes.remove(index));
+                        log += &format!("{step}: remove {index}\n");
+                    }
+                    2 => {
+                        let around = legend.filter(|_| random.below(2) == 0);
+                        let around = around.unwrap_or(nodes[index]);
+                        let inner = edits.element(around, "div", &[("style", style)]);
+                        edits.text(inner, "inner");
+                        log += &format!("{step}: {inner} in {around} '{style}'\n");
+                    }
+                    3 => {
+                        edits.text(nodes[index], "words");
+                        log += &format!("{step}: text in {index}\n");
+                    }
+                    _ => {
+                        edits.attribute(nodes[index], "style", style);
+                        log += &format!("{step}: {index} '{style}'\n");
+                    }
+                }
+            }
+            engines.check(&mut edits, &[stack], &hit_points(&mut random), &|| {
+                log.clone()
+            });
+            let counts = engines.updated.layout_counts();
+            steps[usize::from(counts.stacks_segmented > 0)] += 1;
+        }
+    }
+    let [others, segmented] = steps;
+    assert!(segmented > others / 2, "{steps:?}");
 }
 
 /// Blocks in a relative inline box move with it, also in segments, and reach

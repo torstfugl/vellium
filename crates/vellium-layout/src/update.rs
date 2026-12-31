@@ -36,7 +36,7 @@ use crate::{
     scrollbars::{self, Bars, Carried},
     shaping::Ahead,
     splice::{self, Splice, SpliceFallback},
-    stacks::Spliced,
+    stacks::{MAX_APART, Spliced},
     tree::{BoxNode, BoxTree, Boxes, Content, RareParts, Replacement},
 };
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -1224,10 +1224,20 @@ impl Update<'_> {
         let stacked = tree[parent].stack.is_some();
         let changes = !removed.is_empty() || !inserted.is_empty();
         let mut segments = Vec::new();
+        let (mut joins, mut regroup) = (false, false);
         for &id in removed.iter().filter(|_| stacked) {
-            let segment = tree[id].segment.take().expect("an item of a stack");
-            tree[segment].children.retain(|&item| item != id);
-            segments.push(segment);
+            if let Some(segment) = tree[id].segment.take() {
+                tree[segment].children.retain(|&item| item != id);
+                segments.push(segment);
+                continue;
+            }
+            // One that stands apart.
+            joins = true;
+            for forward in [false, true] {
+                let beside = tree.boxes.beside(id, forward);
+                segments.extend(beside.map(|item| tree[item].segment.unwrap_or(item)));
+            }
+            tree.segments_of(parent).retain(|&item| item != id);
         }
         splice::take_out(&mut tree[parent].children, &removed);
         for (after, elements) in inserted {
@@ -1251,8 +1261,18 @@ impl Update<'_> {
                 continue;
             }
             let segment = match after {
-                Some(after) => tree[after].segment.expect("an item of a stack"),
+                Some(after) => tree[after].segment,
                 None => tree.first_leaf(parent),
+            };
+            let Some(segment) = segment else {
+                // They come beside one that stands apart, and so do that at first.
+                for &item in &items {
+                    tree[item].segment = None;
+                }
+                regroup |= items.len() > 2 * MAX_APART;
+                splice::put_after(tree.segments_of(parent), after, &items);
+                segments.extend(items);
+                continue;
             };
             for &item in &items {
                 tree[item].segment = Some(segment);
@@ -1266,10 +1286,14 @@ impl Update<'_> {
                 self.discard(tree, id);
             }
         }
+        segments.retain(|&id| {
+            let node = tree.boxes.get(id);
+            node.is_some_and(|node| node.parent == Some(parent))
+        });
         // Many changes can be in one segment.
         segments.sort_unstable_by_key(|&segment| usize::from(segment));
         segments.dedup();
-        if stacked && !segments.is_empty() {
+        if stacked && (!segments.is_empty() || joins) {
             tree.counts.stacks_spliced += 1;
         } else if !stacked && changes {
             tree.counts.lists_spliced += 1;
@@ -1277,7 +1301,12 @@ impl Update<'_> {
         } else {
             return;
         }
-        self.spliced.push(Spliced { parent, segments });
+        self.spliced.push(Spliced {
+            parent,
+            segments,
+            joins,
+            regroup,
+        });
         self.answering.push(parent);
     }
 

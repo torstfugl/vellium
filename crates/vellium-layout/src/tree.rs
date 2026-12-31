@@ -367,9 +367,21 @@ impl Boxes {
     }
 
     /// The box or segment before or after `id` in its parent or on its level
-    /// of a stack.
+    /// of a stack. That can also be an item that stands apart from the segments.
     pub fn beside(&self, id: Id, forward: bool) -> Option<Id> {
         let node = &self[id];
+        let is_segment = |id: Id| matches!(self[id].content, Content::Segment(_));
+        if node.segment.is_none()
+            && !is_segment(id)
+            && let Some(stack) = node.parent.and_then(|parent| self[parent].stack.as_ref())
+        {
+            let at = splice::position(&stack.top, id);
+            let nearest = |&other: &Id| self.nearest_item(other, forward);
+            return match forward {
+                true => stack.top[at + 1..].iter().find_map(nearest),
+                false => stack.top[..at].iter().rev().find_map(nearest),
+            };
+        }
         let list = match (node.segment, node.parent) {
             (Some(segment), _) => &self[segment].children,
             (None, Some(parent)) => match &self[parent].stack {
@@ -389,6 +401,9 @@ impl Boxes {
             let mut around = node.segment?;
             loop {
                 around = self.beside(around, forward)?;
+                if !is_segment(around) {
+                    return Some(around);
+                }
                 let items = &self[around].children;
                 let nearest = if forward { items.first() } else { items.last() };
                 if nearest.is_some() {
@@ -396,6 +411,19 @@ impl Boxes {
                 }
             }
         })
+    }
+
+    /// The first or last item in a segment, or what is no segment itself.
+    fn nearest_item(&self, id: Id, first: bool) -> Option<Id> {
+        let node = &self[id];
+        if !matches!(node.content, Content::Segment(_)) {
+            return Some(id);
+        }
+        let inner = |&inner: &Id| self.nearest_item(inner, first);
+        match first {
+            true => node.children.iter().find_map(inner),
+            false => node.children.iter().rev().find_map(inner),
+        }
     }
 
     pub fn depth(&self, id: Id) -> usize {

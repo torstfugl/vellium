@@ -13,7 +13,7 @@ use vellium_types::{NodeId, fragment::FragmentKind};
 
 use crate::{
     Id,
-    boxes::Principals,
+    boxes::{Principals, was_block},
     inline,
     markers::{counts_items, has_number},
     tree::{Boxes, Content},
@@ -169,7 +169,8 @@ pub(crate) fn plan(
         document.html_element(node) != Some("br")
             && document.computed_style(node).is_some_and(|css| {
                 css.get_display().outside() == DisplayOutside::Block
-                    && !css.get_box().position.is_absolutely_positioned()
+                    // Another one would be on a line.
+                    && (!css.get_box().position.is_absolutely_positioned() || was_block(&css))
             })
     };
 

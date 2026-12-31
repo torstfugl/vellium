@@ -183,8 +183,7 @@ impl BoxNode {
 impl BoxTree<'_> {
     /// Gives the children of a box the lengths of their limits.
     pub fn resolve_limits(&mut self, id: Id, input: &LayoutInput) {
-        // The segments of a stack each do that for the children they lay out.
-        if !self.boxes.has_limits || self[id].stack.is_some() {
+        if !self.boxes.has_limits {
             return;
         }
         let mut around = None;
@@ -193,8 +192,10 @@ impl BoxTree<'_> {
             && matches!(self[id].style.display, Display::Flex | Display::Grid);
         let known = input.known_dimensions.width.is_some();
         let measured = (!known).then_some(input.available_space.width);
-        for index in 0..self[id].children.len() {
-            let child = self[id].children[index];
+        // The segments of a stack each do that for the children they lay out.
+        let stack = self[id].stack.as_ref().map(|stack| stack.top.clone());
+        for index in 0..stack.as_ref().unwrap_or(&self[id].children).len() {
+            let child = stack.as_ref().unwrap_or(&self[id].children)[index];
             // The grid measures the boxes in its subgrids before those do.
             if self[child].style.subgrid.is_some() {
                 self.resolve_limits(child, input);

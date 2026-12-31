@@ -638,8 +638,14 @@ impl<'a, 'b> Emitter<'a, 'b> {
             for child in self.tree.split_children(id).0.to_vec() {
                 children.push(self.visit(child, around));
             }
-            for segment in top {
-                children.push(self.visit_group(segment, around, fragment));
+            for item in top {
+                match self.tree[item].content {
+                    Content::Segment(_) => {
+                        children.push(self.visit_group(item, around, fragment));
+                    }
+                    Content::Inline(_) => self.visit_lines(item, around, &mut children),
+                    _ => children.push(self.visit(item, around)),
+                }
             }
             if *self.fragments.nodes[&fragment].children != *children {
                 self.fragments
@@ -648,6 +654,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     .expect("visited parent")
                     .children = children.into_boxed_slice();
             }
+            self.visit_hoisted(id, origin);
             return;
         }
         let partial = below.is_some();
