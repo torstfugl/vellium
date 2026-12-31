@@ -704,7 +704,7 @@ pub struct CollapsedSide {
 }
 
 /// The border box of a table cell from that of a row or row group around it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct CellArea {
     pub rect: Rect,
     /// Clockwise from the top left. `None` for square corners.

@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT
 //! The box tree, which layout keeps between updates.
 use std::{
+    cmp::Reverse,
+    collections::BTreeMap,
     ops::{Index, IndexMut},
     rc::Rc,
 };
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use style::{
     properties::ComputedValues,
     values::specified::box_::{DisplayInside, DisplayOutside, ScrollbarGutter},
@@ -45,6 +47,9 @@ pub(crate) struct BoxTree<'a> {
     /// Whether the innermost running computation places its children, and
     /// does not only measure them.
     pub placing: bool,
+    /// Whether a box around measures itself with full layouts now, and remembers what
+    /// comes of them for longer than the boxes in it.
+    pub measuring: bool,
     /// Boxes that a size-only computation laid out in full, such as for a
     /// baseline. Their layout may not be the one their parent placed.
     pub speculative: Vec<Id>,
@@ -85,6 +90,9 @@ pub(crate) struct Boxes {
     pub epoch: u32,
     /// The group fragments of segments removed since the last emission.
     pub dropped: Vec<FragmentId>,
+    /// What was in the row groups that a table being built again kept. The rows
+    /// that did not go back into one are removed after that.
+    pub left_out: Vec<Id>,
     /// Whether a box has had `limits`.
     pub has_limits: bool,
     /// Whether a stack has had segments.
@@ -483,6 +491,24 @@ impl Boxes {
         self.touch(id);
     }
 
+    /// The table around a cell, a row or a row group.
+    pub fn table_of_cell(&self, node: &BoxNode) -> Option<Id> {
+        let mut parent = node.parent?;
+        while matches!(self[parent].content, Content::Part(_)) {
+            parent = self[parent].parent?;
+        }
+        matches!(self[parent].content, Content::Table(_)).then_some(parent)
+    }
+
+    /// Whether a box is a table with collapsed borders or a cell in one.
+    pub fn shares_borders(&self, node: &BoxNode) -> bool {
+        let content = match self.table_of_cell(node).filter(|_| node.cell.is_some()) {
+            Some(table) => &self[table].content,
+            None => &node.content,
+        };
+        matches!(content, Content::Table(table) if table.collapsed.is_some())
+    }
+
     pub fn mark_recolored(&mut self, id: Id) {
         self[id].emission.recolored = true;
         self.touch(id);
@@ -602,6 +628,7 @@ impl<'a> BoxTree<'a> {
             fonts,
             lines,
             placing: true,
+            measuring: false,
             speculative: Vec::new(),
             clamped: Vec::new(),
             bordered: Vec::new(),
@@ -632,15 +659,6 @@ impl<'a> BoxTree<'a> {
         node.children.split_at(usize::from(apart))
     }
 
-    /// The table around a cell, a row or a row group.
-    pub fn table_of_cell(&self, node: &BoxNode) -> Option<Id> {
-        let mut parent = node.parent?;
-        while matches!(self[parent].content, Content::Part(_)) {
-            parent = self[parent].parent?;
-        }
-        matches!(self[parent].content, Content::Table(_)).then_some(parent)
-    }
-
     /// Whether a box is the inner one of a table with captions.
     pub fn has_captions(&self, id: Id) -> bool {
         let node = &self[id];
@@ -648,15 +666,6 @@ impl<'a> BoxTree<'a> {
             && node
                 .parent
                 .is_some_and(|parent| matches!(self[parent].content, Content::Captioned))
-    }
-
-    /// Whether a box is a table with collapsed borders or a cell in one.
-    pub fn shares_borders(&self, node: &BoxNode) -> bool {
-        let content = match self.table_of_cell(node).filter(|_| node.cell.is_some()) {
-            Some(table) => &self[table].content,
-            None => &node.content,
-        };
-        matches!(content, Content::Table(table) if table.collapsed.is_some())
     }
 
     /// Lays out again what a size-only computation left in another state
@@ -671,7 +680,7 @@ impl<'a> BoxTree<'a> {
                     continue;
                 };
                 // Only the table can move the content of a cell to its line.
-                if let Some(table) = self.table_of_cell(node) {
+                if let Some(table) = self.boxes.table_of_cell(node) {
                     self[table].cache.full = None;
                     id = table;
                 } else if let Some(around) = self.clamped_around(id) {
@@ -695,35 +704,42 @@ impl<'a> BoxTree<'a> {
         self.speculative.clear();
     }
 
-    /// Lays out a box that was built again. The boxes above it follow only
-    /// as far as one of them answers its parent differently than before.
-    pub fn absorb(&mut self, rebuilt: Id) {
-        let mut placed_by = Vec::from_iter(self[rebuilt].containing);
+    /// Lays out boxes that were built again. The boxes above each follow only as
+    /// far as one of them answers its parent differently than before. Inner boxes
+    /// come first, so that each is laid out once.
+    pub fn absorb(&mut self, rebuilt: &[Id]) {
+        // The innermost come last, and those next to each other in the order they have in
+        // memory.
+        let depth = |tree: &Self, id: Id| (tree.boxes.depth(id), Reverse(usize::from(id)));
+        let mut pending: BTreeMap<_, Vec<Id>> = rebuilt
+            .iter()
+            .map(|&id| (depth(self, id), Vec::new()))
+            .collect();
         // A box that forgot an answer forgot it for all that is in it.
-        let mut forgetful = None;
-        let mut next = Some(rebuilt);
-        while let Some(id) = next {
-            forgetful = Some(id).filter(|&id| self[id].cache.forgot).or(forgetful);
-            next = self.boxes.layout_parent(id);
+        let mut forgetful = FxHashSet::default();
+        for &id in rebuilt {
+            let around =
+                |id: Id| std::iter::successors(Some(id), |&id| self.boxes.layout_parent(id));
+            if let Some(last) = around(id).filter(|&id| self[id].cache.forgot).last() {
+                forgetful.extend(around(id).take_while(|&id| id != last).chain([last]));
+            }
         }
-        next = Some(rebuilt);
-        while let Some(id) = next {
+        while let Some(((level, Reverse(index)), mut placed_by)) = pending.pop_last() {
+            let id = Id::from(index);
             let parent = self.boxes.layout_parent(id);
             let node = &mut self[id];
             let asked = node.asked.clone();
             let old = std::mem::take(&mut node.cache);
-            // A table moves the contents of its cells after laying them out.
+            let (offset, baselines) = (node.content_offset, node.baselines);
             // A box that takes a percentage of the height was also laid out
             // without that height, to measure it, and only the last is kept.
             // A limit by content follows the content before the box lays it out.
             let mut same = !std::mem::take(&mut node.restyled)
                 && node.limits.is_none()
                 && !node.escapes.percent
-                && forgetful.is_none()
+                && !forgetful.contains(&id)
                 && node.anchored.is_none()
-                && old.full.is_some()
-                && parent.is_none_or(|id| !self[id].content.holds_cells());
-            forgetful = forgetful.filter(|&last| last != id);
+                && old.full.is_some();
             for answer in old.sizes.iter().chain(old.full.as_deref()) {
                 if !same {
                     break;
@@ -731,6 +747,10 @@ impl<'a> BoxTree<'a> {
                 // A new out-of-flow box can have the id of one that is gone,
                 // so equal answers can still leave it for a box further up.
                 // The grid around a subgrid goes by what is in it as well.
+                self.measuring = old
+                    .full
+                    .as_deref()
+                    .is_some_and(|full| !std::ptr::eq(full, answer));
                 same = answer.question.subgrid.is_none()
                     && self.answers_alike(id, answer)
                     && answer
@@ -739,6 +759,7 @@ impl<'a> BoxTree<'a> {
                         .iter()
                         .all(|candidate| self[candidate.node].asked.is_some());
             }
+            self.measuring = false;
             // The last full layout only measured the box if another one was
             // built again before it, and `settle` has yet to put it back.
             if let Some(asked) = asked
@@ -749,15 +770,23 @@ impl<'a> BoxTree<'a> {
             }
             // The box that places an out-of-flow one is not its parent.
             placed_by.retain(|&block| block != id);
-            if !same {
-                placed_by.extend(self[id].containing);
+            if same && placed_by.is_empty() {
+                if self[id].cell.is_some() {
+                    // The table moved its content after it laid it out.
+                    table::shift_content(self, id, offset);
+                    self[id].baselines = baselines;
+                }
+                continue;
             }
             // The box that places this one asks the same as its parent, so it
             // has nothing new to learn from the same answers either.
-            if same && (placed_by.is_empty() || id == rebuilt) {
-                return;
+            if !same {
+                placed_by.extend(self[id].containing);
             }
-            next = parent;
+            if let Some(parent) = parent {
+                let key = (level - 1, Reverse(usize::from(parent)));
+                pending.entry(key).or_default().append(&mut placed_by);
+            }
         }
     }
 

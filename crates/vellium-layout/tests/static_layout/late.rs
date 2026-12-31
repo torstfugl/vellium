@@ -78,6 +78,8 @@ struct Page {
     texts: Vec<(u32, u32)>,
     /// Paragraphs that can take the focus.
     editable: Vec<u32>,
+    /// Whether the pages are tables, with each block in a row.
+    in_rows: bool,
 }
 
 impl Page {
@@ -89,6 +91,25 @@ impl Page {
     fn words(&mut self, edits: &mut Edits, random: &mut Random, parent: u32, most: usize) {
         let text = sentence(random.below(100), 1 + random.below(most));
         self.text(edits, parent, &text);
+    }
+
+    /// A child of a page.
+    fn item(&mut self, edits: &mut Edits, random: &mut Random, plain: usize) -> u32 {
+        if !self.in_rows {
+            return self.block(edits, random, plain);
+        }
+        let row = edits.create("tr");
+        for _ in 0..2 {
+            let cell = edits.element(row, "td", &[]);
+            self.inner.push(cell);
+            if random.below(3) == 0 {
+                self.words(edits, random, cell, 6);
+            } else {
+                let block = self.block(edits, random, plain);
+                edits.insert(cell, block, 0);
+            }
+        }
+        row
     }
 
     /// Mostly plain paragraphs, as a page needs many in a row to let any wait.
@@ -186,8 +207,11 @@ impl Page {
         block
     }
 
-    fn build(edits: &mut Edits, random: &mut Random) -> Self {
-        let mut page = Self::default();
+    fn build(edits: &mut Edits, random: &mut Random, in_rows: bool) -> Self {
+        let mut page = Self {
+            in_rows,
+            ..Self::default()
+        };
         let drawing = edits.element_in(SVG, BODY, "svg", &[("width", "0"), ("height", "0")]);
         for (tag, name, inner, attrs) in [
             (
@@ -210,11 +234,16 @@ impl Page {
         let plain = random.pick(&[3, 12, 60, 400]);
         for _ in 0..1 + random.below(2) {
             let class = random.pick(&["page", "page", "page rtl", "page card"]);
-            let stack = edits.element(port, "div", &[("class", class)]);
+            let stack = if in_rows {
+                let table = edits.element(port, "table", &[("class", class)]);
+                edits.element(table, "tbody", &[])
+            } else {
+                edits.element(port, "div", &[("class", class)])
+            };
             let count = random.pick(&[130, 160, 300, 700]);
             let mut blocks = Vec::new();
             for _ in 0..count {
-                let block = page.block(edits, random, plain);
+                let block = page.item(edits, random, plain);
                 edits.insert(stack, block, 0);
                 blocks.push(block);
             }
@@ -250,7 +279,7 @@ impl Page {
             0 | 1 => {
                 for _ in 0..random.pick(&[1, 1, 3, 40]) {
                     let plain = random.pick(&[2, 30]);
-                    let new = self.block(edits, random, plain);
+                    let new = self.item(edits, random, plain);
                     edits.insert(stack, new, block);
                     self.blocks[list].insert(at, new);
                 }
@@ -495,7 +524,7 @@ fn run(seed: u64) -> [usize; 2] {
     let platform = random.pick(&[EditingPlatform::Unix, EditingPlatform::Windows]);
     let mut engines = [true, false].map(|late| engine(&pack, late, platform));
     let mut edits = Edits::new();
-    let mut page = Page::build(&mut edits, &mut random);
+    let mut page = Page::build(&mut edits, &mut random, seed % 4 == 3);
     let mut frame = input();
     let mut log = format!("seed {seed}\n");
     let (mut waited, mut asked) = (0, 0);

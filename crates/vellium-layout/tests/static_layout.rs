@@ -118,6 +118,8 @@ mod text_scale_tests;
 mod theme_cost;
 #[path = "static_layout/transform_overflow.rs"]
 mod transform_overflow_tests;
+#[path = "static_layout/update_cost.rs"]
+mod update_cost;
 #[path = "static_layout/web_animations.rs"]
 mod web_animation_tests;
 #[cfg(windows)]

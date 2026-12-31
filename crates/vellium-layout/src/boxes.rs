@@ -21,6 +21,7 @@ use crate::{
     tree::{BoxTree, Content, Footing, Replacement},
 };
 use rustc_hash::{FxHashMap, FxHashSet};
+use smallvec::SmallVec;
 
 /// The elements that have a box of their own, with that box.
 pub(crate) type Principals = FxHashMap<NodeId, Id>;
@@ -307,7 +308,6 @@ impl<'a, 'b> Builder<'a, 'b> {
         if (is_fieldset || is_legend) && style.display == Display::Block {
             style.display = Display::FlowRoot;
         }
-        let inner = style.display;
         let id = self.tree.add(
             owner,
             FragmentKind::Box,
@@ -328,44 +328,136 @@ impl<'a, 'b> Builder<'a, 'b> {
             let children = self.table_children(owner);
             self.make_table(id, owner, children);
         } else {
-            let mut tokens = Vec::new();
-            // Lines among the items of a `-webkit-box` have a box together.
-            let flex_or_grid = matches!(inner, Display::Flex | Display::Grid)
-                && css.get_display().inside() != DisplayInside::WebkitBox;
-            if css.get_display().is_list_item()
-                && let Some(label) = self.marker_label(owner, &css)
-            {
-                match self.marker(owner, &css, &label) {
-                    Some((marker, true)) => {
-                        self.tree[id].children.push(marker);
-                        self.tree[id].has_marker = true;
-                    }
-                    Some((marker, false)) => tokens.push(Token::plain_box(marker)),
-                    None => {}
-                }
-                self.tree[id].label = Some(label);
-            }
-            self.append_pseudo(id, owner, PseudoElement::Before, &mut tokens, flex_or_grid);
-            self.collect_children(owner, &css, flex_or_grid, &mut tokens, id, false);
-            self.append_pseudo(id, owner, PseudoElement::After, &mut tokens, flex_or_grid);
-            self.flush_inline(id, owner, &css, &mut tokens);
-            if flex_or_grid {
-                let mut children = std::mem::take(&mut self.tree[id].children);
-                children.sort_by_key(|&child| {
-                    self.tree[child]
-                        .css
-                        .as_ref()
-                        .filter(|_| !matches!(self.tree[child].content, Content::Inline(_)))
-                        .map_or(0, |style| *style.get_order())
-                });
-                self.tree[id].children = children;
-            }
+            self.fill(id, owner, &css);
             if is_fieldset {
                 self.tree.set_legend(id, self.document);
             }
             self.append_backdrop(id, owner);
         }
         id
+    }
+
+    /// Builds what is in a box that is not a table.
+    fn fill(&mut self, id: Id, owner: NodeId, css: &Css) {
+        let inner = self.tree[id].style.display;
+        let mut tokens = Vec::new();
+        // Lines among the items of a `-webkit-box` have a box together.
+        let flex_or_grid = matches!(inner, Display::Flex | Display::Grid)
+            && css.get_display().inside() != DisplayInside::WebkitBox;
+        if css.get_display().is_list_item()
+            && let Some(label) = self.marker_label(owner, css)
+        {
+            match self.marker(owner, css, &label) {
+                Some((marker, true)) => {
+                    self.tree[id].children.push(marker);
+                    self.tree[id].has_marker = true;
+                }
+                Some((marker, false)) => tokens.push(Token::plain_box(marker)),
+                None => {}
+            }
+            self.tree[id].label = Some(label);
+        }
+        self.append_pseudo(id, owner, PseudoElement::Before, &mut tokens, flex_or_grid);
+        self.collect_children(owner, css, flex_or_grid, &mut tokens, id, false);
+        self.append_pseudo(id, owner, PseudoElement::After, &mut tokens, flex_or_grid);
+        self.flush_inline(id, owner, css, &mut tokens);
+        if flex_or_grid {
+            let mut children = std::mem::take(&mut self.tree[id].children);
+            children.sort_by_key(|&child| {
+                self.tree[child]
+                    .css
+                    .as_ref()
+                    .filter(|_| !matches!(self.tree[child].content, Content::Inline(_)))
+                    .map_or(0, |style| *style.get_order())
+            });
+            self.tree[id].children = children;
+        }
+    }
+
+    /// Builds what is in a box again. The box itself stays, and what was in it goes
+    /// to the caller, with the line in it if that took the place of another one.
+    /// Returns `None` for a box that has more to it.
+    pub fn refill(&mut self, id: Id, css: &Css) -> Option<(Vec<Id>, Option<Id>)> {
+        let node = &self.tree[id];
+        let owner = node.owner;
+        let rare = node.rare.as_ref();
+        let is_plain = node.kind == FragmentKind::Box
+            && matches!(node.content, Content::Container)
+            && !(node.anonymous || node.has_marker || node.in_top_layer)
+            && node.hoisted.is_empty()
+            && rare.is_none_or(|rare| {
+                rare.stack.is_none()
+                    && rare.clamps.is_none()
+                    && rare.limits.is_none()
+                    && rare.label.is_none()
+                    && rare.subgrid.is_none()
+                    && rare.anchored.is_none()
+                    && rare.legend.is_none()
+            })
+            && !css.get_display().is_list_item()
+            && !is_noted(css)
+            && !crate::paint::is_masked(css)
+            && node
+                .css
+                .as_ref()
+                .is_some_and(|old| style::servo_arc::Arc::ptr_eq(old, css));
+        if !is_plain
+            // The first legend in a fieldset stands on its border.
+            || matches!(self.document.html_element(owner), Some("fieldset" | "legend"))
+            || self.document.top_layer_order(owner).is_some()
+        {
+            return None;
+        }
+        let node = &mut self.tree[id];
+        let old = std::mem::take(&mut node.children);
+        node.moves_children = false;
+        node.floats_pass_line = false;
+        self.fill(id, owner, css);
+        // The line stands for the one before it until it is laid out.
+        let only_line = |tree: &BoxTree<'_>, children: &[Id]| match children {
+            &[line] if matches!(tree[line].content, Content::Inline(_)) => Some(line),
+            _ => None,
+        };
+        let old_line = only_line(self.tree, &old);
+        let line = only_line(self.tree, &self.tree[id].children).filter(|_| old_line.is_some());
+        if let (Some(old), Some(new)) = (old_line, line) {
+            // Another text in it is another place for a caret.
+            let texts = |id: Id| match &self.tree[id].content {
+                Content::Inline(inline) => inline.shared_sources().map(|(_, sources)| {
+                    let nodes = sources.nodes().map(|(node, _)| node);
+                    nodes.collect::<SmallVec<[NodeId; 4]>>()
+                }),
+                _ => None,
+            };
+            let same_texts = texts(new).is_some_and(|new| Some(new) == texts(old));
+            let (mut placed, mut flow) = Default::default();
+            if let Content::Inline(inline) = &mut self.tree[old].content {
+                placed = std::mem::take(&mut inline.placed);
+                flow = inline.flow.take_if(|_| same_texts);
+            }
+            if let Content::Inline(inline) = &mut self.tree[new].content {
+                inline.placed = placed;
+                inline.flow = flow;
+            }
+            if let Some(rare) = &mut self.tree[id].rare
+                && let Some(reach) = &mut rare.reach
+            {
+                let changing = reach.changing.iter_mut();
+                changing
+                    .filter(|child| **child == old)
+                    .for_each(|child| *child = new);
+            }
+            let old = &mut self.tree[old];
+            let (cache, asked) = (std::mem::take(&mut old.cache), old.asked.take());
+            let (layout, baselines, shown) = (old.layout, old.baselines, old.shown);
+            let new = &mut self.tree[new];
+            (new.cache, new.asked) = (cache, asked);
+            (new.layout, new.baselines) = (layout, baselines);
+            if shown.is_some() {
+                new.shown = shown;
+            }
+        }
+        Some((old, line))
     }
 
     /// An element in the top layer has its backdrop in its own box, which comes
@@ -1365,8 +1457,23 @@ impl<'a, 'b> Builder<'a, 'b> {
             )
             .chain(footer)
             .collect();
+        // A change in one of the other children does not reach the table.
+        let is_group = |&&node: &&NodeId| {
+            matches!(
+                self.table_display(node),
+                Some(
+                    DisplayInside::TableRowGroup
+                        | DisplayInside::TableHeaderGroup
+                        | DisplayInside::TableFooterGroup
+                )
+            )
+        };
+        let groups = children.iter().filter(is_group);
+        let inside = groups.map(|&node| self.document.children(node).map_or(0, <[_]>::len));
+        let count = children.len() + inside.sum::<usize>();
         let mut grid = TableGrid {
             collapse,
+            is_long: count >= LONG_TABLE,
             ..TableGrid::default()
         };
         self.table_columns(&mut grid, &children);
@@ -1420,6 +1527,7 @@ impl<'a, 'b> Builder<'a, 'b> {
             rows: grid.rows,
             cells: grid.cells,
             columns: grid.columns,
+            is_long: grid.is_long,
             column_sizes: grid.column_sizes,
             column_parts: grid.column_parts,
             parts: grid.parts,
@@ -1584,6 +1692,9 @@ impl<'a, 'b> Builder<'a, 'b> {
         grid.start_row(Some(row), height, group);
         let part = grid.parts.len() - 1;
         let around = grid.around(table);
+        if self.keep_row(grid, part, row, &css, around) {
+            return;
+        }
         grid.row_box = self.part_box(grid, part, row, &css, around);
         for child in self.table_children(row) {
             if self.table_display(child) == Some(DisplayInside::TableCell) {
@@ -1605,8 +1716,78 @@ impl<'a, 'b> Builder<'a, 'b> {
         self.document.with_animation_set(owner, None, set) == Some(true)
     }
 
-    /// Makes a box in `around` for a row or row group that needs one, which is
-    /// one that moves, that has an effect or that draws something.
+    /// Whether a row or row group needs a box: one that moves, that has an effect or
+    /// that draws something, and all rows of a long table, so that a change in one
+    /// leaves the others alone.
+    fn shows_part(&self, grid: &TableGrid, part: usize, owner: NodeId, css: &Css) -> bool {
+        grid.is_long && !grid.parts[part].is_group
+            || crate::paint::shows_part(css)
+            || self.is_animated(owner)
+    }
+
+    /// Whether the box of a row or row group from before can take a style.
+    fn keeps_part(&self, id: Id, owner: NodeId, css: &Css) -> bool {
+        self.tree.boxes.get(id).is_some_and(|node| {
+            let old = node.css.as_ref();
+            node.owner == owner
+                && node.epoch != self.tree.boxes.epoch
+                && matches!(node.content, Content::Part(_))
+                && old.is_some_and(|old| vellium_mirror::makes_same_boxes(old, css))
+        })
+    }
+
+    /// Puts the box of a row that nothing changed into the table built around it,
+    /// with its cells. Those can still get new boxes in their place. Tells whether
+    /// there is one.
+    fn keep_row(
+        &mut self,
+        grid: &mut TableGrid,
+        part: usize,
+        row: NodeId,
+        css: &Css,
+        around: Id,
+    ) -> bool {
+        let Some(&id) = self.principals.get(&row) else {
+            return false;
+        };
+        let mut cells = Vec::new();
+        if !self.dirty.contains(&row) && self.keeps_part(id, row, css) {
+            cells.extend_from_slice(&self.tree[id].children);
+        }
+        let fits = |&cell: &Id| {
+            let cell = &self.tree[cell];
+            cell.cell.is_some() && self.tree.boxes.shares_borders(cell) == grid.collapse
+        };
+        // One without cells is as quickly made again.
+        if cells.is_empty() || !cells.iter().all(fits) || !self.shows_part(grid, part, row, css) {
+            return false;
+        }
+        for cell in cells {
+            let cell = &self.tree[cell];
+            let sizes = **cell.cell.as_ref().expect("a cell");
+            let (columns, rows, align) = match &cell.css {
+                Some(css) if !cell.anonymous => {
+                    let (columns, rows) = self.cell_spans(cell.owner);
+                    (columns, rows, cell_align(css))
+                }
+                _ => (1, 1, crate::table::Align::Baseline),
+            };
+            grid.place(columns, rows, align, sizes);
+        }
+        let epoch = self.tree.boxes.epoch;
+        let node = &mut self.tree[id];
+        node.epoch = epoch;
+        node.css = Some(css.clone());
+        if let Content::Part(content) = &mut node.content {
+            content.index = part;
+        }
+        self.tree.anchors.note_moved(id);
+        self.tree[around].children.push(id);
+        grid.boxes.push((part, id));
+        true
+    }
+
+    /// Makes a box in `around` for a row or row group that needs one.
     fn part_box(
         &mut self,
         grid: &mut TableGrid,
@@ -1615,8 +1796,27 @@ impl<'a, 'b> Builder<'a, 'b> {
         css: &Css,
         around: Id,
     ) -> Option<Id> {
-        if !crate::paint::shows_part(css) && !self.is_animated(owner) {
+        if !self.shows_part(grid, part, owner, css) {
             return None;
+        }
+        let kept = self.principals.get(&owner).copied().filter(|&id| {
+            grid.is_long && grid.parts[part].is_group && self.keeps_part(id, owner, css)
+        });
+        if let Some(id) = kept {
+            // It keeps the segments of its rows, which are found again.
+            let epoch = self.tree.boxes.epoch;
+            let rows = std::mem::take(&mut self.tree[id].children);
+            self.tree.boxes.left_out.extend(rows);
+            let node = &mut self.tree[id];
+            (node.epoch, node.built, node.fresh) = (epoch, epoch, true);
+            node.css = Some(css.clone());
+            if let Content::Part(content) = &mut node.content {
+                content.index = part;
+            }
+            self.tree.boxes.mark_stale(id);
+            self.tree[around].children.push(id);
+            grid.boxes.push((part, id));
+            return Some(id);
         }
         let style = Rc::get_mut(&mut self.tree.calcs)
             .expect("styles are projected before layout")
@@ -1688,11 +1888,8 @@ impl<'a, 'b> Builder<'a, 'b> {
         self.place_cell(table, grid, cell, 1, 1, crate::table::Align::Baseline);
     }
 
-    /// Places a cell in the first free column of the current row.
-    fn table_cell(&mut self, table: Id, grid: &mut TableGrid, cell: NodeId) {
-        let Some(css) = self.document.computed_style(cell) else {
-            return;
-        };
+    /// The `colspan` and `rowspan` of a cell.
+    fn cell_spans(&self, cell: NodeId) -> (usize, usize) {
         let span = |name, max: u16| {
             self.attribute(cell, name)
                 .and_then(|value| value.trim().parse::<u16>().ok())
@@ -1704,36 +1901,23 @@ impl<'a, 'b> Builder<'a, 'b> {
             0 => usize::MAX,
             rows => usize::from(rows),
         };
+        (columns, rows)
+    }
+
+    /// Places a cell in the first free column of the current row.
+    fn table_cell(&mut self, table: Id, grid: &mut TableGrid, cell: NodeId) {
+        let Some(css) = self.document.computed_style(cell) else {
+            return;
+        };
+        let (columns, rows) = self.cell_spans(cell);
         let align = cell_align(&css);
         let child = self.make_box(cell, css);
         self.place_cell(table, grid, child, columns, rows, align);
     }
 
-    /// Puts a cell box in the grid. The table resolves the cell's sizes, so
-    /// its box keeps automatic ones.
-    fn place_cell(
-        &mut self,
-        table: Id,
-        grid: &mut TableGrid,
-        child: Id,
-        columns: usize,
-        rows: usize,
-        align: crate::table::Align,
-    ) {
-        let row = grid.rows.len() - 1;
-        let mut column = grid.column;
-        while grid.occupied.get(column).is_some_and(|&until| until > row) {
-            column += 1;
-        }
-        let end = column + columns;
-        if grid.occupied.len() < end {
-            grid.occupied.resize(end, 0);
-        }
-        for until in &mut grid.occupied[column..end] {
-            *until = (*until).max(row.saturating_add(rows));
-        }
-        grid.column = end;
-        grid.columns = grid.columns.max(end);
+    /// Takes the sizes that the table resolves from a cell box, which keeps automatic
+    /// ones.
+    pub fn fit_into_table(&mut self, child: Id) -> crate::table::CellSizes {
         let node = &mut self.tree[child];
         let sizes = crate::table::CellSizes {
             size: node.style.size,
@@ -1741,17 +1925,6 @@ impl<'a, 'b> Builder<'a, 'b> {
             max_width: node.style.max_size.width,
         };
         let sizes = **node.cell.get_or_insert_with(|| Box::new(sizes));
-        grid.cells.push(crate::table::Cell {
-            row,
-            column,
-            rows,
-            columns,
-            span: columns,
-            align,
-            size: sizes.size,
-            min_width: sizes.min_width,
-            max_width: sizes.max_width,
-        });
         let own = Style {
             size: taffy::Size::AUTO,
             min_size: taffy::Size::AUTO,
@@ -1764,10 +1937,27 @@ impl<'a, 'b> Builder<'a, 'b> {
         if *node.style != own {
             node.style = Rc::new(own);
         }
-        let shared = self.tree.shares_borders(&self.tree[child]);
+        sizes
+    }
+
+    /// Puts a cell box in the grid.
+    fn place_cell(
+        &mut self,
+        table: Id,
+        grid: &mut TableGrid,
+        child: Id,
+        columns: usize,
+        rows: usize,
+        align: crate::table::Align,
+    ) {
+        let sizes = self.fit_into_table(child);
+        grid.place(columns, rows, align, sizes);
+        let shared = self.tree.boxes.shares_borders(&self.tree[child]);
         if grid.collapse != shared {
             // Its background goes in the borders only where it does not share them.
-            self.tree[child].emission.stale = true;
+            let emission = &mut self.tree[child].emission;
+            emission.stale = true;
+            emission.outdated = true;
         }
         if !grid.collapse && shared {
             // Kept from the table this one replaces, which did collapse them.
@@ -1905,10 +2095,16 @@ impl<'a, 'b> Builder<'a, 'b> {
     }
 }
 
+/// The number of nodes in a table and its row groups from which on each row gets a
+/// box.
+const LONG_TABLE: usize = 64;
+
 /// The table grid as its rows and cells are found.
 #[derive(Default)]
 struct TableGrid {
     collapse: bool,
+    /// Whether each row gets a box.
+    is_long: bool,
     rows: Vec<crate::table::Row>,
     cells: Vec<crate::table::Cell>,
     parts: Vec<crate::table::Part>,
@@ -1996,6 +2192,41 @@ impl TableGrid {
         self.row_box = None;
     }
 
+    /// Puts a cell in the first free column of the current row.
+    fn place(
+        &mut self,
+        columns: usize,
+        rows: usize,
+        align: crate::table::Align,
+        sizes: crate::table::CellSizes,
+    ) {
+        let row = self.rows.len() - 1;
+        let mut column = self.column;
+        while self.occupied.get(column).is_some_and(|&until| until > row) {
+            column += 1;
+        }
+        let end = column + columns;
+        if self.occupied.len() < end {
+            self.occupied.resize(end, 0);
+        }
+        for until in &mut self.occupied[column..end] {
+            *until = (*until).max(row.saturating_add(rows));
+        }
+        self.column = end;
+        self.columns = self.columns.max(end);
+        self.cells.push(crate::table::Cell {
+            row,
+            column,
+            rows,
+            columns,
+            span: columns,
+            align,
+            size: sizes.size,
+            min_width: sizes.min_width,
+            max_width: sizes.max_width,
+        });
+    }
+
     /// Cells span rows only within their row group.
     fn end_group(&mut self) {
         let end = self.rows.len();
@@ -2012,7 +2243,7 @@ impl TableGrid {
 
 /// A table cell's `vertical-align`, which Stylo stores as the
 /// `alignment-baseline` and `baseline-shift` longhands.
-fn cell_align(css: &Css) -> crate::table::Align {
+pub(crate) fn cell_align(css: &Css) -> crate::table::Align {
     use crate::table::Align;
     use style::values::{
         computed::{AlignmentBaseline, BaselineShift},

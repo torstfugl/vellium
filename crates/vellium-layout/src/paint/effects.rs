@@ -183,7 +183,7 @@ fn hides_backface(css: &ComputedValues) -> bool {
 }
 
 /// Whether the group of a box has a mask.
-fn is_masked(css: &ComputedValues) -> bool {
+pub(crate) fn is_masked(css: &ComputedValues) -> bool {
     let mut images = css.get_svg().mask_image.0.iter();
     images.any(|image| !matches!(image, Image::None))
 }

@@ -89,7 +89,7 @@ pub(crate) struct Reach {
     /// The part from what transforms do not change.
     plain: Rect<f32>,
     /// The boxes they do change.
-    changing: Vec<Id>,
+    pub changing: Vec<Id>,
 }
 
 /// Transforms do not apply to lines, segments and inline boxes.
@@ -381,13 +381,16 @@ impl BoxTree<'_> {
     /// stop to change one.
     fn follow(&mut self, id: Id, changed: &mut HashMap<Id, bool>) {
         let stale = self[id].emission.stale;
+        // The legend of a fieldset or the marker of a list item is among the others.
+        let apart = self.split_children(id).0.len();
         let count = |tree: &Self| match stale {
-            true => tree.layout_children(id).len(),
+            true => apart + tree.layout_children(id).len(),
             false => tree[id].emission.below.len(),
         };
         for index in 0..count(self) {
             let child = match stale {
-                true => self.layout_children(id)[index],
+                true if index < apart => self.split_children(id).0[index],
+                true => self.layout_children(id)[index - apart],
                 false => self[id].emission.below[index],
             };
             if self

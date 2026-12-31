@@ -30,6 +30,8 @@ use self::heights::Track;
 use crate::{
     Css, Id,
     paint::cell_area,
+    reach::moved,
+    stacks::{self, Segment},
     tree::{BoxTree, Content},
 };
 
@@ -46,6 +48,8 @@ pub(crate) struct Table {
     /// One cell for each child box of the table, in the same order.
     pub(crate) cells: Vec<Cell>,
     pub(crate) columns: usize,
+    /// Whether each row has a box.
+    pub(crate) is_long: bool,
     /// The `width` and `min-width` that `<col>` and `<colgroup>` give the first
     /// columns.
     pub(crate) column_sizes: Vec<ColumnSizes>,
@@ -130,7 +134,7 @@ pub(crate) enum Align {
     Baseline,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq)]
 pub(crate) struct Tracks {
     rows: Vec<Line<f32>>,
     /// The left and right edges of the columns.
@@ -204,6 +208,75 @@ impl Table {
         let after = &self.parts[index + 1..];
         let count = after.iter().take_while(|part| part.rows.start < end);
         index + 1..index + 1 + count.count()
+    }
+
+    /// The rows of a row, a row group or a segment of them.
+    fn rows_of(&self, tree: &BoxTree<'_>, id: Id) -> Range<usize> {
+        match &tree[id].content {
+            Content::Part(part) => self.parts[part.index].rows.clone(),
+            _ => {
+                let rows = &tree[id].children;
+                let [first, last] = [rows[0], rows[rows.len() - 1]];
+                self.rows_of(tree, first).start..self.rows_of(tree, last).end
+            }
+        }
+    }
+
+    /// Places segments of rows in a box or segment that starts at `top`, and notes how
+    /// far the rows reach. Tells whether any of them is new, moved or has another size.
+    fn place_segments(&self, tree: &mut BoxTree<'_>, segments: &[Id], top: f32) -> bool {
+        let mut changed = false;
+        for &id in segments {
+            if !tree.is_segment(id) {
+                continue;
+            }
+            let rect = self.tracks.rect(&self.rows_of(tree, id));
+            let inside = tree[id].children.clone();
+            let inside_changed = self.place_segments(tree, &inside, rect.origin.y);
+            let mut segment = Segment::default();
+            let mut overflow = None;
+            for &item in &inside {
+                let node = &tree[item];
+                let at = node.layout.location;
+                let area = stacks::overflow_contribution(node);
+                include(&mut overflow, area.map(|area| moved(area, at)));
+                match (&node.content, area) {
+                    (Content::Segment(inner), _) => segment.add(at, inner.far, inner.near),
+                    (_, Some(area)) => segment.add(at, area, area),
+                    _ => {}
+                }
+            }
+            if let Content::Segment(old) = &mut tree[id].content {
+                segment.ink = old.ink;
+                **old = segment;
+            }
+            let layout = Layout {
+                location: Point {
+                    x: 0.0,
+                    y: rect.origin.y - top,
+                },
+                size: Size {
+                    width: rect.size.width,
+                    height: rect.size.height,
+                },
+                scrollable_overflow_rect: finalize_overflow(overflow.unwrap_or(Rect::ZERO), false),
+                ..Layout::new()
+            };
+            let old = tree[id].layout;
+            let elsewhere = Layout {
+                location: layout.location,
+                ..old
+            };
+            if tree[id].emission.fragment.is_none() || inside_changed || elsewhere != layout {
+                tree.boxes.mark_laid_out(id);
+                changed = true;
+            } else if old != layout {
+                tree.boxes.touch(id);
+                changed = true;
+            }
+            tree.set_unrounded_layout(id, &layout);
+        }
+        changed
     }
 
     /// The row groups with rows in them. Rows without a group are in one of
@@ -313,6 +386,8 @@ struct PartBox {
     overflow: Option<Rect<f32>>,
     candidates: OofCandidates,
     areas: Vec<CellArea>,
+    /// Whether something in it is in another place or has another size now.
+    changed: bool,
 }
 
 impl PartBoxes {
@@ -337,6 +412,7 @@ impl PartBoxes {
                 overflow: None,
                 candidates: OofCandidates::new(),
                 areas: Vec::new(),
+                changed: false,
             });
         }
         Self { boxes, of_rows }
@@ -349,12 +425,13 @@ impl PartBoxes {
 
     /// Places the boxes, those in others first, with the out-of-flow boxes
     /// that they contain. What they do not contain goes to `candidates`, and
-    /// how far they reach to `overflow`.
+    /// how far they reach to `overflow`. `same_tracks` says that the rows are
+    /// where they were.
     fn place(
         mut self,
         tree: &mut BoxTree<'_>,
-        width: f32,
-        rtl: bool,
+        (of, table): (Id, &Table),
+        (width, rtl, same_tracks): (f32, bool, bool),
         overflow: &mut Option<Rect<f32>>,
         candidates: &mut OofCandidates,
     ) {
@@ -362,7 +439,8 @@ impl PartBoxes {
         for index in (0..self.boxes.len()).rev() {
             let start = self.origin(self.boxes[index].around);
             let part = &mut self.boxes[index];
-            let (id, around) = (part.id, part.around);
+            let (id, around, mut changed) = (part.id, part.around, part.changed);
+            let part_rect = part.rect;
             let areas = std::mem::take(&mut part.areas);
             let size = Size {
                 width: part.rect.size.width,
@@ -388,16 +466,34 @@ impl PartBoxes {
                 offset: Point::ZERO,
             });
             taffy::compute_oof_layout(tree, id, &mut output);
-            tree.set_unrounded_layout(
-                id,
-                &Layout {
-                    size,
-                    location,
-                    scrollable_overflow_rect: output.scrollable_overflow_rect,
-                    ..Layout::new()
+            // It is placed in its segment, if it has one.
+            let top = tree[id].segment.map_or(start.y, |segment| {
+                let rows = table.rows_of(tree, segment);
+                table.tracks.rect(&rows).origin.y
+            });
+            let layout = Layout {
+                size,
+                location: Point {
+                    y: location.y + start.y - top,
+                    ..location
                 },
-            );
-            tree.boxes.mark_stale(id);
+                scrollable_overflow_rect: output.scrollable_overflow_rect,
+                ..Layout::new()
+            };
+            let moved = tree[id].layout != layout;
+            tree.set_unrounded_layout(id, &layout);
+            if let Content::Part(content) = &mut tree[id].content {
+                changed |= content.areas != areas;
+                // The rows of a group that have no box tell where they are by its.
+                changed |= !same_tracks && table.parts[content.index].is_group;
+                content.areas.clone_from(&areas);
+            }
+            if changed || moved || !tree[id].hoisted.is_empty() {
+                tree.boxes.mark_stale(id);
+            }
+            if moved && let Some(segment) = tree[id].segment {
+                tree.boxes.mark_laid_out(segment);
+            }
             let reach = overflow_contribution(
                 location,
                 size,
@@ -409,6 +505,7 @@ impl PartBoxes {
             let (overflow, candidates) = match around {
                 Some(around) => {
                     let around = &mut self.boxes[around];
+                    around.changed |= moved;
                     around.areas.extend(areas.iter().cloned().map(|mut area| {
                         area.rect.origin.x += location.x;
                         area.rect.origin.y += location.y;
@@ -419,11 +516,16 @@ impl PartBoxes {
                 None => (&mut *overflow, &mut *candidates),
             };
             include(overflow, reach);
-            if let Content::Part(part) = &mut tree[id].content {
-                part.areas = areas;
-            }
             output.oof_candidates.translate(location);
             candidates.append(&mut output.oof_candidates);
+            if let Some(stack) = &tree[id].stack {
+                let segments = stack.top.clone();
+                table.place_segments(tree, &segments, part_rect.origin.y);
+            }
+        }
+        if let Some(stack) = &tree[of].stack {
+            let segments = stack.top.clone();
+            table.place_segments(tree, &segments, 0.0);
         }
     }
 }
@@ -482,6 +584,16 @@ struct Measure {
     end: f32,
     /// Whether it is on the baseline of its row. An empty cell is not.
     on_baseline: bool,
+}
+
+/// What a table found out about a cell, kept with the answers that it is from. A
+/// change in one cell of a long table then asks the others nothing.
+#[derive(Debug, Default)]
+pub(crate) struct InTable {
+    constraint: Option<Column>,
+    /// The height at a width, with the width that percentages are of and the way the
+    /// cell aligns.
+    measure: Option<([f32; 2], Align, Measure)>,
 }
 
 pub(crate) fn compute(tree: &mut BoxTree<'_>, id: Id, input: LayoutInput) -> LayoutOutput {
@@ -592,6 +704,7 @@ pub(crate) fn set_style(tree: &mut BoxTree<'_>, id: Id, style: Rc<BoxStyle>) {
         node.style = style;
         node.cache.clear();
         node.emission.stale = true;
+        node.emission.outdated = true;
     }
     tree.bordered.push(id);
 }
@@ -811,6 +924,16 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
     for ((cell, &child), &by_percent) in table.cells.iter().zip(&children).zip(&percent_padding) {
         let width = span_width(cell);
         let basis = if by_percent { measured_width } else { width };
+        // The lines that a clamp shows depend on what is before them.
+        let known = tree[child].cache.found.as_ref();
+        let known = known.filter(|_| tree.clamp.is_none());
+        if let Some((at, align, measure)) = known.and_then(|known| known.in_table.measure)
+            && at == [width, basis]
+            && align == cell.align
+        {
+            measures.push(measure);
+            continue;
+        }
         // Size-only results are cached without baselines, so cells on the
         // baseline are measured with a full layout.
         let run_mode = if cell.align == Align::Baseline {
@@ -818,31 +941,29 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
         } else {
             RunMode::ComputeSize
         };
-        let output = tree.compute_child_layout(
-            child,
-            LayoutInput {
-                run_mode,
-                sizing_mode: SizingMode::InherentSize,
-                axis: RequestedAxis::Both,
-                known_dimensions: Size {
-                    width: Some(width),
-                    height: None,
-                },
-                known_dimensions_are_definite: Size {
-                    width: true,
-                    height: true,
-                },
-                parent_size: Size {
-                    width: Some(basis),
-                    height: None,
-                },
-                available_space: Size {
-                    width: AvailableSpace::Definite(width),
-                    height: AvailableSpace::MaxContent,
-                },
-                vertical_margins_are_collapsible: Line::FALSE,
+        let question = LayoutInput {
+            run_mode,
+            sizing_mode: SizingMode::InherentSize,
+            axis: RequestedAxis::Both,
+            known_dimensions: Size {
+                width: Some(width),
+                height: None,
             },
-        );
+            known_dimensions_are_definite: Size {
+                width: true,
+                height: true,
+            },
+            parent_size: Size {
+                width: Some(basis),
+                height: None,
+            },
+            available_space: Size {
+                width: AvailableSpace::Definite(width),
+                height: AvailableSpace::MaxContent,
+            },
+            vertical_margins_are_collapsible: Line::FALSE,
+        };
+        let output = measure(tree, child, question);
         let node = &tree[child];
         let is_empty = matches!(node.content, Content::Container) && node.children.is_empty();
         let style = &node.style;
@@ -872,14 +993,17 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
                 }
             })
             .unwrap_or(content - end);
-        measures.push(Measure {
+        let measure = Measure {
             content,
             specified,
             has_height,
             baseline,
             end,
             on_baseline: cell.align == Align::Baseline && !is_empty,
-        });
+        };
+        let known = &mut tree[child].cache.found.get_or_insert_default().in_table;
+        known.measure = Some(([width, basis], cell.align, measure));
+        measures.push(measure);
     }
     // Cells aligned on the baseline share their first row's baseline.
     let mut baselines: Vec<Option<f32>> = vec![None; row_count];
@@ -979,7 +1103,7 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
     // the cell's alignment offset.
     let mut overflow_rect: Option<Rect<f32>> = None;
     let mut candidates = OofCandidates::new();
-    table.tracks = {
+    let tracks = {
         let rows = tops
             .iter()
             .zip(&heights)
@@ -1012,6 +1136,8 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
             columns,
         }
     };
+    let same_tracks = table.tracks == tracks;
+    table.tracks = tracks;
     if let Some(borders) = &mut table.collapsed {
         borders.place(&lefts, &widths, rtl);
     }
@@ -1115,19 +1241,18 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
         } else {
             shifted_overflow(tree, child, border)
         };
-        tree.set_unrounded_layout(
-            child,
-            &Layout {
-                order: order as u32,
-                location,
-                size,
-                scrollable_overflow_rect: content_overflow,
-                scrollbar_size,
-                padding,
-                border,
-                margin: Rect::ZERO,
-            },
-        );
+        let layout = Layout {
+            order: order as u32,
+            location,
+            size,
+            scrollable_overflow_rect: content_overflow,
+            scrollbar_size,
+            padding,
+            border,
+            margin: Rect::ZERO,
+        };
+        let moved = tree[child].layout != layout;
+        tree.set_unrounded_layout(child, &layout);
         let shift = |baseline: Option<f32>| baseline.map(|baseline| baseline + offset);
         tree[child].baselines = Baselines {
             first: shift(output.baselines.first),
@@ -1136,6 +1261,7 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
         let (overflow, candidates) = match part {
             Some(part) => {
                 let part = &mut parts.boxes[part];
+                part.changed |= moved;
                 let mut area = CssRect::new(location.x, location.y, width, height);
                 if table.collapsed.is_some() {
                     area = crate::fragments::inset(area, crate::fragments::edges(border));
@@ -1168,7 +1294,14 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
         );
         include(overflow, reach);
     }
-    parts.place(tree, row_width, rtl, &mut overflow_rect, &mut candidates);
+    let place = (row_width, rtl, same_tracks);
+    parts.place(
+        tree,
+        (id, table),
+        place,
+        &mut overflow_rect,
+        &mut candidates,
+    );
     place_columns(tree, id, table, &children);
     // Cells are placed in the border-box frame; overflow is relative to the
     // padding box.
@@ -1198,6 +1331,23 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
     output
 }
 
+/// The size of a cell and its baselines. Those come from a full layout, which the
+/// one that places the cell replaces, so the cell keeps it for the next time.
+fn measure(tree: &mut BoxTree<'_>, cell: Id, input: LayoutInput) -> LayoutOutput {
+    let known = tree[cell].cache.measured_before(&input);
+    if let Some(known) = known.filter(|_| tree.clamp.is_none()) {
+        return known.clone();
+    }
+    if input.run_mode != RunMode::PerformLayout {
+        return tree.compute_child_layout(cell, input);
+    }
+    let around = std::mem::replace(&mut tree.measuring, true);
+    let output = tree.compute_child_layout(cell, input);
+    tree.measuring = around;
+    tree[cell].cache.keep_measured();
+    output
+}
+
 /// Places the boxes of the columns, with the cells that start in each. As in
 /// Chromium they draw their backgrounds in all of such a cell.
 fn place_columns(tree: &mut BoxTree<'_>, id: Id, table: &Table, cells: &[Id]) {
@@ -1222,7 +1372,7 @@ fn place_columns(tree: &mut BoxTree<'_>, id: Id, table: &Table, cells: &[Id]) {
             while let Some(part) = parent.filter(|&part| part != id) {
                 area.origin.x += tree[part].layout.location.x;
                 area.origin.y += tree[part].layout.location.y;
-                parent = tree[part].parent;
+                parent = tree.boxes.layout_parent(part);
             }
             if table.collapsed.is_some() {
                 area = crate::fragments::inset(area, crate::fragments::edges(layout.border));
@@ -1418,6 +1568,10 @@ fn horizontal_edges(tree: &BoxTree<'_>, child: Id) -> HorizontalEdges {
 /// max-content widths, raised by `min-width`, with a fixed `width` as the
 /// maximum instead of the max-content width.
 fn cell_constraint(tree: &mut BoxTree<'_>, child: Id, cell: &Cell) -> Column {
+    let known = tree[child].cache.found.as_ref();
+    if let Some(known) = known.and_then(|known| known.in_table.constraint) {
+        return known;
+    }
     let mut measure = |available| {
         tree.compute_child_layout(
             child,
@@ -1463,13 +1617,16 @@ fn cell_constraint(tree: &mut BoxTree<'_>, child: Id, cell: &Cell) -> Column {
         min = min.min(css_max).max(css_min.unwrap_or(0.0)).max(edges.sum);
         max = max.min(css_max).max(min);
     }
-    Column {
+    let constraint = Column {
         min,
         max,
         percent,
         fixed: width.is_some(),
         edges: 0.0,
-    }
+    };
+    let known = &mut tree[child].cache.found.get_or_insert_default().in_table;
+    known.constraint = Some(constraint);
+    constraint
 }
 
 /// The width that Chromium gives a table that no width is enough for.
@@ -1711,17 +1868,18 @@ fn filled_height(
 /// Moves a cell's content down to its alignment offset. A cached
 /// final layout leaves the children where the last shift put them, so only
 /// the difference from that shift applies.
-fn shift_content(tree: &mut BoxTree<'_>, cell: Id, offset: f32) {
+pub(crate) fn shift_content(tree: &mut BoxTree<'_>, cell: Id, offset: f32) {
     let delta = offset - tree[cell].content_offset;
     tree[cell].content_offset = offset;
     if delta == 0.0 {
         return;
     }
-    tree.boxes.touch(cell);
+    tree.boxes.mark_laid_out(cell);
     for index in 0..tree[cell].children.len() {
         let child = tree[cell].children[index];
         if !tree[child].style.position.is_out_of_flow() {
             tree[child].layout.location.y += delta;
+            tree.anchors.note_moved(child);
         }
     }
     // Those that the cell contains go with it where they have no place of
@@ -1731,6 +1889,7 @@ fn shift_content(tree: &mut BoxTree<'_>, cell: Id, offset: f32) {
         let inset = tree[child].style.inset;
         if inset.top.is_auto() && inset.bottom.is_auto() {
             tree[child].layout.location.y += delta;
+            tree.anchors.note_moved(child);
         }
     }
 }

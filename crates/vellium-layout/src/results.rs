@@ -8,7 +8,10 @@ use taffy::{
     BlockContext, BlockPlace, FloatRecord, LayoutInput, LayoutOutput, RequestedAxis, RunMode,
 };
 
-use crate::clamp::{Lines, Used};
+use crate::{
+    clamp::{Lines, Used},
+    table::InTable,
+};
 
 /// Flex boxes in one another ask the inner ones in ever more ways. One that
 /// forgets an answer measures all that is in it again, and so does each box
@@ -27,9 +30,18 @@ pub(crate) struct Results {
     /// Whether an older answer made room for a newer one. A box around can still
     /// go by it, so equal answers do not show that nothing changed.
     pub forgot: bool,
+    /// What few boxes have.
+    pub found: Option<Box<Found>>,
+}
+
+/// What else came of the answers of a box.
+#[derive(Debug, Default)]
+pub(crate) struct Found {
     /// The least and the greatest width of the content of a box that has a limit
     /// by content, without its limits.
-    pub content: Option<Box<[Option<f32>; 2]>>,
+    pub content: Option<[Option<f32>; 2]>,
+    /// What the table around a cell found out.
+    pub in_table: InTable,
 }
 
 /// A question the parent asked, and what the box answered.
@@ -147,6 +159,17 @@ impl Results {
         if let Some(full) = &self.full {
             self.store_size(Answer::clone(full));
         }
+    }
+
+    /// The answer that [`Self::keep_measured`] kept for a question.
+    pub fn measured_before(&self, input: &LayoutInput) -> Option<&LayoutOutput> {
+        let is_for = |answer: &&Answer| {
+            let known = &answer.question;
+            known.input.run_mode == RunMode::PerformLayout
+                && (known.lines.is_none() && known.subgrid.is_none() && answer.floats.is_none())
+                && same_layout(&known.input, input)
+        };
+        self.sizes.iter().find(is_for).map(|answer| &answer.output)
     }
 
     pub fn clear(&mut self) {

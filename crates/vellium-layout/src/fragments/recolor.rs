@@ -10,7 +10,7 @@ use vellium_types::{
     fragment::{FragmentContent, FragmentId, FragmentKind, PaintValues},
 };
 
-use super::{Around, Emitter};
+use super::{Around, Emitter, boxes::New};
 use crate::{Css, Id, inline::Inline, tree::Context};
 
 /// The new paint values for the old ones and a style. Boxes that shared the
@@ -55,7 +55,7 @@ impl Emitter<'_, '_> {
     ) {
         // The pointer finds one marker and not another of the same style.
         if self.tree[node].kind == FragmentKind::Marker {
-            self.emit_box(node, id, origin, context, true);
+            self.emit_box(node, id, origin, context, New::All);
             return;
         }
         let css = self.tree[node].css.clone().expect("a styled box");
@@ -65,7 +65,7 @@ impl Emitter<'_, '_> {
             self.set_paint(id, new);
             return;
         }
-        self.emit_box(node, id, origin, context, true);
+        self.emit_box(node, id, origin, context, New::All);
         let new = Arc::clone(&self.fragments.nodes[&id].style);
         self.recolored.insert(old, css, new);
     }

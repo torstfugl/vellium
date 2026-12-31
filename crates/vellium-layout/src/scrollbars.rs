@@ -657,31 +657,28 @@ fn viewport_style(
     Some((css, owner))
 }
 
-/// Lays out boxes that were built again in place of older ones.
-fn relayout(tree: &mut BoxTree<'_>, rebuilt: &[Id]) {
-    // Each one can lay out the boxes above it. Past a few, one pass over the
-    // whole tree does less.
+/// Lays out boxes that were built again in place of older ones. With `anew` none of
+/// them is laid out as it was asked before.
+fn relayout(tree: &mut BoxTree<'_>, rebuilt: &[Id], anew: bool) {
+    let rebuilt: Vec<Id> = rebuilt
+        .iter()
+        .copied()
+        .filter(|&id| tree.boxes.get(id).is_some())
+        .collect();
     // Boxes further up also still list the old out-of-flow boxes in their
     // results until each rebuilt one was laid out.
-    let lists_old_boxes = rebuilt.len() > 1
-        && rebuilt.iter().any(|&id| {
-            tree[id]
-                .cache
-                .full
-                .as_ref()
-                .is_some_and(|full| !full.output.oof_candidates.is_empty())
-        });
-    if rebuilt.len() > 8 || lists_old_boxes {
-        for &id in rebuilt {
+    let lists_old_boxes = |&id: &Id| {
+        let full = tree[id].cache.full.as_ref();
+        full.is_some_and(|full| !full.output.oof_candidates.is_empty())
+    };
+    if anew || rebuilt.len() > 1 && rebuilt.iter().any(lists_old_boxes) {
+        for &id in &rebuilt {
+            tree[id].restyled = false;
             tree.boxes.invalidate(id);
         }
         return;
     }
-    for &id in rebuilt.iter().rev() {
-        if tree.boxes.get(id).is_some() {
-            tree.absorb(id);
-        }
-    }
+    tree.absorb(&rebuilt);
     tree.settle();
 }
 
@@ -724,7 +721,7 @@ pub(crate) fn layout(
         tree.follow_transforms(root);
     };
     let Some(theme) = theme else {
-        relayout(tree, rebuilt);
+        relayout(tree, rebuilt, false);
         layout_root(tree);
         tree.mark_last_lines();
         return;
@@ -844,15 +841,8 @@ pub(crate) fn layout(
     // steps. Nested ones start over with the box around them, which must not
     // keep the document thread in layout.
     let mut remaining = bars.0.len().saturating_mul(6);
-    if kept_scrollers.is_empty() {
-        relayout(tree, rebuilt);
-    } else {
-        // The width of the page can be another one, so none of them is laid out as
-        // it was asked before.
-        for &id in rebuilt {
-            tree.boxes.invalidate(id);
-        }
-    }
+    // The width of the page can be another one where the viewport scrolls in another way.
+    relayout(tree, rebuilt, !kept_scrollers.is_empty());
     if !kept_scrollers.is_empty()
         && let Some(bar) = bars.0.get(&root)
         && bar.overflow[1] == Overflow::Auto
@@ -950,8 +940,7 @@ pub(crate) fn layout(
         if emission.stale {
             bar.loose = bar.is_loose(tree);
         }
-        let stale = emission.stale;
-        if !(stale || emission.reached) {
+        if !(emission.stale || emission.reached) {
             continue;
         }
         let style = appearance::resolve(bar, tree, document, cascade, theme);
@@ -959,10 +948,8 @@ pub(crate) fn layout(
             continue;
         }
         tree[bar.id].scrollbars = style.map(std::sync::Arc::new);
-        if !stale {
-            // A transform changed what the box scrolls. A scrollbar that takes
-            // up no room comes and goes without a layout.
-            tree.boxes.mark_stale(bar.id);
-        }
+        // Also without a layout, as after a transform changed what the box scrolls,
+        // where a scrollbar takes up no room.
+        tree.boxes.mark_stale(bar.id);
     }
 }

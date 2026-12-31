@@ -21,7 +21,7 @@ use crate::{
 };
 
 /// Whether a style names elements of the page for a box to draw with.
-fn refers(css: &ComputedValues) -> bool {
+pub(super) fn refers(css: &ComputedValues) -> bool {
     let svg = css.get_svg();
     let is_element = |image: &Image| matches!(image, Image::Url(ComputedUrl::Local(_)));
     matches!(svg.clip_path, ClipPath::Url(_))

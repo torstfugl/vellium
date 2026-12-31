@@ -2049,7 +2049,7 @@ impl BoxTree<'_> {
                 break;
             }
             for (_, id) in again {
-                self.absorb(Id::from(id));
+                self.absorb(&[Id::from(id)]);
             }
             lay_out(self);
         }

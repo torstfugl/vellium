@@ -274,7 +274,8 @@ impl BoxTree<'_> {
         let kept = std::mem::take(&mut self[id].cache);
         // Neither do they go by the tracks that a subgrid had until now.
         let subgrid = std::mem::take(&mut self[id].subgrid);
-        let mut widths = kept.content.as_deref().copied().unwrap_or_default();
+        let found = kept.found.as_ref();
+        let mut widths = found.and_then(|found| found.content).unwrap_or_default();
         let mut width = |tree: &mut Self, space: AvailableSpace| {
             let slot = &mut widths[usize::from(space == AvailableSpace::MaxContent)];
             *slot.get_or_insert_with(|| (tree.content_width(id, space) - edges).max(0.0))
@@ -323,7 +324,7 @@ impl BoxTree<'_> {
         self[id].subgrid = subgrid;
         let cache = &mut self[id].cache;
         *cache = if new == own { kept } else { Default::default() };
-        cache.content = Some(Box::new(widths));
+        cache.found.get_or_insert_default().content = Some(widths);
     }
 
     fn set_widths(

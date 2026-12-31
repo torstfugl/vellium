@@ -213,6 +213,21 @@ impl LayoutPartialTree for BoxTree<'_> {
     }
 }
 
+/// The output of a box with an overflow that has at least the box in it.
+fn within_box(output: &LayoutOutput) -> LayoutOutput {
+    let overflow = output.scrollable_overflow_rect;
+    let rect = overflow.rect();
+    let rect = Rect {
+        right: rect.right.max(output.size.width),
+        bottom: rect.bottom.max(output.size.height),
+        ..rect
+    };
+    LayoutOutput {
+        scrollable_overflow_rect: taffy::ScrollableOverflow::new(rect, overflow.is_reversed()),
+        ..output.clone()
+    }
+}
+
 impl BoxTree<'_> {
     pub(crate) fn compute(
         &mut self,
@@ -235,24 +250,31 @@ impl BoxTree<'_> {
         }
         let lines = self.lines_for(id, &input);
         let subgrid = self.subgrid(id);
-        let question = Rc::new(Question {
-            input,
-            in_block: block.as_ref().map(|block| block.place()),
-            lines,
-            subgrid: subgrid.clone(),
-        });
+        let in_block = block.as_ref().map(|block| block.place());
         let full = input.run_mode == taffy::RunMode::PerformLayout;
+        self.counts.taffy_calls += 1;
+        let known = self[id]
+            .cache
+            .get(&input, lines, subgrid.as_ref(), block.as_deref_mut());
+        // Most boxes are asked the same again, and nothing around such a one that is
+        // not in a block goes into the question.
+        let asked = known
+            .filter(|_| in_block.is_none())
+            .map(|answer| Rc::clone(&answer.question));
+        let known = known.map(|answer| (answer.output.clone(), answer.used));
+        let question = asked.unwrap_or_else(|| {
+            Rc::new(Question {
+                input,
+                in_block,
+                lines,
+                subgrid,
+            })
+        });
         if full && self.placing {
             self[id].asked = Some(Rc::clone(&question));
         }
-        self.counts.taffy_calls += 1;
-        if let Some(answer) =
-            self[id]
-                .cache
-                .get(&input, lines, subgrid.as_ref(), block.as_deref_mut())
-        {
-            let (output, used) = (answer.output.clone(), answer.used);
-            self[id].cache.measured |= full && !self.placing;
+        if let Some((output, used)) = known {
+            self[id].cache.measured |= full && (self.measuring || !self.placing);
             self.counts.taffy_cache_hits += 1;
             self.pass_lines(id, &input, used);
             return (output, used);
@@ -298,7 +320,7 @@ impl BoxTree<'_> {
             floats,
             used,
         };
-        let measures = !self.placing;
+        let measures = self.measuring || !self.placing;
         self[id].cache.store(answer, measures);
         self.pass_lines(id, &input, used);
         (output, used)
@@ -332,9 +354,14 @@ impl BoxTree<'_> {
     pub fn answers_alike(&mut self, id: Id, before: &Answer) -> bool {
         let mut block = before.question.in_block.as_ref().map(BlockContext::again);
         let (output, used) = self.ask_in_flow(id, &before.question, block.as_mut());
+        // Text that is shorter than its box says nothing of that to the box around it.
+        let same = if matches!(self[id].content, Content::Inline(_)) {
+            within_box(&output) == within_box(&before.output)
+        } else {
+            output == before.output
+        };
         // The mark on the last line that a box shows is up to that box.
-        output == before.output
-            && used == before.used
+        same && used == before.used
             && !used.is_some_and(|used| used.ends)
             && block.is_none_or(|mut block| {
                 !block.missed_floats() && FloatRecord::is_like(&block.finish(), &before.floats)
@@ -863,7 +890,7 @@ impl CacheTree for BoxTree<'_> {
             floats: None,
             used: None,
         };
-        let measures = !self.placing;
+        let measures = self.measuring || !self.placing;
         self[id].cache.store(answer, measures);
     }
     fn cache_clear(&mut self, id: Id) {

@@ -117,6 +117,7 @@ impl LayoutEngine {
                     boxes: &tree.boxes,
                     principals: &principals,
                     units: FxHashSet::default(),
+                    whole: FxHashSet::default(),
                     parts: Vec::new(),
                     splices: FxHashMap::default(),
                     rejected: Default::default(),
@@ -131,6 +132,7 @@ impl LayoutEngine {
                 tree.counts.splices_rejected = dirty.rejected;
                 let Dirty {
                     units,
+                    whole,
                     parts,
                     splices,
                     canvas,
@@ -141,7 +143,15 @@ impl LayoutEngine {
                 } = dirty;
                 restyles_viewport = viewport;
                 let repainted = Repainted(&changes.repainted, recolored_apart);
-                keeps.then_some((units, parts, splices, canvas, recolored, repainted, changes))
+                keeps.then_some((
+                    (units, whole),
+                    parts,
+                    splices,
+                    canvas,
+                    recolored,
+                    repainted,
+                    changes,
+                ))
             }
             _ => None,
         };
@@ -174,7 +184,10 @@ impl LayoutEngine {
             .as_ref()
             .is_some_and(|old| !full && old.viewport != viewport);
         let root = match (dirty, kept_root) {
-            (Some((units, parts, splices, canvas, recolored, repainted, changes)), Some(root)) => {
+            (
+                Some(((units, whole), parts, splices, canvas, recolored, repainted, changes)),
+                Some(root),
+            ) => {
                 if canvas || resized {
                     tree.boxes.mark_stale(root);
                 }
@@ -182,7 +195,7 @@ impl LayoutEngine {
                     Rc::make_mut(&mut tree[root].style).size = viewport_size(viewport);
                     tree.boxes.invalidate(root);
                 }
-                update.rebuild(&mut tree, &units, splices);
+                update.rebuild(&mut tree, &units, &whole, splices);
                 update.restyle_parts(&mut tree, &parts);
                 update.recolor(&mut tree, &recolored, &repainted);
                 for owner in
@@ -524,8 +537,10 @@ struct Dirty<'a, 'c> {
     bars: &'a Bars,
     boxes: &'a Boxes,
     principals: &'a Principals,
-    /// Elements whose own box has to be built again.
+    /// Elements whose own box has to be built again, or what is in it.
     units: FxHashSet<NodeId>,
+    /// Those of them for which the box itself can be wrong.
+    whole: FxHashSet<NodeId>,
     /// Table rows and row groups whose new style moves nothing in the table.
     parts: Vec<NodeId>,
     /// Boxes that only gained or lost children, by their element.
@@ -621,8 +636,13 @@ impl<'c> Dirty<'_, 'c> {
         }
         for &node in &changes.content {
             if self.document.contains(node) && self.renders(node) {
+                if !self.document.is_text(node) {
+                    self.whole.insert(node);
+                }
                 self.mark(node);
-                if self.numbers_siblings(node) && !self.is_spliced(node) {
+                let numbers = self.numbers_siblings(node) && !self.is_spliced(node);
+                // An attribute can give a cell other rows and columns.
+                if numbers || self.cell(node).is_some() {
                     self.mark_parent(node);
                 }
             }
@@ -807,8 +827,13 @@ impl<'c> Dirty<'_, 'c> {
         if placed_alike && self.keeps_table(node, css.as_ref()) {
             self.parts.push(node);
         } else if placed_alike {
+            self.whole.insert(node);
             self.mark(node);
+            if self.cell(node).is_some() && !self.keeps_cell(node, css.as_ref()) {
+                self.mark_parent(node);
+            }
         } else {
+            self.whole.insert(node);
             self.units.insert(node);
             if !self.is_spliced(node) {
                 self.mark_parent(node);
@@ -822,11 +847,17 @@ impl<'c> Dirty<'_, 'c> {
         let Some(part) = self.principals.get(&node).map(|&id| &self.boxes[id]) else {
             return false;
         };
-        let (Content::Part(_), Some(old), Some(new)) = (&part.content, &part.css, new) else {
+        let (Content::Part(content), Some(old), Some(new)) = (&part.content, &part.css, new) else {
             return false;
         };
+        let index = content.index;
+        let is_in_long_table = || {
+            let table = self.boxes.table_of_cell(part).map(|id| &self.boxes[id]);
+            matches!(table, Some(BoxNode { content: Content::Table(table), .. })
+                if table.is_long && !table.parts[index].is_group)
+        };
         let (a, b) = (old.get_position(), new.get_position());
-        crate::paint::shows_part(new)
+        (crate::paint::shows_part(new) || is_in_long_table())
             && ![old, new].into_iter().any(is_noted)
             && a.height == b.height
             // The table shares them out if it collapses its borders.
@@ -834,6 +865,42 @@ impl<'c> Dirty<'_, 'c> {
             && [&a.top, &a.right, &a.bottom, &a.left] == [&b.top, &b.right, &b.bottom, &b.left]
             // An anonymous cell takes its style from the part.
             && !part.children.iter().any(|&child| self.boxes[child].anonymous)
+    }
+
+    /// The box of an element that is a table cell.
+    fn cell(&self, node: NodeId) -> Option<&BoxNode> {
+        let cell = &self.boxes[*self.principals.get(&node)?];
+        cell.cell.is_some().then_some(cell)
+    }
+
+    /// Whether the table around a cell with a new style has nothing else to go by
+    /// than the layout of the cell.
+    fn keeps_cell(&self, node: NodeId, new: Option<&Css>) -> bool {
+        let old = self.cell(node).and_then(|cell| cell.css.as_ref());
+        let (Some(old), Some(new)) = (old, new) else {
+            return false;
+        };
+        let (a, b) = (old.get_position(), new.get_position());
+        a.width == b.width
+            && a.height == b.height
+            && a.min_width == b.min_width
+            && a.max_width == b.max_width
+            && crate::boxes::cell_align(old) == crate::boxes::cell_align(new)
+            // The row draws its background in the shape of the cells that show.
+            && old.get_visibility() == new.get_visibility()
+            && crate::paint::same_corners(old, new)
+            // They only matter if the table collapses its borders.
+            && crate::paint::collapsed_sides(old) == crate::paint::collapsed_sides(new)
+    }
+
+    /// Whether a cell can get a new box while the table keeps all that it made from
+    /// the old one.
+    fn stands_in_table(&self, id: Id) -> bool {
+        let cell = &self.boxes[id];
+        cell.cell.is_some()
+            && !cell.anonymous
+            // Its borders have the scrollbars in them.
+            && (cell.gutter == Default::default() || !self.boxes.shares_borders(cell))
     }
 
     fn mark_parent(&mut self, node: NodeId) {
@@ -850,12 +917,14 @@ impl<'c> Dirty<'_, 'c> {
             }
             if let Some(&id) = self.principals.get(&node) {
                 self.units.insert(node);
-                // A table resolves its cells' sizes, and a fieldset's legend
-                // depends on the elements beside it.
+                // A table is made from its rows and what is in them, and a fieldset's
+                // legend depends on the elements beside it.
                 let parent = self.boxes[id].parent;
                 let in_table =
                     parent.is_some_and(|parent| self.boxes[parent].content.holds_cells());
-                if !in_table && self.document.html_element(node) != Some("legend") {
+                if (!in_table || self.stands_in_table(id))
+                    && self.document.html_element(node) != Some("legend")
+                {
                     return;
                 }
             }
@@ -902,6 +971,13 @@ fn takes_styles(boxes: &Boxes, id: Id) -> bool {
         // The styles of anonymous boxes are made from the one around them.
         && !holds(id, &|child| child.anonymous)
         && !lines.any(|id| is_line(&id) && holds(id, &|child| child.anonymous))
+}
+
+fn same_css(a: &Option<Css>, b: &Option<Css>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => style::servo_arc::Arc::ptr_eq(a, b),
+        _ => false,
+    }
 }
 
 /// Whether a box with the new style goes where the one with the old style
@@ -965,6 +1041,7 @@ impl Update<'_> {
         &mut self,
         tree: &mut BoxTree<'_>,
         units: &FxHashSet<NodeId>,
+        whole: &FxHashSet<NodeId>,
         mut splices: Splices<'_>,
     ) {
         // Outer boxes first: building one also builds the marked ones in it.
@@ -1006,6 +1083,9 @@ impl Update<'_> {
             else {
                 continue;
             };
+            if !whole.contains(&owner) && self.refill(tree, units, id, &css) {
+                continue;
+            }
             let hoisted = std::mem::take(&mut tree[id].hoisted);
             let mut builder = self.builder(tree, units);
             let new = builder.make_box(owner, css);
@@ -1013,7 +1093,14 @@ impl Update<'_> {
             if parent.is_some_and(|parent| builder.tree[parent].kind == FragmentKind::Viewport) {
                 builder.tree.keep_margins_in(new);
             }
-            if let Some(parent) = parent {
+            if builder.tree[id].cell.is_some() {
+                builder.fit_into_table(new);
+                let old = &builder.tree[id];
+                if builder.tree.boxes.shares_borders(old) {
+                    let border = old.style.border;
+                    Rc::make_mut(&mut builder.tree[new].style).border = border;
+                }
+            } else if let Some(parent) = parent {
                 builder.fit_into(new, parent);
             }
             tree.anchors.forget(id, &tree.boxes[id]);
@@ -1028,15 +1115,20 @@ impl Update<'_> {
             let has_shape = |id: Id| tree[id].css.as_ref().is_some_and(has_shape);
             // The place of an anchored box is up to its container, and so are the
             // lines beside a shape.
+            // An empty cell is not on the baseline of its row.
+            let filled = |id: Id| !tree[id].children.is_empty();
             let restyled = on_line
+                || tree[id].cell.is_some() && filled(new) != filled(id)
                 || tree[new].style != tree[id].style
                 || tree[id].anchored.is_some()
                 || has_shape(new)
                 || has_shape(id);
+            let same_style = same_css(&tree[new].css, &tree[id].css);
             let old = &mut tree[new];
             let emission = crate::tree::Emission {
                 fragment: old.emission.fragment.take(),
                 stale: true,
+                outdated: old.emission.outdated || !same_style || whole.contains(&owner),
                 ..std::mem::take(&mut old.emission)
             };
             let used_overflow = old.used_overflow;
@@ -1053,7 +1145,7 @@ impl Update<'_> {
                 shown: rare.shown,
                 ..RareParts::EMPTY
             });
-            let open_height = old.open_height;
+            let (open_height, content_offset) = (old.open_height, old.content_offset);
             let viewport_source =
                 matches!(self.document.html_element(owner), Some("html" | "body"));
             let overflow = old.style.overflow;
@@ -1065,6 +1157,7 @@ impl Update<'_> {
             node.layout = layout;
             node.baselines = baselines;
             node.open_height = open_height;
+            node.content_offset = content_offset;
             node.containing = containing;
             node.segment = segment;
             node.escapes = escapes;
@@ -1085,10 +1178,68 @@ impl Update<'_> {
             }
             self.adopt(tree, id);
             self.discard(tree, new);
+            for row in std::mem::take(&mut tree.boxes.left_out) {
+                let is_old = |node: &BoxNode| node.epoch != tree.boxes.epoch;
+                if tree.boxes.get(row).is_some_and(is_old) {
+                    self.discard(tree, row);
+                }
+            }
             tree.boxes.touch(id);
             self.rebuilt.push(id);
             self.answering.push(id);
         }
+    }
+
+    /// Builds what is in a box again where the box itself can stay. Tells whether
+    /// it can.
+    fn refill(
+        &mut self,
+        tree: &mut BoxTree<'_>,
+        units: &FxHashSet<NodeId>,
+        id: Id,
+        css: &Css,
+    ) -> bool {
+        let Some((old, line)) = self.builder(tree, units).refill(id, css) else {
+            return false;
+        };
+        for index in 0..tree[id].children.len() {
+            let child = tree[id].children[index];
+            tree[child].parent = Some(id);
+            tree[child].segment = None;
+            if tree[child].fresh {
+                self.adopt(tree, child);
+            }
+        }
+        tree[id].emission.below.retain(|child| !old.contains(child));
+        // An empty cell is not on the baseline of its row.
+        tree[id].restyled |=
+            tree[id].cell.is_some() && old.is_empty() != tree[id].children.is_empty();
+        for child in old {
+            if tree
+                .boxes
+                .get(child)
+                .is_some_and(|node| node.epoch != tree.boxes.epoch)
+            {
+                self.discard(tree, child);
+            }
+        }
+        self.spliced.push(Spliced {
+            parent: id,
+            segments: Vec::new(),
+            joins: false,
+            regroup: false,
+        });
+        // Nothing around a line changes if that gives the same answers.
+        if let Some(line) = line.filter(|_| !tree[id].restyled) {
+            self.answering.push(line);
+        } else {
+            if let Some(line) = line {
+                tree[line].cache.clear();
+            }
+            tree.boxes.mark_laid_out(id);
+            self.answering.push(id);
+        }
+        true
     }
 
     /// Gives table rows and row groups their new style where the table around
@@ -1098,7 +1249,7 @@ impl Update<'_> {
             let Some(&id) = self.principals.get(owner) else {
                 continue;
             };
-            if tree[id].epoch == tree.boxes.epoch {
+            if tree[id].built == tree.boxes.epoch {
                 continue;
             }
             tree[id].css = self.document.computed_style(*owner);

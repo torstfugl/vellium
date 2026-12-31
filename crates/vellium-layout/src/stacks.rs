@@ -139,7 +139,7 @@ impl Default for Segment {
 
 impl Segment {
     /// Adds an item's overflow edges, `at` an offset.
-    fn add(&mut self, at: taffy::Point<f32>, far: Rect<f32>, near: Rect<f32>) {
+    pub fn add(&mut self, at: taffy::Point<f32>, far: Rect<f32>, near: Rect<f32>) {
         let (x, y) = (at.x, at.y);
         self.far.left = self.far.left.min(x + far.left);
         self.far.right = self.far.right.max(x + far.right);
@@ -528,7 +528,30 @@ impl BoxTree<'_> {
         }
     }
 
+    /// Groups the rows of a long table, or of a row group in one. The table places
+    /// them, so the segments only hold their fragments together.
+    fn update_rows(&mut self, id: Id, fresh: &FxHashSet<Id>, enabled: bool) {
+        let rows = &self[id].children;
+        let is_row = |&row: &Id| matches!(self[row].content, Content::Part(_));
+        let apart = if enabled && rows.len() >= ENTER && rows.iter().all(is_row) {
+            self.find_apart(id)
+        } else {
+            Err(StackFallback::ExcludedKind)
+        };
+        match apart {
+            Ok(apart) => {
+                self.counts.stacks_segmented += 1;
+                self.group(id, fresh, &apart);
+            }
+            Err(reason) if self[id].stack.is_some() => self.flatten(id, reason),
+            Err(_) => {}
+        }
+    }
+
     fn update_stack(&mut self, id: Id, fresh: &FxHashSet<Id>, enabled: bool) {
+        if self[id].content.holds_cells() {
+            return self.update_rows(id, fresh, enabled);
+        }
         let node = &self[id];
         let stacked = node.stack.is_some();
         if !matches!(node.content, Content::Container) {

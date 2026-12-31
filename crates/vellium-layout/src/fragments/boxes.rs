@@ -11,6 +11,7 @@ use vellium_types::{
     },
 };
 
+use super::referred::refers;
 use super::{Emitter, edges, inset, untransformed};
 use crate::{
     Id, editing, paint,
@@ -18,6 +19,16 @@ use crate::{
     svg::{Reference, Sources},
     tree::{BoxNode, Content, Context, Replacement},
 };
+
+/// What is new about a box since its fragment was made.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum New {
+    /// Only its place. The fragment keeps its paint values and content.
+    Place,
+    /// It was laid out again, and can have come out the same.
+    Layout,
+    All,
+}
 
 fn resize_grip(node: &BoxNode, multiline: bool) -> Option<ResizeGrip> {
     let css = node.css.as_ref()?;
@@ -121,16 +132,34 @@ impl Emitter<'_, '_> {
         Some(Arc::clone(drawing))
     }
 
-    /// Makes a box's own fragment. Without `repaint` only its place changed,
-    /// and the fragment keeps its paint values and content.
+    /// Whether the fragment of a plain box has this geometry already. Its paint
+    /// values go by that and by the style, which is the same.
+    fn has_fragment(&self, new: &Fragment) -> bool {
+        self.fragments.nodes.get(&new.id).is_some_and(|old| {
+            old.parent == new.parent
+                && old.containing_block == new.containing_block
+                && old.border_box == new.border_box
+                && old.border == new.border
+                && old.padding == new.padding
+                && old.margin == new.margin
+                && old.first_baseline == new.first_baseline
+                && old.last_baseline == new.last_baseline
+                && old.scrollable_overflow == new.scrollable_overflow
+                && old.scroll == new.scroll
+                && old.sticky == new.sticky
+        })
+    }
+
+    /// Makes a box's own fragment.
     pub(super) fn emit_box(
         &mut self,
         node: Id,
         id: FragmentId,
         origin: Point,
         context: Context,
-        repaint: bool,
+        new: New,
     ) {
+        let repaint = new != New::Place;
         let canvas = (self.tree[node].kind == FragmentKind::Viewport).then(|| self.canvas(node));
         let paints = repaint || !self.fragments.nodes.contains_key(&id);
         let mut references = Vec::new();
@@ -168,7 +197,7 @@ impl Emitter<'_, '_> {
         };
         let captioned = matches!(data.content, Content::Captioned);
         let table = match part {
-            Some(_) => self.tree.table_of_cell(data),
+            Some(_) => self.tree.boxes.table_of_cell(data),
             None => Some(node),
         };
         if let Some(Content::Table(table)) = table.map(|table| &self.tree[table].content) {
@@ -335,6 +364,34 @@ impl Emitter<'_, '_> {
             })
         });
 
+        let mut fragment = Fragment {
+            id,
+            owner,
+            kind,
+            parent: context.parent,
+            containing_block: context.containing,
+            children: Box::default(),
+            border_box: rect,
+            padding,
+            border,
+            margin,
+            first_baseline: baseline.first.map(|baseline| origin.y + baseline),
+            last_baseline: baseline.last.map(|baseline| origin.y + baseline),
+            scrollable_overflow: overflow,
+            scroll,
+            sticky,
+            content: FragmentContent::None,
+            style: Arc::clone(&self.empty_paint),
+        };
+        // What a style names elsewhere on the page can have changed, and got a new picture above.
+        let is_plain = matches!(data.content, Content::Container)
+            && data.legend.is_none()
+            && !data.css.as_deref().is_some_and(refers);
+        let is_same = new == New::Layout && is_plain && self.has_fragment(&fragment);
+        if is_same && !cfg!(debug_assertions) {
+            return;
+        }
+        let old = self.fragments.nodes.get(&id);
         let (style, content) = match old {
             Some(old) if !repaint => (Arc::clone(&old.style), old.content.clone()),
             _ => {
@@ -392,7 +449,7 @@ impl Emitter<'_, '_> {
                 if captioned {
                     captioned_paint(&mut style);
                 }
-                if self.tree.shares_borders(data) {
+                if self.tree.boxes.shares_borders(data) {
                     // The table draws them, and the backgrounds of the cells stay
                     // inside.
                     let paint = &mut style.box_paint;
@@ -509,26 +566,14 @@ impl Emitter<'_, '_> {
                 (style, content)
             }
         };
-        let children = old.map_or_else(Box::default, |old| old.children.clone());
-        let fragment = Fragment {
-            id,
-            owner,
-            kind,
-            parent: context.parent,
-            containing_block: context.containing,
-            children,
-            border_box: rect,
-            padding,
-            border,
-            margin,
-            first_baseline: baseline.first.map(|baseline| origin.y + baseline),
-            last_baseline: baseline.last.map(|baseline| origin.y + baseline),
-            scrollable_overflow: overflow,
-            scroll,
-            sticky,
-            content,
-            style,
-        };
+        if is_same {
+            let old = old.expect("the same fragment");
+            debug_assert_eq!(old.style, style);
+            return;
+        }
+        fragment.children = old.map_or_else(Box::default, |old| old.children.clone());
+        fragment.style = style;
+        fragment.content = content;
         if repaint {
             self.insert(fragment);
         } else {

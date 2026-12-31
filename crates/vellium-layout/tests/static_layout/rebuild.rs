@@ -19,7 +19,7 @@ use std::{
 
 use vellium_assets::Pack;
 use vellium_layout::StaticDocument;
-use vellium_paint::{ClipShape, Frame, ProjectionCache, PropertyRefs, SelectionPaint};
+use vellium_paint::{ClipShape, Frame, ItemId, ProjectionCache, PropertyRefs, SelectionPaint};
 use vellium_types::{
     DocumentId, NodeId, Point, Rect, Size,
     a11y::accesskit::TreeId,
@@ -699,6 +699,72 @@ const LETTERS: [Declaration; 26] = [
     ("text-indent", "9px"),
     ("width", "90px"),
     ("display", "block"),
+];
+
+/// What a table takes from its cells, rows and row groups, and what those hold.
+const TABLES: [Declaration; 62] = [
+    ("border-collapse", "collapse"),
+    ("border-collapse", "separate"),
+    ("border-spacing", "0"),
+    ("border-spacing", "3px 7px"),
+    ("border", "1px solid red"),
+    ("border", "5px solid blue"),
+    ("border-bottom", "3px double"),
+    ("border", "none"),
+    ("table-layout", "fixed"),
+    ("table-layout", "auto"),
+    ("width", "100%"),
+    ("width", "40%"),
+    ("width", "90px"),
+    ("width", "auto"),
+    ("min-width", "70px"),
+    ("max-width", "50px"),
+    ("height", "44px"),
+    ("height", "90px"),
+    ("height", "50%"),
+    ("height", "auto"),
+    ("vertical-align", "top"),
+    ("vertical-align", "middle"),
+    ("vertical-align", "bottom"),
+    ("vertical-align", "baseline"),
+    ("vertical-align", "baseline"),
+    ("padding", "6px"),
+    ("padding", "0"),
+    ("padding", "3% 5px"),
+    ("background-color", "#fed"),
+    ("background-color", "#def"),
+    ("background-color", "transparent"),
+    ("background", "linear-gradient(red, blue)"),
+    ("outline", "2px solid blue"),
+    ("box-shadow", "1px 2px 30px black"),
+    ("border-radius", "6px"),
+    ("visibility", "hidden"),
+    ("visibility", "visible"),
+    ("opacity", "0.5"),
+    ("opacity", "1"),
+    ("transform", "translate(7px, 60px)"),
+    ("transform", "none"),
+    ("position", "relative"),
+    ("position", "relative"),
+    ("position", "static"),
+    ("position", "sticky"),
+    ("position", "absolute"),
+    ("top", "0"),
+    ("top", "9px"),
+    ("top", "auto"),
+    ("overflow", "auto"),
+    ("overflow", "hidden"),
+    ("overflow", "visible"),
+    ("font-size", "11px"),
+    ("font-size", "24px"),
+    ("line-height", "2"),
+    ("white-space", "nowrap"),
+    ("direction", "rtl"),
+    ("text-align", "right"),
+    ("display", "none"),
+    ("display", "table-cell"),
+    ("display", "block"),
+    ("display", "revert"),
 ];
 
 /// Grids in each other, with the tracks of the outer ones.
@@ -2123,6 +2189,8 @@ struct Paths {
     repainted: usize,
     patched: usize,
     spliced: u64,
+    /// Lists that got segments.
+    segmented: u64,
     /// Updates that laid out fewer boxes than there are.
     partial: usize,
     /// Frames with a scrollbar that a new document would not have, or without
@@ -2382,10 +2450,19 @@ fn picture(side: &Side<'_>, frame: &Frame, size: Size) -> [Vec<String>; 2] {
     let visible = vellium_paint::visible_items(frame, &matrices, viewport, &areas);
     let items = frame.display_list.iter().zip(visible);
     let items = items.filter(|(item, visible)| *visible && shows(item.bounds, item.properties));
+    // The texts that a background is cut to are counted from all that the view did not
+    // leave out, by whole segments.
+    let mut cut_to = HashMap::<_, u32>::new();
     let items = items.map(|(item, _)| {
+        let ItemId(fragment, mut slot) = item.id;
+        if (1 << 30..1 << 31).contains(&slot) {
+            let count = cut_to.entry(fragment).or_default();
+            *count += 1;
+            slot = (1 << 30) + *count;
+        }
         let text = format!(
             "{:?} {:?} {:?} {}",
-            item.id,
+            ItemId(fragment, slot),
             item.bounds,
             item.primitive,
             context(item.properties)
@@ -2667,6 +2744,7 @@ fn compare<'a>(
     let counts = edited.engine.layout_counts();
     paths.frames += 1;
     paths.spliced += counts.stacks_spliced;
+    paths.segmented += counts.stacks_segmented;
     let total = edited.engine.snapshot().0.nodes.len() as u64;
     paths.partial += usize::from(counts.boxes_visited * 2 < total);
 
@@ -2680,11 +2758,16 @@ fn compare<'a>(
         .collect();
     // A stack that has segments keeps them for longer than a new one gets
     // them, and their places round differently.
-    let limit = if model
-        .nodes
-        .values()
-        .any(|node| node.children.len() + node.assigned.len() >= 64)
-    {
+    // The rows of a table are one stack where the row groups have no box.
+    let rows_in = |name: &u32| {
+        let rows = model.nodes[name].children.iter();
+        rows.filter(|name| matches!(model.nodes[name].kind, Kind::Element("tr")))
+            .count()
+    };
+    let limit = if model.nodes.values().any(|node| {
+        let rows: usize = node.children.iter().map(rows_in).sum();
+        node.children.len() + node.assigned.len() + rows >= 64
+    }) {
         1.0 / 32.0
     } else {
         0.0
@@ -2833,6 +2916,8 @@ struct Author<'a> {
     lines: bool,
     /// Whether most styles are those of anchors and what is beside them.
     anchors: bool,
+    /// Whether the page has tables with many rows, which most edits go to.
+    tables: bool,
     /// Whether the page has some of everything.
     joined: bool,
     /// Whether the page has inputs whose parts are in shadow trees.
@@ -2859,6 +2944,7 @@ enum Most {
     TopLayer,
     Lines,
     Anchors,
+    Tables,
     Joined,
     Controls,
     Seams,
@@ -2988,6 +3074,8 @@ impl Author<'_> {
             self.random.pick(&LISTS)
         } else if self.anchors && self.random.below(3) != 0 {
             self.random.pick(&ANCHORS)
+        } else if self.tables && self.random.below(3) != 0 {
+            self.random.pick(&TABLES)
         } else if self.texts && self.random.below(3) != 0 {
             self.random.pick(&TEXTS)
         } else if self.lines && self.random.below(4) != 0 {
@@ -3591,7 +3679,18 @@ impl Author<'_> {
                 self.push(Op::Insert(stack, block, 0));
             }
         }
-        for _ in 0..4 + self.random.below(22) {
+        if self.tables {
+            let count = [170, 40, 12, 5][self.random.below(4)];
+            self.table(count);
+            if self.random.below(3) == 0 {
+                self.table(4);
+            }
+        }
+        if self.tables && self.seams {
+            self.fill_cells();
+        }
+        let few = self.tables && !self.seams;
+        for _ in 0..4 + self.random.below(if few { 6 } else { 22 }) {
             let (node, parent) = (self.create(), self.parent());
             self.push(Op::Insert(parent, node, 0));
         }
@@ -3615,6 +3714,163 @@ impl Author<'_> {
             self.shadow();
         }
         self.push(Op::Frame(true, true));
+    }
+
+    fn table(&mut self, rows: usize) {
+        let table = self.element_in(0, "table");
+        self.push(Op::Insert(super::BODY, table, 0));
+        let columns = 1 + self.random.below(3);
+        let mut group = table;
+        for row in 0..rows {
+            if row == 0 && self.random.below(4) != 0 || self.random.below(rows.max(30)) == 0 {
+                let tag = self.random.pick(&["tbody", "tbody", "thead", "tfoot"]);
+                group = self.element_in(table, tag);
+            }
+            let row = self.row(columns);
+            self.push(Op::Insert(group, row, 0));
+        }
+    }
+
+    /// Puts boxes that have more to them than a style into some cells, and makes some
+    /// cells such boxes.
+    fn fill_cells(&mut self) {
+        let mut cells = self.model.all();
+        cells.retain(|name| matches!(self.model.nodes[name].kind, Kind::Element("td")));
+        // A new document would open several in another order.
+        let mut opens = true;
+        for _ in 0..12 {
+            let cell = self.random.pick(&cells);
+            let inside = match self.random.below(8) {
+                0 => {
+                    let item = self.element_in(0, "li");
+                    self.words_in(item);
+                    item
+                }
+                1 => {
+                    let list = self.element_in(0, "ol");
+                    for _ in 0..=self.random.below(3) {
+                        let item = self.element_in(list, "li");
+                        self.words_in(item);
+                    }
+                    list
+                }
+                2 | 3 => {
+                    let fieldset = self.element_in(0, "fieldset");
+                    let legend = self.element_in(fieldset, "legend");
+                    self.words_in(legend);
+                    self.words_in(fieldset);
+                    fieldset
+                }
+                4 => self.select(),
+                5 => {
+                    let popover = self.element_in(0, "div");
+                    self.words_in(popover);
+                    self.push(Op::Attribute(popover, "popover", Some(String::new())));
+                    if self.random.below(3) == 0 && std::mem::take(&mut opens) {
+                        self.push(Op::State(popover, true, ElementState::POPOVER_OPEN));
+                    }
+                    popover
+                }
+                6 => self.anchored(),
+                _ => {
+                    let styles = [
+                        ("display", "list-item"),
+                        ("anchor-name", "--a"),
+                        ("mask-image", "linear-gradient(black, transparent)"),
+                        ("max-width", "min-content"),
+                        ("min-height", "max-content"),
+                    ];
+                    let (name, value) = self.random.pick(&styles);
+                    let part = self
+                        .random
+                        .pick(&[Some(cell), self.model.nodes[&cell].parent]);
+                    self.push(Op::Style(part.unwrap_or(cell), name, value));
+                    continue;
+                }
+            };
+            self.push(Op::Insert(cell, inside, 0));
+        }
+    }
+
+    fn row(&mut self, columns: usize) -> u32 {
+        let name = self.name();
+        self.push(Op::Element(name, "tr"));
+        if self.random.below(3) == 0 {
+            let classes = self.classes();
+            self.push(Op::Attribute(name, "class", Some(classes)));
+        }
+        for _ in 0..columns {
+            let cell = self.name();
+            self.push(Op::Element(cell, "td"));
+            self.push(Op::Insert(name, cell, 0));
+            if self.random.below(4) != 0 {
+                self.words_in(cell);
+            }
+        }
+        name
+    }
+
+    /// An edit in a table, in one row or in several.
+    fn table_edit(&mut self) {
+        let of = |author: &Self, tags: &[&str]| {
+            let mut found = author.model.all();
+            found.retain(
+                |name| matches!(author.model.nodes[name].kind, Kind::Element(tag) if tags.contains(&tag)),
+            );
+            found
+        };
+        let (cells, rows) = (of(self, &["td"]), of(self, &["tr"]));
+        if cells.is_empty() || rows.is_empty() {
+            return;
+        }
+        let many = 1 + self.random.below(3) * self.random.below(12);
+        let kind = self.random.below(10);
+        for _ in 0..many {
+            let (cell, row) = (self.random.pick(&cells), self.random.pick(&rows));
+            match kind {
+                0..=2 => {
+                    let texts = self.model.nodes[&cell].children.iter().copied();
+                    let is_text = |name: &u32| matches!(self.model.nodes[name].kind, Kind::Text(_));
+                    match texts.clone().find(is_text) {
+                        Some(text) => {
+                            let words = self.words();
+                            self.push(Op::SetText(text, words));
+                        }
+                        None => self.words_in(cell),
+                    }
+                }
+                3 => {
+                    let node = self.create();
+                    self.push(Op::Insert(cell, node, 0));
+                }
+                4 | 5 => {
+                    let part = of(self, &["td", "td", "tr", "tbody", "thead", "table"]);
+                    let part = self.random.pick(&part);
+                    let part = self.random.pick(&[cell, cell, row, part]);
+                    let (name, value) = self.random.pick(&TABLES);
+                    let value = if self.random.below(4) == 0 { "" } else { value };
+                    self.push(Op::Style(part, name, value));
+                }
+                6 => {
+                    let part = self.random.pick(&[cell, row]);
+                    let classes = self.classes();
+                    self.push(Op::Attribute(part, "class", Some(classes)));
+                }
+                7 => {
+                    let parent = self.model.nodes[&row].parent.unwrap_or(super::BODY);
+                    let columns = 1 + self.random.below(3);
+                    let new = self.row(columns);
+                    self.push(Op::Insert(parent, new, row));
+                }
+                8 => self.push(Op::Remove(row)),
+                _ => {
+                    let other = self.random.pick(&rows);
+                    if let Some(parent) = self.model.nodes[&other].parent {
+                        self.push(Op::Insert(parent, row, other));
+                    }
+                }
+            }
+        }
     }
 
     /// Puts an element in the top layer in place of the one there, takes that
@@ -3763,6 +4019,10 @@ impl Author<'_> {
             self.select_edit();
         } else if self.joined && self.random.below(4) == 0 {
             self.joined_edit();
+            return;
+        }
+        if self.tables && self.random.below(if self.seams { 2 } else { 4 }) != 0 {
+            self.table_edit();
             return;
         }
         let element = self.element();
@@ -3985,6 +4245,7 @@ fn write(pack: &Pack, seed: u64, most: Most) -> Vec<Op> {
         lines: most == Most::Lines,
         anchors: most == Most::Anchors,
         joined: matches!(most, Most::Joined | Most::Seams),
+        tables: most == Most::Tables || most == Most::Seams && seed % 3 == 1,
         seams: most == Most::Seams,
         controls: most == Most::Controls,
         selects: most == Most::Selects,
@@ -4164,6 +4425,7 @@ fn run_seeds(variable: &str, usual: &str, most: Most, overlay: bool) {
         frames,
         partial,
         spliced,
+        segmented,
         repainted,
         patched,
         kept_bars: _,
@@ -4175,6 +4437,7 @@ fn run_seeds(variable: &str, usual: &str, most: Most, overlay: bool) {
     let ran = partial > enough
         && other_bars * 20 < frames
         && (most != Most::Usual || spliced > 0)
+        && (most != Most::Tables || segmented > 0)
         && repainted > 5
         && patched > 5;
     assert!(ran || !is_usual, "{paths:?}");
@@ -4218,6 +4481,11 @@ fn list_edits_give_what_a_new_document_gives() {
 #[test]
 fn anchor_edits_give_what_a_new_document_gives() {
     run_seeds("VELLIUM_ANCHOR_SEEDS", "0..6", Most::Anchors, false);
+}
+
+#[test]
+fn table_edits_give_what_a_new_document_gives() {
+    run_seeds("VELLIUM_TABLE_SEEDS", "0..8", Most::Tables, false);
 }
 
 #[test]
@@ -4873,6 +5141,240 @@ fn a_box_that_is_moved_keeps_a_scrollbar_with_nothing_to_scroll() {
         Op::Insert(103, 105, 0),
         Op::Frame(true, true),
         Op::SetText(102, "a".into()),
+        Op::Frame(true, true),
+    ]);
+    check_edits(&ops);
+}
+
+/// A table in a line reaches as far as what is in its cells without their transforms.
+#[test]
+fn transforms_that_go_leave_no_reach_around_a_table_in_a_line() {
+    let turned = vec![("transform", "rotate(9deg)")];
+    let mut ops = vec![Op::Rule(1, 1, "", "div".into(), turned)];
+    for (name, parent, tag) in [
+        (102, super::BODY, "span"),
+        (105, 102, "tr"),
+        (106, 105, "div"),
+    ] {
+        ops.extend([Op::Element(name, tag), Op::Insert(parent, name, 0)]);
+    }
+    ops.extend(block(111, "div", 106, "a"));
+    ops.extend([
+        Op::Frame(true, true),
+        Op::DropRule(1, 0),
+        Op::Frame(true, true),
+    ]);
+    check_edits(&ops);
+}
+
+/// A box knows which of those in it reach further with their transforms, and a new line
+/// can be one of them.
+#[test]
+fn a_line_that_takes_the_place_of_another_reaches_as_far() {
+    check_edits(&[
+        Op::Rule(1, 1, "", ":nth-child(2n + 1)".into(), vec![("scale", "2")]),
+        Op::Element(102, "div"),
+        Op::Insert(super::BODY, 102, 0),
+        Op::Element(104, "b"),
+        Op::Insert(102, 104, 0),
+        Op::Element(106, "tbody"),
+        Op::Insert(104, 106, 0),
+        Op::Frame(true, true),
+        Op::Element(111, "div"),
+        Op::Text(112, "a".into()),
+        Op::Insert(111, 112, 0),
+        Op::Insert(106, 111, 0),
+        Op::Frame(true, true),
+    ]);
+}
+
+/// A table with one cell in each row, and the text of each row in the node after it.
+fn long_table(rows: u32) -> Vec<Op> {
+    let mut ops = Vec::from([
+        Op::Element(100, "table"),
+        Op::Insert(super::BODY, 100, 0),
+        Op::Element(101, "tbody"),
+        Op::Insert(100, 101, 0),
+    ]);
+    for row in 0..rows {
+        let name = 200 + row * 4;
+        ops.extend([Op::Element(name, "tr"), Op::Insert(101, name, 0)]);
+        ops.extend(block(name + 1, "td", name, "a"));
+    }
+    ops
+}
+
+/// The row at the end shows a box further down, which goes with the row as others
+/// before it get higher.
+#[test]
+fn a_transform_in_a_row_moves_with_it() {
+    let mut ops = long_table(200);
+    let last = 200 + 199 * 4;
+    ops.extend(block(150, "div", last + 1, "b"));
+    ops.extend([
+        Op::Style(150, "transform", "translate(7px, 60px)"),
+        Op::Style(100, "width", "300px"),
+        Op::Frame(true, true),
+        Op::Style(last - 7, "font-size", "40px"),
+        Op::Frame(true, true),
+        Op::Remove(last - 12),
+        Op::Frame(true, true),
+    ]);
+    check_edits(&ops);
+}
+
+/// Boxes with a marker, a legend, a mask, an anchor or a place in the top layer are not
+/// filled again in place, also in the rows that stay.
+#[test]
+fn boxes_with_more_to_them_follow_edits_in_a_long_table() {
+    let mut ops = long_table(200);
+    let cell = |row: u32| 201 + row * 4;
+    ops.push(Op::Style(100, "width", "400px"));
+    let boxes: [(&'static str, &[Declaration]); 8] = [
+        ("li", &[]),
+        (
+            "li",
+            &[
+                ("list-style-type", "decimal"),
+                ("display", "flow-root list-item"),
+            ],
+        ),
+        ("fieldset", &[]),
+        (
+            "div",
+            &[("mask-image", "linear-gradient(black, transparent)")],
+        ),
+        ("div", &[("anchor-name", "--a")]),
+        ("div", &[("min-height", "max-content"), ("height", "3px")]),
+        (
+            "div",
+            &[("-webkit-line-clamp", "1"), ("display", "-webkit-box")],
+        ),
+        (
+            "div",
+            &[("display", "grid"), ("grid-template-rows", "subgrid")],
+        ),
+    ];
+    let mut names = Vec::new();
+    for (row, (tag, styles)) in (0..).zip(boxes) {
+        let name = 2000 + row * 10;
+        ops.extend(block(name, tag, cell(row * 20 + 3), "one two three"));
+        let styles = styles.iter();
+        ops.extend(styles.map(|&(property, value)| Op::Style(name, property, value)));
+        if tag == "fieldset" {
+            ops.extend(block(name + 2, "legend", name, "legend"));
+        }
+        names.push(name);
+    }
+    let beside = 3000;
+    ops.extend(block(beside, "div", cell(83), "beside"));
+    ops.extend([
+        Op::Style(beside, "position", "absolute"),
+        Op::Style(beside, "position-anchor", "--a"),
+        Op::Style(beside, "position-area", "bottom"),
+        Op::Frame(true, true),
+    ]);
+    let long = "words ".repeat(30);
+    for &name in &names {
+        for text in [long.as_str(), "", "short"] {
+            ops.extend([Op::SetText(name + 1, text.into()), Op::Frame(true, true)]);
+        }
+        ops.extend(block(name + 6, "p", name, "more"));
+        ops.push(Op::Frame(true, true));
+        ops.extend([Op::Remove(name + 1), Op::Frame(true, true)]);
+    }
+    let fieldset = names[2];
+    ops.extend([
+        Op::SetText(fieldset + 3, long.clone()),
+        Op::Frame(true, true),
+        Op::Remove(fieldset + 2),
+        Op::Frame(true, true),
+        Op::Remove(200),
+        Op::Insert(101, 200, 0),
+        Op::Frame(true, true),
+    ]);
+    check_edits(&ops);
+}
+
+/// The cell moves its text down as another one in the row gets higher.
+#[test]
+fn a_box_stays_beside_an_anchor_that_its_cell_moves() {
+    for rows in [3, 200] {
+        let mut ops = long_table(rows);
+        ops.extend(block(150, "td", 200, "b"));
+        ops.extend(block(160, "div", 201, "anchor"));
+        ops.extend(block(170, "div", super::BODY, "beside"));
+        ops.extend([
+            Op::Style(160, "anchor-name", "--a"),
+            Op::Style(170, "position", "absolute"),
+            Op::Style(170, "position-anchor", "--a"),
+            Op::Style(170, "top", "anchor(bottom)"),
+            Op::Frame(true, true),
+        ]);
+        for height in ["90px", "190px", "", "60px"] {
+            ops.extend([Op::Style(150, "height", height), Op::Frame(true, true)]);
+        }
+        check_edits(&ops);
+    }
+}
+
+/// A row whose cell has a box in the top layer stands apart from the others.
+#[test]
+fn a_popover_in_a_long_table_leaves_the_other_rows() {
+    let mut ops = long_table(200);
+    ops.extend(block(150, "div", 201 + 90 * 4, "popover"));
+    ops.extend([
+        Op::Attribute(150, "popover", Some(String::new())),
+        Op::Frame(true, true),
+    ]);
+    for open in [true, false, true] {
+        ops.extend([
+            Op::State(150, open, ElementState::POPOVER_OPEN),
+            Op::Frame(true, true),
+            Op::SetText(202 + 80 * 4, "a b c".into()),
+            Op::SetText(151, "other".into()),
+            Op::Frame(true, true),
+            Op::Remove(200 + 70 * 4),
+            Op::Frame(true, true),
+            Op::Insert(101, 200 + 70 * 4, 200 + 90 * 4),
+            Op::Frame(true, true),
+        ]);
+    }
+    check_edits(&ops);
+}
+
+/// The table is not built again for them.
+#[test]
+fn children_of_a_box_among_the_rows_are_no_rows() {
+    let mut ops = long_table(3);
+    ops.extend([
+        Op::Element(150, "div"),
+        Op::Insert(100, 150, 0),
+        Op::Frame(true, true),
+    ]);
+    for name in (300..700).step_by(4) {
+        ops.extend(block(name, "div", 150, "b"));
+    }
+    ops.push(Op::Frame(true, true));
+    check_edits(&ops);
+}
+
+/// A legend is not among what the fieldset lays out as its other contents.
+#[test]
+fn a_legend_reaches_as_far_as_what_moves_in_it() {
+    let mut ops = Vec::new();
+    for (name, parent, tag) in [
+        (102, super::BODY, "fieldset"),
+        (112, 102, "legend"),
+        (118, 112, "td"),
+    ] {
+        ops.extend([Op::Element(name, tag), Op::Insert(parent, name, 0)]);
+    }
+    let turned = "rotateX(-40deg) translateZ(150px)";
+    ops.extend([Op::Style(118, "transform", turned), Op::Frame(true, true)]);
+    ops.extend([
+        Op::Element(124, "div"),
+        Op::Insert(118, 124, 0),
         Op::Frame(true, true),
     ]);
     check_edits(&ops);

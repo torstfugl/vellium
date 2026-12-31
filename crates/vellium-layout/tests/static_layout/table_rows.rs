@@ -13,7 +13,9 @@ use vellium_types::{
     render::{ResourceMessage, resource_channel},
 };
 
-use super::{BODY, Fixture, editor::Edits, query_tests::input, transform_overflow_tests::sizes};
+use super::{
+    BODY, Fixture, HTML, editor::Edits, query_tests::input, transform_overflow_tests::sizes,
+};
 
 const CSS: &str = "body { margin: 0 } table { border-spacing: 4px }
     td, th { width: 20px; height: 10px; padding: 0 }
@@ -430,7 +432,7 @@ fn will_change_keeps_what_is_behind_a_box_in_front_of_its_background() {
     }
 }
 
-/// As in Chromium.
+/// As in Chromium, whether or not each row has a box.
 #[test]
 fn keywords_do_not_limit_the_width_of_cells() {
     let pack = Fixture::new("body { margin: 0 } table { border-spacing: 0 }").pack();
@@ -455,4 +457,26 @@ fn keywords_do_not_limit_the_width_of_cells() {
         }
     }
     assert_eq!(widths, [[60.0, widths[0][1]]; 8]);
+}
+
+/// The rows in the groups of a long table still count for what the page scrolls once a
+/// transform has it added up again.
+#[test]
+fn a_transform_in_a_long_table_leaves_what_the_other_rows_reach() {
+    let pack = Fixture::new(CSS).pack();
+    for count in [100, 200, 900] {
+        let mut page = Page::new(&pack, "", &[("", &vec![("", &["", ""][..]); count])]);
+        let wide = page.edits.element(page.cells[20], "div", &[]);
+        page.edits
+            .attribute(wide, "style", "width: 1500px; height: 5px");
+        page.edits.flush(&mut [&mut page.engine]);
+        let before = sizes(&mut page.engine, &input(), HTML)[0];
+        assert!(before > 1500, "{before}");
+        page.style(page.cells[99], "transform: translate(1px, 0)");
+        assert_eq!(
+            sizes(&mut page.engine, &input(), HTML)[0],
+            before,
+            "{count} rows"
+        );
+    }
 }

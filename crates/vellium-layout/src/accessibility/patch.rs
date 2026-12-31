@@ -489,6 +489,26 @@ impl Projection {
         }
         if !rebuilt.is_empty() || !self.removed.is_empty() {
             moved.elements.extend(&self.over_blocks);
+        } else {
+            // It is as wide as the box around the blocks.
+            let is_wider = |inline: &&NodeId| {
+                let document = geometry.document;
+                let up = |&node: &NodeId| document.flat_parent(node);
+                let has_box = |node: &NodeId| {
+                    let css = document.computed_style(*node);
+                    !geometry.is_inline_box(*node)
+                        && css.is_some_and(|css| !css.get_display().is_contents())
+                };
+                let mut around = std::iter::successors(up(inline), up).filter(has_box);
+                let mut boxes = around
+                    .next()
+                    .into_iter()
+                    .flat_map(|node| geometry.boxes(node));
+                boxes.any(|fragment| changed.contains(&fragment.id))
+            };
+            moved
+                .elements
+                .extend(self.over_blocks.iter().filter(is_wider));
         }
         for (&inline, cover) in &mut self.covers {
             if changed.contains(&cover.around) {

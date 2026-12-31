@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 pub(crate) mod effects;
-pub(crate) use effects::{animated_value, groups_inline};
+pub(crate) use effects::{animated_value, groups_inline, is_masked};
 mod masks;
 pub(crate) mod shapes;
 
@@ -881,6 +881,12 @@ pub(crate) fn cell_area(rect: vellium_types::Rect, css: &ComputedValues) -> Opti
         rect,
         radii: (radii != <[Position2D; 4]>::default()).then(|| Box::new(radii)),
     })
+}
+
+/// Whether boxes with these styles have the same corners.
+pub(crate) fn same_corners(a: &ComputedValues, b: &ComputedValues) -> bool {
+    let (a, b) = (a.get_border(), b.get_border());
+    std::ptr::eq(a, b) || radii(a) == radii(b)
 }
 
 /// Whether a table row or row group needs a box of its own for what this style

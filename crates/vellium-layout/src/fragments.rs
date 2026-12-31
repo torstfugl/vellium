@@ -44,6 +44,7 @@ mod lines;
 mod recolor;
 mod referred;
 mod text_line;
+use boxes::New;
 pub(crate) use lines::Placed;
 
 type IdKey = (NodeId, u8);
@@ -555,10 +556,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 ..old
             } == context
         });
-        let stale = emission.stale
+        let outdated = emission.outdated
+            || emission.recolored
             || old.is_none_or(|old| {
                 old.flex_or_grid_item != context.flex_or_grid_item || old.atomic != context.atomic
-            })
+            });
+        let stale = emission.stale
+            || outdated && !emission.recolored
             // Their art is drawn at an absolute position.
             || moved && matches!(node.content, Content::Control(_))
             || emission.recolored
@@ -591,7 +595,12 @@ impl<'a, 'b> Emitter<'a, 'b> {
             },
         );
         if stale || moved || !same_context || sticky || reached {
-            self.emit_box(id, fragment, origin, context, stale);
+            let new = match (stale, outdated) {
+                (false, _) => New::Place,
+                (true, false) => New::Layout,
+                (true, true) => New::All,
+            };
+            self.emit_box(id, fragment, origin, context, new);
         } else if recolored {
             self.recolor_box(id, fragment, origin, context);
         }
@@ -632,19 +641,38 @@ impl<'a, 'b> Emitter<'a, 'b> {
         };
         let mut children = Vec::new();
         if let Some(stack) = &self.tree[id].stack {
+            // The table contains the rows in a row group.
+            let block = match self.tree[id].content {
+                Content::Part(_) => data.containing_block.unwrap_or(fragment),
+                _ => fragment,
+            };
             // The segments' items keep their places in their groups, so only
             // the segments that changed are gone into.
-            let top = stack.top.clone();
-            for child in self.tree.split_children(id).0.to_vec() {
-                children.push(self.visit(child, around));
-            }
-            for item in top {
+            let all = self.tree.split_children(id).0.iter().chain(&stack.top);
+            let all: Vec<Id> = all.copied().collect();
+            let changed = below.map(|below| {
+                // It can still name a segment that is gone.
+                let is_below = |&child: &Id| {
+                    let boxes = &self.tree.boxes;
+                    boxes.get(child).is_some() && boxes.layout_parent(child) == Some(id)
+                };
+                below.into_iter().filter(is_below).collect::<Vec<_>>()
+            });
+            for &item in changed.as_ref().unwrap_or(&all) {
                 match self.tree[item].content {
                     Content::Segment(_) => {
-                        children.push(self.visit_group(item, around, fragment));
+                        self.visit_group(item, around, block);
                     }
-                    Content::Inline(_) => self.visit_lines(item, around, &mut children),
-                    _ => children.push(self.visit(item, around)),
+                    Content::Inline(_) => self.visit_lines(item, around, &mut Vec::new()),
+                    _ => {
+                        self.visit(item, around);
+                    }
+                }
+            }
+            for item in all {
+                match &self.tree[item].content {
+                    Content::Inline(inline) => children.extend(&inline.tops),
+                    _ => children.extend(self.tree[item].emission.fragment),
                 }
             }
             if *self.fragments.nodes[&fragment].children != *children {
@@ -714,7 +742,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     /// Visits a segment, whose group fragment places its items, and returns
-    /// the group. `block` is the stack's fragment.
+    /// the group. `block` is the fragment that contains them.
     fn visit_group(&mut self, id: Id, around: Around, block: FragmentId) -> FragmentId {
         self.tree.counts.boxes_visited += 1;
         let parent = around.fragment.expect("a fragment around a segment");

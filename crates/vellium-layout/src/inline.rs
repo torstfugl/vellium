@@ -1,10 +1,5 @@
 // SPDX-License-Identifier: MIT
-use std::{
-    collections::{BTreeMap, HashMap},
-    ops::Range,
-    rc::Rc,
-    sync::Arc,
-};
+use std::{collections::BTreeMap, ops::Range, rc::Rc, sync::Arc};
 
 use parley::{AlignmentOptions, InlineBox, InlineBoxKind, Layout as TextLayout, VerticalAlign};
 use style::{
@@ -19,6 +14,8 @@ use taffy::{
 };
 use vellium_text::{EditText, Fonts, TextBrush, TextPositions, WrapStyle};
 use vellium_types::{NodeId, fragment::TextRange};
+
+use rustc_hash::FxHashMap;
 
 use crate::{
     Css, Id, beside,
@@ -304,11 +301,11 @@ pub(crate) struct Inline {
 #[derive(Debug, Default)]
 struct Lookup {
     /// The elements with text in a relative inline box, with the innermost.
-    in_relative: HashMap<NodeId, usize>,
+    in_relative: FxHashMap<NodeId, usize>,
     /// The relative inline boxes by their elements.
-    owned: HashMap<NodeId, usize>,
+    owned: FxHashMap<NodeId, usize>,
     /// Where the boxes are in `objects`.
-    places: HashMap<Id, usize>,
+    places: FxHashMap<Id, usize>,
 }
 
 fn unsized_object(id: Id, kind: InlineBoxKind, index: usize) -> InlineBox {
@@ -582,11 +579,11 @@ impl OverflowMarker {
 
 #[derive(Debug, Default)]
 pub(crate) struct LineCache {
-    entries: HashMap<NodeId, CachedLines>,
+    entries: FxHashMap<NodeId, CachedLines>,
     shapes: ShapingCache,
     styles: RunStyles,
     /// The ascent and descent of the inline boxes with a style.
-    pub(crate) struts: HashMap<*const style::properties::ComputedValues, Strut>,
+    pub(crate) struts: FxHashMap<*const style::properties::ComputedValues, Strut>,
 }
 
 /// The most computed styles to keep something for from layout to layout. Past
@@ -2528,7 +2525,7 @@ impl BoxTree<'_> {
             }
             let mut boxes_reach = self.reach(id, basis);
             let mut in_relatives = BTreeMap::<usize, Vec<_>>::new();
-            let mut layouts: HashMap<_, _> = objects
+            let mut layouts: FxHashMap<_, _> = objects
                 .into_iter()
                 .zip(&inline.objects)
                 .map(|((object, layout, candidates, correction), source)| {
