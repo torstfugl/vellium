@@ -299,6 +299,17 @@ pub trait DocumentEngine {
         false
     }
 
+    /// Gives a custom property a type, for `CSS.registerProperty`.
+    fn register_property(
+        &mut self,
+        _name: &str,
+        _syntax: &str,
+        _inherits: bool,
+        _initial: Option<&str>,
+    ) -> Result<(), RegistrationError> {
+        Ok(())
+    }
+
     /// Drain image resource completions keyed by the committed src generation.
     fn take_image_events(&mut self) -> Vec<ImageEvent> {
         Vec::new()
@@ -832,6 +843,18 @@ pub enum QueryValue {
     CaretMove(Option<MovedCaret>),
     HitSelection(Option<HitSelection>),
     Void,
+}
+
+/// Why a custom property was not registered. vellium-dom's `css-namespace.ts` has
+/// the messages by these numbers.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RegistrationError {
+    Name = 1,
+    Registered,
+    Syntax,
+    NoInitialValue,
+    InitialValue,
+    DependentInitialValue,
 }
 
 /// How deep the HTML parser nests elements, as in Chromium. An element that

@@ -13,7 +13,7 @@ import { AtomKind, ElementState, FocusFlags, Journal, NO_STRING, NodeType, Opcod
 import type { JournalAtom } from "./journal.js";
 import {
   CompositionEvent, createLegacyEvent, CustomEvent, defaultPassive, dispatchTrustedEvent, DOMException,
-  ErrorEvent, PromiseRejectionEvent, Event, eventActivation, EventTarget, eventParent, FocusEvent, InputEvent, installShadowTrees, installDocumentWindow,
+  ErrorEvent, BeforeUnloadEvent, PromiseRejectionEvent, Event, eventActivation, EventTarget, eventParent, FocusEvent, InputEvent, installShadowTrees, installDocumentWindow,
   KeyboardEvent, listenerFlagsChanged, MouseEvent, nodeTarget, observeListenerFlags, PointerEvent, ProgressEvent, retarget, SubmitEvent, ToggleEvent, UIEvent,
   WheelEvent, Window,
 } from "./events.js";
@@ -133,6 +133,7 @@ type Views = {
   childNodes?: NodeList<Node>;
   children?: HTMLCollection<Element>;
   classList?: DOMTokenList;
+  part?: DOMTokenList;
   style?: CSSStyleDeclaration;
   dataset?: Record<string, string>;
   attributes?: NamedNodeMap;
@@ -1810,6 +1811,13 @@ export class Element extends ParentNode {
   // [PutForwards=value]
   set classList(value: string) { this.classList.value = value; }
 
+  get part(): DOMTokenList {
+    return viewsOf(this).part ??= new DOMTokenList({
+      read: () => this.getAttributeNS(null, "part"), write: value => this.setAttribute("part", value),
+    });
+  }
+  set part(value: string) { this.part.value = value; }
+
   get dataset(): Record<string, string> {
     return viewsOf(this).dataset ??= dataset({
       names: () => [...this.attributes].filter(({ name, namespaceURI }) =>
@@ -3057,6 +3065,17 @@ export class HTMLElement extends Element {
   }
 
   set draggable(value: boolean) { this.setAttribute("draggable", String(Boolean(value))); }
+
+  /** What the nearest element that says something says. Nothing checks spelling, so no more than that. */
+  get spellcheck(): boolean {
+    for (let element: Element | null = this; element !== null; element = element.parentElement) {
+      const value = element.getAttribute("spellcheck")?.toLowerCase();
+      if (value === "false") return false;
+      if (value === "true" || value === "") return true;
+    }
+    return true;
+  }
+  set spellcheck(value: boolean) { this.setAttribute("spellcheck", String(Boolean(value))); }
 
   click(): void {
     if (disabledControl(this) || clicking.has(this)) return;
@@ -6355,6 +6374,20 @@ export class Document extends ParentNode {
   get scripts(): HTMLCollection<HTMLScriptElement> {
     return byTagNS(this, HTML_NAMESPACE, "script") as HTMLCollection<HTMLScriptElement>;
   }
+  get images(): HTMLCollection<HTMLImageElement> {
+    return byTagNS(this, HTML_NAMESPACE, "img") as HTMLCollection<HTMLImageElement>;
+  }
+  get forms(): HTMLCollection<HTMLFormElement> {
+    return byTagNS(this, HTML_NAMESPACE, "form") as HTMLCollection<HTMLFormElement>;
+  }
+  get links(): HTMLCollection<HTMLElement> {
+    const isLink = (element: Element) => element.namespaceURI === HTML_NAMESPACE && ["a", "area"].includes(element.localName) && element.hasAttribute("href");
+    return collection(this, "links", isLink, ["a", "area"]) as HTMLCollection<HTMLElement>;
+  }
+  get anchors(): HTMLCollection<HTMLAnchorElement> {
+    const isAnchor = (element: Element) => implementsNode(element, HTMLAnchorElement) && element.hasAttribute("name");
+    return collection(this, "anchors", isAnchor, ["a"]) as HTMLCollection<HTMLAnchorElement>;
+  }
 
   #titleElement(): Element | undefined {
     for (const node of knownDescendants(this)) {
@@ -7776,7 +7809,7 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
   const interfaces = {
     Window: windowType, Node, Element, CharacterData, Text, Comment, DocumentFragment,
     Document, XMLDocument, DOMParser, XMLSerializer, DocumentType, Attr, NamedNodeMap, EventTarget, Event, UIEvent, CompositionEvent, CustomEvent, FocusEvent, MouseEvent, KeyboardEvent,
-    PointerEvent, WheelEvent, InputEvent, SubmitEvent, ToggleEvent, ErrorEvent, PromiseRejectionEvent, ProgressEvent,
+    PointerEvent, WheelEvent, InputEvent, SubmitEvent, ToggleEvent, ErrorEvent, PromiseRejectionEvent, BeforeUnloadEvent, ProgressEvent,
     CSSStyleSheet, CSSRule, CSSGroupingRule, CSSConditionRule, CSSContainerRule, CSSLayerBlockRule, CSSLayerStatementRule, CSSMediaRule, CSSSupportsRule, MediaList,
     CSSCounterStyleRule, CSSImportRule, CSSKeyframeRule, CSSKeyframesRule, CSSNamespaceRule, CSSNestedDeclarations, CSSPropertyRule,
     CSSScopeRule, CSSStartingStyleRule,
@@ -8490,6 +8523,9 @@ export function installDocumentBindings(global: Record<PropertyKey, unknown>, do
   });
   mixParentNode();
   method(Element.prototype, "matches", function matches(this: Element, selector: string) {
+    return select(this, selector, "match");
+  });
+  method(Element.prototype, "webkitMatchesSelector", function webkitMatchesSelector(this: Element, selector: string) {
     return select(this, selector, "match");
   });
   method(Element.prototype, "closest", function closest(this: Element, selector: string) {

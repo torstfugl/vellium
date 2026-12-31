@@ -40,6 +40,7 @@ impl StorageAreas {
 #[derive(Default, Debug)]
 pub(crate) struct OriginStorage {
     pub(crate) idb: crate::idb_coordinator::Coordinator,
+    pub(crate) locks: crate::locks::Locks,
     pub(crate) entries: Entries,
     pub(crate) databases: HashMap<Vec<u16>, (u32, Option<Vec<u8>>)>,
 }
@@ -298,6 +299,30 @@ impl Storage {
         } else {
             self.database_file(&name)
         }
+    }
+
+    /// The files of the databases, as names do not lead back from those of files.
+    fn database_files(&self) -> io::Result<Vec<fs::DirEntry>> {
+        let entries = match fs::read_dir(&self.0.root) {
+            Ok(entries) => entries.collect::<io::Result<Vec<_>>>()?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(error) => return Err(error),
+        };
+        let is_database = |entry: &fs::DirEntry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with("idb-") && !name.ends_with(".pending")
+        };
+        Ok(entries.into_iter().filter(is_database).collect())
+    }
+
+    /// How many bytes the files of this origin take.
+    pub(crate) fn usage(&self) -> u64 {
+        let databases = self.database_files().unwrap_or_default().into_iter();
+        let databases = databases.map(|file| file.metadata());
+        let local = fs::metadata(self.0.root.join("local-storage.json"));
+        let sizes = databases.chain([local]).flatten();
+        sizes.map(|file| file.len()).sum()
     }
 
     fn database_file(&self, name: &str) -> io::Result<(u32, Option<Vec<u8>>)> {

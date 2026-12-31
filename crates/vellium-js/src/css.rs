@@ -17,6 +17,8 @@ pub(crate) fn install(scope: &mut PinScope<'_, '_>, host: Local<'_, Object>) -> 
     set(scope, host, "cssParseRule", parse.into())?;
     let css_supports = Function::new(scope, supports)?;
     set(scope, host, "cssSupports", css_supports.into())?;
+    let register = Function::new(scope, register_property)?;
+    set(scope, host, "cssRegisterProperty", register.into())?;
     let imported = Function::new(scope, imported_rules)?;
     set(scope, host, "cssImportedRules", imported.into())?;
     let missing = Function::new(scope, missing_imports)?;
@@ -85,6 +87,27 @@ fn supports(
     };
     let supported = with_bridge(scope, |bridge| bridge.engine.css_supports(&condition));
     result.set(v8::Boolean::new(scope, supported).into());
+}
+
+/// `(name, syntax, inherits, initialValue?)`. The answer is 0, or the number of
+/// what is wrong with it.
+fn register_property(
+    scope: &mut PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut result: v8::ReturnValue,
+) {
+    let mut text = |index| Some(String::from_utf16_lossy(&utf16(scope, args.get(index))?));
+    let (Some(name), Some(syntax)) = (text(0), text(1)) else {
+        return;
+    };
+    let initial = args.get(3).is_string().then(|| text(3)).flatten();
+    let registered = with_bridge(scope, |bridge| {
+        let inherits = args.get(2).is_true();
+        bridge
+            .engine
+            .register_property(&name, &syntax, inherits, initial.as_deref())
+    });
+    result.set_uint32(registered.map_or_else(|error| error as u32, |()| 0));
 }
 
 fn specified_value(

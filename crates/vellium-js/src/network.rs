@@ -119,6 +119,8 @@ pub(crate) fn install(
         .origins
         .storage
         .area(document.origin().ascii_serialization());
+    let locks = area.lock().unwrap().locks.clone();
+    crate::locks::install(scope, host, locks)?;
     if has_storage {
         crate::idb_coordinator::install(scope, host, area.lock().unwrap().idb.clone())?;
     }
@@ -164,6 +166,7 @@ pub(crate) fn install(
     if has_storage {
         binding!("idbRead", idb_read);
         binding!("idbCommit", idb_commit);
+        binding!("storageUsage", storage_usage);
         if persistent {
             binding!("idbPending", idb_pending);
         }
@@ -894,6 +897,31 @@ fn idb_read(
         }
         Err(error) => crate::bindings::throw(scope, &error.to_string(), false),
     }
+}
+
+/// How many bytes the origin has stored.
+fn storage_usage(
+    scope: &mut PinScope<'_, '_>,
+    _: FunctionCallbackArguments<'_>,
+    mut result: ReturnValue<'_>,
+) {
+    let net = network(scope);
+    let usage = match &net.storage {
+        Some(store) => store.usage(),
+        None => {
+            let area = net.area.lock().unwrap();
+            let databases = area
+                .databases
+                .values()
+                .filter_map(|(_, data)| data.as_ref());
+            let entries = area
+                .entries
+                .iter()
+                .map(|(key, value)| 2 * (key.len() + value.len()));
+            (databases.map(Vec::len).sum::<usize>() + entries.sum::<usize>()) as u64
+        }
+    };
+    result.set_double(usage as f64);
 }
 
 fn idb_pending(

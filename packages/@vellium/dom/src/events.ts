@@ -1125,6 +1125,19 @@ export class ErrorEvent extends Event {
   }
 }
 
+const legacyEvent = Symbol("document.createEvent");
+
+/** Only `document.createEvent()` makes one. A window closes without asking the page. */
+export class BeforeUnloadEvent extends Event {
+  constructor(type: string, secret?: unknown) {
+    if (secret !== legacyEvent) throw new TypeError("Illegal constructor");
+    super(type);
+    // Here it is a text for the user, not whether the default is prevented.
+    let text = "";
+    Object.defineProperty(this, "returnValue", { configurable: true, enumerable: true, get: () => text, set: (value: unknown) => { text = String(value); } });
+  }
+}
+
 export class PromiseRejectionEvent extends Event {
   readonly promise: Promise<unknown>;
   readonly reason: unknown;
@@ -1169,13 +1182,13 @@ export class CompositionEvent extends UIEvent {
 
 export function createLegacyEvent(interfaceName: string): Event {
   const name = String(interfaceName).toLowerCase();
-  const constructors: Record<string, typeof Event> = {
+  const constructors: Record<string, new (type: string, secret?: never) => Event> = {
     event: Event, events: Event, htmlevents: Event, svgevents: Event, uievent: UIEvent, uievents: UIEvent,
     mouseevent: MouseEvent, mouseevents: MouseEvent, customevent: CustomEvent, focusevent: FocusEvent,
-    keyboardevent: KeyboardEvent, compositionevent: CompositionEvent,
+    keyboardevent: KeyboardEvent, compositionevent: CompositionEvent, beforeunloadevent: BeforeUnloadEvent,
   };
   if (!Object.hasOwn(constructors, name)) throw new DOMException("Unknown event interface", "NotSupportedError");
-  const event = new constructors[name]("");
+  const event = new constructors[name]("", (name === "beforeunloadevent" ? legacyEvent : undefined) as never);
   events.get(event).initialized = false;
   return event;
 }

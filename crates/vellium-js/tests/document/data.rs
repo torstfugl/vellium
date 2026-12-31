@@ -518,3 +518,47 @@ fn indexed_db_quit_stops_waiting_for_a_locked_storage_backend() {
         .unwrap();
     assert_eq!(finish(&mut second), "[]");
 }
+
+#[test]
+fn windows_of_one_origin_share_their_locks() {
+    use std::{sync::mpsc::channel, thread::spawn};
+
+    const HOLD: &str = "globalThis.result = null;
+        navigator.locks.request('save', () => { globalThis.result = 'held'; return new Promise(() => {}); });";
+    let origins = vellium_js::AppOrigins::default();
+    let document = |url: &'static str| {
+        let origins = origins.clone();
+        move || {
+            let mut sources = sources(|_| None);
+            sources.origins = origins;
+            let mut runner = runner_at(sources, url);
+            runner.eval(HOLD).unwrap();
+            runner
+        }
+    };
+    // Each window has a thread, as in an app.
+    let (close, closed) = channel::<()>();
+    let (held, is_held) = channel();
+    let open = document(URL);
+    let first = spawn(move || {
+        let mut window = open();
+        held.send(finish(&mut window)).unwrap();
+        closed.recv().unwrap();
+    });
+    assert_eq!(is_held.recv().unwrap(), r#""held""#);
+    let open = document("http://other.invalid/");
+    let other = spawn(move || finish(&mut open()));
+    assert_eq!(other.join().unwrap(), r#""held""#);
+
+    let mut second = document(URL)();
+    second
+        .eval("navigator.locks.query().then(({ held, pending }) => { globalThis.seen = [held.length, pending.length].join(); });")
+        .unwrap();
+    second.run_ready().unwrap();
+    assert_eq!(second.eval("globalThis.seen").unwrap(), r#""1,1""#);
+    assert_eq!(second.eval("globalThis.result").unwrap(), "null");
+    // A window that closes gives up what it holds.
+    close.send(()).unwrap();
+    first.join().unwrap();
+    assert_eq!(finish(&mut second), r#""held""#);
+}

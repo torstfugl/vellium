@@ -6,6 +6,7 @@
 const TRANSIENT_ACTIVATION_MS = 5000;
 
 const activations = new WeakMap<object, number>();
+const everActive = new WeakSet<object>();
 
 function now(): number {
   return (globalThis as { performance?: { now(): number } }).performance?.now() ?? Date.now();
@@ -14,7 +15,11 @@ function now(): number {
 /** Records an activation-triggering trusted input event (keydown, mouse/pen pointerdown, touch pointerup). */
 export function noteUserActivation(document: object): void {
   activations.set(document, now());
+  everActive.add(document);
 }
+
+/** Whether the user ever did something in the document. */
+export function hasStickyActivation(document: object): boolean { return everActive.has(document); }
 
 /** True while the document has transient activation. */
 export function hasTransientActivation(document: object): boolean {

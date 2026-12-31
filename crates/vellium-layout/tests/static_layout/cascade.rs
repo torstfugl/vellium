@@ -8,7 +8,7 @@ use std::{collections::BTreeMap, fmt::Write};
 use vellium_layout::StaticDocument;
 use vellium_types::{
     NodeId,
-    engine::{DocumentEngine, Pseudo, Query},
+    engine::{DocumentEngine, Pseudo, Query, QueryValue},
     journal::{ElementState as State, Opcode},
     render::resource_channel,
 };
@@ -692,4 +692,76 @@ fn style_edits_match_with_custom_states() {
         "0..40",
         &[],
     );
+}
+
+/// The computed values of some properties on each element.
+fn values(engine: &mut StaticDocument<'_>, ids: &[u32], names: &[&str]) -> Vec<String> {
+    let mut all = Vec::new();
+    for &id in ids {
+        for &property in names {
+            let node = NodeId::from_raw(id);
+            let query = Query::ComputedStyle {
+                node,
+                pseudo: None,
+                property,
+            };
+            let QueryValue::String(value) = engine.query(&input(), query).unwrap() else {
+                unreachable!()
+            };
+            all.push(format!("{id} {property} {value}"));
+        }
+    }
+    all
+}
+
+/// A property that a script registers does what an `@property` rule does, on a
+/// page that has been laid out before and after each edit.
+#[test]
+fn a_registered_property_is_one_with_a_rule() {
+    const CSS: &str = "
+        body { font-size: 10px } .a { --size: 2em; width: var(--size) } .b { --size: inherit }
+        .c { --size: nonsense; height: var(--size) } .d { --shade: blue; color: var(--shade) }
+        .e { font-size: 20px; margin-left: var(--size) }";
+    const RULES: &str = "
+        @property --size { syntax: '<length>'; inherits: false; initial-value: 3px }
+        @property --shade { syntax: '<color>'; inherits: true; initial-value: rgb(1, 2, 3) }";
+    const CLASSES: [&str; 6] = ["a", "b", "c", "d", "e", ""];
+    for seed in 0..40 {
+        let page = |css: &str| {
+            let mut random = Random(seed);
+            let mut f = Fixture::new(css);
+            let mut ids = vec![BODY];
+            for _ in 0..12 {
+                let parent = ids[random.below(ids.len())];
+                let class = format!("{} {}", random.pick(&CLASSES), random.pick(&CLASSES));
+                ids.push(f.element(parent, "div", &[("class", &class)]));
+            }
+            (f.pack(), ids)
+        };
+        let (with_rules, ids) = page(&format!("{RULES}{CSS}"));
+        let (without, _) = page(CSS);
+        let url = || "https://app.test/index.html".parse().unwrap();
+        let (send, _sent) = resource_channel();
+        let mut expected = StaticDocument::from_pack(&with_rules, url(), send.clone()).unwrap();
+        let mut seen = StaticDocument::from_pack(&without, url(), send).unwrap();
+        let names = [
+            "--size",
+            "--shade",
+            "width",
+            "height",
+            "color",
+            "margin-left",
+        ];
+        let before = values(&mut seen, &ids, &names);
+        for (name, syntax, inherits, initial) in [
+            ("--size", "<length>", false, "3px"),
+            ("--shade", "<color>", true, "rgb(1, 2, 3)"),
+        ] {
+            seen.register_property(name, syntax, inherits, Some(initial))
+                .unwrap();
+        }
+        let after = values(&mut seen, &ids, &names);
+        assert_ne!(after, before);
+        assert_eq!(after, values(&mut expected, &ids, &names), "seed {seed}");
+    }
 }

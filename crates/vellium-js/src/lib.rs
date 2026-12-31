@@ -34,6 +34,7 @@ mod idb_coordinator;
 mod input;
 pub mod inspector;
 mod loader;
+mod locks;
 mod menu;
 mod module_cache;
 mod native;

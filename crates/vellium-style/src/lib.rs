@@ -10,7 +10,10 @@ pub use support::{Consumer, CssWarning};
 
 use std::collections::{BTreeMap, HashSet};
 
-use vellium_types::{NodeId, engine::MediaState};
+use vellium_types::{
+    NodeId,
+    engine::{MediaState, RegistrationError},
+};
 
 use cssparser::Parser;
 use style::context::QuirksMode;
@@ -587,6 +590,35 @@ impl<'a> Cascade<'a> {
             &self.document_url,
             self.media.quirks_mode,
         )
+    }
+
+    /// Gives a custom property a type, as an `@property` rule does.
+    pub fn register_property(
+        &mut self,
+        name: &str,
+        syntax: &str,
+        inherits: bool,
+        initial: Option<&str>,
+    ) -> Result<(), RegistrationError> {
+        use style::stylist::RegisterCustomPropertyResult as Outcome;
+        let url = self.document_url.clone().into();
+        let outcome = self
+            .stylist
+            .register_custom_property(&url, name, syntax, inherits, initial);
+        Err(match outcome {
+            Outcome::SuccessfullyRegistered => {
+                self.device_changed = true;
+                return Ok(());
+            }
+            Outcome::InvalidName => RegistrationError::Name,
+            Outcome::AlreadyRegistered => RegistrationError::Registered,
+            Outcome::InvalidSyntax => RegistrationError::Syntax,
+            Outcome::NoInitialValue => RegistrationError::NoInitialValue,
+            Outcome::InvalidInitialValue => RegistrationError::InitialValue,
+            Outcome::InitialValueNotComputationallyIndependent => {
+                RegistrationError::DependentInitialValue
+            }
+        })
     }
 
     /// Every author stylesheet source: the document's, then each shadow root's.

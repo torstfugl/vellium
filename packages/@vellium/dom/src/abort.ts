@@ -16,7 +16,7 @@ type SignalState = {
 const states = new WeakMap<AbortSignal, SignalState>();
 
 function defaultReason(reason: unknown): unknown {
-  return reason === undefined ? new DOMException("The operation was aborted", "AbortError") : reason;
+  return reason === undefined ? new DOMException("signal is aborted without reason", "AbortError") : reason;
 }
 
 function cancel(signal: AbortSignal, reason: unknown): void {

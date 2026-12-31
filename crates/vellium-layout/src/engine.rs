@@ -22,8 +22,8 @@ use vellium_types::{
         AnimationEvent, ColorScheme, DecodedBatch, DocumentEngine, EngineError, FaceId,
         FlushReport, FragmentContext, FrameInput, IntersectionEmbedding, IntersectionEntry,
         IntersectionOptions, KeptFragment, MeasureText, MediaState, ParsedDocument, ParsedNode,
-        PlainNames, PointerMedia, Query, QueryValue, ResizeBox, ResizeDelivery, ScrollerOffset,
-        SelectMode, TextMetrics,
+        PlainNames, PointerMedia, Query, QueryValue, RegistrationError, ResizeBox, ResizeDelivery,
+        ScrollerOffset, SelectMode, TextMetrics,
     },
     fragment::{
         DisplayKind, Fragment, FragmentContent, FragmentId, FragmentKind, FragmentTree, MirrorRead,
@@ -2160,6 +2160,20 @@ impl DocumentEngine for StaticDocument<'_> {
 
     fn css_supports(&self, condition: &[u16]) -> bool {
         StaticDocument::css_supports(self, condition)
+    }
+
+    fn register_property(
+        &mut self,
+        name: &str,
+        syntax: &str,
+        inherits: bool,
+        initial: Option<&str>,
+    ) -> Result<(), RegistrationError> {
+        self.cascade
+            .register_property(name, syntax, inherits, initial)?;
+        self.changed = true;
+        self.cascade_dirty = true;
+        Ok(())
     }
 
     fn take_image_events(&mut self) -> Vec<ImageEvent> {

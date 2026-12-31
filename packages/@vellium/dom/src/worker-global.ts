@@ -15,6 +15,8 @@ import { installFiles } from "./file-reader.js";
 import { reflectedEvent } from "./handlers.js";
 import { navigatorIdentity } from "./navigator-identity.js";
 import type { HostArch, HostOS } from "./navigator-identity.js";
+import { Lock, LockManager, makeLocks } from "./locks.js";
+import type { LockHost } from "./locks.js";
 import { installTiming, MessageEvent } from "./timing.js";
 import { installTransport } from "./transport.js";
 import type { TransportHost } from "./transport.js";
@@ -24,7 +26,7 @@ import { installWasm } from "./wasm.js";
 import { installCrypto } from "./web-crypto.js";
 import { cloneError, transferList } from "./worker.js";
 
-type WorkerHost = TransportHost & URLHost & Parameters<typeof installTiming>[1] & Parameters<typeof installFiles>[1] &
+type WorkerHost = TransportHost & LockHost & URLHost & Parameters<typeof installTiming>[1] & Parameters<typeof installFiles>[1] &
   Parameters<typeof installCrypto>[1] & Parameters<typeof installWasm>[1] & Parameters<typeof installConsole>[1] & {
     os?: HostOS;
     arch?: HostArch;
@@ -110,7 +112,9 @@ export function installWorkerGlobal(global: Record<PropertyKey, unknown>, host: 
     readonly languages = Object.freeze([this.language]);
     readonly hardwareConcurrency = host.hardwareConcurrency;
     readonly onLine = true;
+    #locks: LockManager | undefined;
     constructor(token: symbol) { if (token !== secret) throw new TypeError("Illegal constructor"); }
+    get locks(): LockManager { return this.#locks ??= makeLocks(host); }
     get [Symbol.toStringTag](): string { return "WorkerNavigator"; }
   }
 
@@ -168,7 +172,7 @@ export function installWorkerGlobal(global: Record<PropertyKey, unknown>, host: 
     close: () => host.workerClose(),
     importScripts,
     reportError,
-    WorkerGlobalScope, DedicatedWorkerGlobalScope, WorkerLocation, WorkerNavigator,
+    WorkerGlobalScope, DedicatedWorkerGlobalScope, WorkerLocation, WorkerNavigator, Lock, LockManager,
     EventTarget, Event, CustomEvent, ErrorEvent, PromiseRejectionEvent, ProgressEvent, DOMException, AbortController, AbortSignal,
   });
 
