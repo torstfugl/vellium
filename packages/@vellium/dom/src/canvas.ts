@@ -1,20 +1,18 @@
 // SPDX-License-Identifier: MIT
 
-import { CanvasPath, finite, pathCommands, Path2D } from "./canvas-path.js";
+import { CanvasPath, finite, identity, matrixParts, multiply, pathCommands, Path2D } from "./canvas-path.js";
+import type { Matrix, MatrixInit } from "./canvas-path.js";
 import { CanvasStream, Command } from "./canvas-stream.js";
-import type { Color, Gradient, PathCommand } from "./canvas-stream.js";
+import type { Color, Gradient, PathCommand, Pattern } from "./canvas-stream.js";
 import { DOMMatrix } from "./geometry.js";
 import { canvasJournal, Document, flushDocument, HTMLCanvasElement, HTMLImageElement, nodeId } from "./document.js";
-import { DOMException } from "./events.js";
+import { DOMException, EventTarget } from "./events.js";
 import { webInterfaces } from "./interfaces.js";
 import { Opcode } from "./journal.js";
-import { bitmapImage, ImageBitmap, installImageBitmap } from "./image-bitmap.js";
+import { bitmapImage, ImageBitmap, installImageBitmap, makeBitmap } from "./image-bitmap.js";
 import type { Journal } from "./journal.js";
 
 type Size = readonly [number, number];
-type Matrix = readonly [number, number, number, number, number, number];
-const identity: Matrix = [1, 0, 0, 1, 0, 0];
-type MatrixInit = Partial<Record<"a" | "b" | "c" | "d" | "e" | "f" | "m11" | "m12" | "m21" | "m22" | "m41" | "m42", number>>;
 type Box = [number, number, number, number];
 type ImageDataSettings = { colorSpace?: "srgb" | "display-p3"; pixelFormat?: "rgba-unorm8" | "rgba-float16" };
 type Pixels = Uint8ClampedArray<ArrayBuffer> | Float16Array<ArrayBuffer>;
@@ -53,6 +51,7 @@ function canvasHost(canvas: HTMLCanvasElement): Installation | undefined {
 }
 
 const reset = Symbol("reset CanvasRenderingContext2D");
+const erase = Symbol("erase CanvasRenderingContext2D");
 const construct = Symbol("construct CanvasRenderingContext2D");
 
 export function resizeCanvas(canvas: HTMLCanvasElement): void {
@@ -69,13 +68,14 @@ function ensureSize(canvas: HTMLCanvasElement): void {
   if (!canvasState(canvas).sized) resizeCanvas(canvas);
 }
 
-export function canvasContext(canvas: HTMLCanvasElement, kind: string): CanvasRenderingContext2D | null {
+/** `type` is the interface that a new context shows. */
+export function canvasContext(canvas: HTMLCanvasElement, kind: string, type: Function = CanvasRenderingContext2D): CanvasRenderingContext2D | null {
   if (String(kind) !== "2d") return null;
   const installation = canvasHost(canvas);
   if (installation === undefined) return null;
   ensureSize(canvas);
   const state = canvasState(canvas);
-  return state.context ??= new CanvasRenderingContext2D(construct, canvas, installation.host);
+  return state.context ??= Reflect.construct(CanvasRenderingContext2D, [construct, canvas, installation.host], type) as CanvasRenderingContext2D;
 }
 
 function serializeColor([red, green, blue, alpha]: Color): string {
@@ -122,42 +122,70 @@ export class CanvasGradient {
 const readGradient = CanvasGradient.read;
 Reflect.deleteProperty(CanvasGradient, "read");
 webInterfaces(CanvasGradient);
+
+const repetitions: Readonly<Record<string, Pattern["repeats"]>> = { "": [true, true], repeat: [true, true], "repeat-x": [true, false], "repeat-y": [false, true], "no-repeat": [false, false] };
+
+/** An image that repeats. It has the pixels that the image had when it was made, on a canvas of its own. */
+export class CanvasPattern {
+  readonly #canvas: HTMLCanvasElement;
+  readonly #repeats: Pattern["repeats"];
+  #matrix!: Matrix;
+  constructor(secret: typeof construct, canvas: HTMLCanvasElement, repeats: Pattern["repeats"]) {
+    if (secret !== construct) throw new TypeError("Illegal constructor");
+    this.#canvas = canvas;
+    this.#repeats = repeats;
+    this.#place(identity);
+  }
+  setTransform(transform?: MatrixInit | null): void {
+    const matrix = matrixParts(transform);
+    if (matrix.every(Number.isFinite)) this.#place(matrix as unknown as Matrix);
+  }
+  /** Where it does not repeat, a transparent pixel around the image goes on. */
+  #place(matrix: Matrix): void {
+    const [x, y] = this.#repeats;
+    this.#matrix = multiply(matrix, [1, 0, 0, 1, x ? 0 : -1, y ? 0 : -1]);
+  }
+  static read(pattern: CanvasPattern): Omit<Pattern, "canvas"> & { canvas: HTMLCanvasElement } {
+    return { canvas: pattern.#canvas, repeats: pattern.#repeats, matrix: pattern.#matrix };
+  }
+}
+const readPattern = CanvasPattern.read;
+Reflect.deleteProperty(CanvasPattern, "read");
+webInterfaces(CanvasPattern);
 type PaintKey = "fill" | "stroke";
+type Paint = string | CanvasGradient | CanvasPattern;
+export type CanvasSource = HTMLCanvasElement | HTMLImageElement | ImageBitmap | OffscreenCanvas;
+/** The element that has the pixels of a source, or nothing for something else. */
+function elementOf(source: unknown): HTMLCanvasElement | HTMLImageElement | undefined {
+  if (source instanceof ImageBitmap) return bitmapImage(source);
+  if (source instanceof OffscreenCanvas) return canvasBehind(source);
+  return source instanceof HTMLCanvasElement || source instanceof HTMLImageElement ? source : undefined;
+}
+
+/** The canvas that a source stands on, unless it is an image or something else. */
+export function canvasSource(source: unknown): HTMLCanvasElement | undefined {
+  const element = source instanceof ImageBitmap || source instanceof OffscreenCanvas ? elementOf(source) : source;
+  return element instanceof HTMLCanvasElement ? element : undefined;
+}
 
 const caps = ["butt", "round", "square"] as const;
 const joins = ["miter", "round", "bevel"] as const;
 const qualities = ["low", "medium", "high"] as const;
 const aligns = ["start", "end", "left", "right", "center"] as const;
+const directions = ["ltr", "rtl", "inherit"] as const;
 const baselines = ["top", "hanging", "middle", "alphabetic", "ideographic", "bottom"] as const;
 
 function defaults() {
   return {
     transform: identity, alpha: 1, filter: "none", smoothing: true, quality: "low" as typeof qualities[number],
-    fill: "#000000" as string | CanvasGradient, stroke: "#000000" as string | CanvasGradient,
-    /** The stops that the renderer knows of a gradient, which can get more of them. */
-    fillStops: undefined as Gradient["stops"] | undefined, strokeStops: undefined as Gradient["stops"] | undefined,
+    fill: "#000000" as Paint, stroke: "#000000" as Paint,
+    /** The stops of a gradient or the matrix of a pattern that the renderer knows, as both can change. */
+    fillSent: undefined as unknown, strokeSent: undefined as unknown,
     width: 1, cap: "butt" as typeof caps[number],
     join: "miter" as typeof joins[number], miterLimit: 10, dash: [] as number[], dashOffset: 0, font: "10px sans-serif", letterSpacing: "0px",
     align: "start" as typeof aligns[number], baseline: "alphabetic" as typeof baselines[number],
+    direction: "inherit" as typeof directions[number],
   };
-}
-
-function matrixParts(object: MatrixInit | null | undefined): number[] {
-  object ??= {};
-  return ([
-    ["a", "m11", 1], ["b", "m12", 0], ["c", "m21", 0],
-    ["d", "m22", 1], ["e", "m41", 0], ["f", "m42", 0],
-  ] as const).map(([short, long, fallback]) => {
-    const first = object[short], second = object[long];
-    if (first !== undefined && second !== undefined && !Object.is(Number(first), Number(second)) && Number(first) !== Number(second)) {
-      throw new TypeError("Conflicting members of a 2D matrix");
-    }
-    return Number(first !== undefined ? first : second !== undefined ? second : fallback);
-  });
-}
-
-function multiply([a, b, c, d, e, f]: Matrix, [g, h, i, j, k, l]: Matrix): Matrix {
-  return [a * g + c * h, b * g + d * h, a * i + c * j, b * i + d * j, a * k + c * l + e, b * k + d * l + f];
 }
 
 function normalizedBox(x: number, y: number, width: number, height: number): Box {
@@ -211,6 +239,11 @@ export class CanvasRenderingContext2D extends CanvasPath {
   }
 
   get canvas(): HTMLCanvasElement { return this.#canvas; }
+
+  /** Starts anew with an empty canvas. */
+  reset(): void { resizeCanvas(this.#canvas); }
+  /** Empties the canvas and leaves everything else as it is. */
+  [erase](): void { this.#record().geometry(Command.Erase); }
 
   [reset](): void {
     this.#state = defaults();
@@ -302,10 +335,10 @@ export class CanvasRenderingContext2D extends CanvasPath {
     this.#state.filter = text;
   }
 
-  get fillStyle(): string | CanvasGradient { return this.#state.fill; }
-  set fillStyle(value: string | CanvasGradient) { this.#paint("fill", value); }
-  get strokeStyle(): string | CanvasGradient { return this.#state.stroke; }
-  set strokeStyle(value: string | CanvasGradient) { this.#paint("stroke", value); }
+  get fillStyle(): Paint { return this.#state.fill; }
+  set fillStyle(value: Paint) { this.#paint("fill", value); }
+  get strokeStyle(): Paint { return this.#state.stroke; }
+  set strokeStyle(value: Paint) { this.#paint("stroke", value); }
 
   #gradient(method: string, kind: Gradient["kind"], values: ArrayLike<unknown>, count: number): CanvasGradient {
     const refuse = (message: string) => `Failed to execute '${method}' on 'CanvasRenderingContext2D': ${message}`;
@@ -327,20 +360,44 @@ export class CanvasRenderingContext2D extends CanvasPath {
   }
   createConicGradient(startAngle: number, x: number, y: number): CanvasGradient { return this.#gradient("createConicGradient", 3, arguments, 3); }
 
-  /** Tells the renderer of the stops that a gradient got since. */
+  createPattern(image: CanvasSource, repetition: string | null): CanvasPattern | null {
+    const refuse = (message: string) => `Failed to execute 'createPattern' on 'CanvasRenderingContext2D': ${message}`;
+    if (arguments.length < 2) throw new TypeError(refuse(`2 arguments required, but only ${arguments.length} present.`));
+    const source = elementOf(image);
+    if (source === undefined) throw new TypeError(refuse("The provided value is not of type '(CSSImageValue or HTMLCanvasElement or HTMLImageElement or HTMLVideoElement or ImageBitmap or OffscreenCanvas or SVGImageElement or VideoFrame)'."));
+    const name = repetition === null ? "" : String(repetition);
+    if (!Object.hasOwn(repetitions, name)) throw new DOMException(refuse(`The provided type ('${name}') is not one of 'repeat', 'no-repeat', 'repeat-x', or 'repeat-y'.`), "SyntaxError");
+    if (source instanceof HTMLImageElement && (!source.complete || !source.hasAttribute("src"))) return null;
+    const [width, height] = source instanceof HTMLImageElement ? [source.naturalWidth, source.naturalHeight] : [source.width, source.height];
+    if (width === 0 || height === 0) {
+      throw new DOMException(refuse(source instanceof HTMLImageElement ? "Source image is in the 'broken' state." : "The image argument is a canvas element with a width or height of 0."), "InvalidStateError");
+    }
+    const repeats = repetitions[name];
+    return new CanvasPattern(construct, copyOf(this.#canvas, source, width, height, repeats[0] ? 0 : 1, repeats[1] ? 0 : 1), repeats);
+  }
+
+  /** Tells the renderer of a gradient or a pattern, and of what changed in it since. */
   #syncPaint(key: PaintKey): void {
     const style = this.#state[key];
     if (typeof style === "string") return;
+    const op = key === "fill" ? Command.FillPaint : Command.StrokePaint;
+    if (style instanceof CanvasPattern) {
+      const { canvas, repeats, matrix } = readPattern(style);
+      if (this.#state[`${key}Sent`] === matrix) return;
+      this.#record().pattern(op, { canvas: nodeId(canvas), repeats, matrix });
+      this.#state[`${key}Sent`] = matrix;
+      return;
+    }
     const gradient = readGradient(style);
-    if (this.#state[`${key}Stops`] === gradient.stops) return;
-    this.#record().gradient(key === "fill" ? Command.FillPaint : Command.StrokePaint, gradient);
-    this.#state[`${key}Stops`] = gradient.stops;
+    if (this.#state[`${key}Sent`] === gradient.stops) return;
+    this.#record().gradient(op, gradient);
+    this.#state[`${key}Sent`] = gradient.stops;
   }
-  #paint(key: PaintKey, value: string | CanvasGradient): void {
-    if (value instanceof CanvasGradient) {
+  #paint(key: PaintKey, value: Paint): void {
+    if (value instanceof CanvasGradient || value instanceof CanvasPattern) {
       if (value === this.#state[key]) return;
       this.#state[key] = value;
-      this.#state[`${key}Stops`] = undefined;
+      this.#state[`${key}Sent`] = undefined;
       return;
     }
     const color = this.#host.cssParseColor(String(value), nodeId(this.#canvas));
@@ -449,13 +506,19 @@ export class CanvasRenderingContext2D extends CanvasPath {
     const baseline = baselines.find(item => item === String(value));
     if (baseline !== undefined) this.#state.baseline = baseline;
   }
+  get direction(): string { return this.#state.direction; }
+  set direction(value: string) {
+    const direction = directions.find(item => item === String(value));
+    if (direction !== undefined) this.#state.direction = direction;
+  }
   fillText(text: string, x: number, y: number, maxWidth?: number): void {
     text = String(text);
     const coords = finite([x, y]);
     const width = maxWidth === undefined ? NaN : Number(maxWidth);
     if (coords === null || maxWidth !== undefined && (!Number.isFinite(width) || width <= 0) || text.length === 0) return;
-    const { font, align, baseline, letterSpacing } = this.#state;
-    this.#record().text(coords[0], coords[1], width, aligns.indexOf(align), baselines.indexOf(baseline), font, text,
+    const { font, align, baseline, direction, letterSpacing } = this.#state;
+    this.#syncPaint("fill");
+    this.#record().text(coords[0], coords[1], width, aligns.indexOf(align), baselines.indexOf(baseline), directions.indexOf(direction), font, text,
       letterSpacing === "0px" ? "" : letterSpacing);
   }
   measureText(text: string): Metrics {
@@ -464,14 +527,14 @@ export class CanvasRenderingContext2D extends CanvasPath {
     return this.#host.measureText(this.#state.font, text, this.#state.letterSpacing);
   }
 
-  drawImage(source: HTMLCanvasElement | HTMLImageElement | ImageBitmap, dx: number, dy: number): void;
-  drawImage(source: HTMLCanvasElement | HTMLImageElement | ImageBitmap, dx: number, dy: number, dw: number, dh: number): void;
-  drawImage(source: HTMLCanvasElement | HTMLImageElement | ImageBitmap, sx: number, sy: number, sw: number, sh: number,
+  drawImage(source: CanvasSource, dx: number, dy: number): void;
+  drawImage(source: CanvasSource, dx: number, dy: number, dw: number, dh: number): void;
+  drawImage(source: CanvasSource, sx: number, sy: number, sw: number, sh: number,
     dx: number, dy: number, dw: number, dh: number): void;
-  drawImage(input: HTMLCanvasElement | HTMLImageElement | ImageBitmap, ...coordinates: number[]): void {
-    const source = input instanceof ImageBitmap ? bitmapImage(input) : input;
+  drawImage(input: CanvasSource, ...coordinates: number[]): void {
+    const source = elementOf(input);
+    if (source === undefined) throw new TypeError("Expected a canvas, image or bitmap");
     const isCanvas = source instanceof HTMLCanvasElement;
-    if (!isCanvas && !(source instanceof HTMLImageElement)) throw new TypeError("Expected a canvas, image or bitmap");
     const count = coordinates.length;
     if (count < 2 || count === 3 || count > 4 && count < 8) throw new TypeError("Invalid drawImage argument count");
     const args = finite(coordinates.slice(0, 8));
@@ -670,9 +733,98 @@ export function canvasToBlob(canvas: HTMLCanvasElement, callback: (blob: object 
   );
 }
 
+/** A canvas outside the page with what an image or a canvas shows now, and so many transparent pixels beside it. */
+function copyOf(near: HTMLCanvasElement, source: HTMLCanvasElement | HTMLImageElement, width: number, height: number, besideX = 0, besideY = 0): HTMLCanvasElement {
+  const copy = createCanvas(near.ownerDocument, width + 2 * besideX, height + 2 * besideY);
+  canvasContext(copy, "2d")!.drawImage(source, besideX, besideY);
+  return copy;
+}
+
+function createCanvas(document: Document, width: number, height: number): HTMLCanvasElement {
+  const canvas = document.createElement("canvas") as HTMLCanvasElement;
+  canvas.width = width;
+  canvas.height = height;
+  return canvas;
+}
+
+/** The context of an OffscreenCanvas. It has the members of the other context, whose objects these are, but not its interface. */
+export class OffscreenCanvasRenderingContext2D {
+  constructor() { throw new TypeError("Illegal constructor"); }
+}
+for (const { prototype } of [CanvasPath, CanvasRenderingContext2D]) {
+  for (const key of Reflect.ownKeys(prototype)) {
+    if (key !== "constructor") Object.defineProperty(OffscreenCanvasRenderingContext2D.prototype, key, Object.getOwnPropertyDescriptor(prototype, key)!);
+  }
+}
+Object.defineProperty(OffscreenCanvasRenderingContext2D.prototype, "canvas", {
+  configurable: true, enumerable: true, get(this: OffscreenCanvasRenderingContext2D) { return ownerOf.get(this); },
+});
+Object.defineProperty(OffscreenCanvasRenderingContext2D.prototype, Symbol.toStringTag, { value: "OffscreenCanvasRenderingContext2D", configurable: true });
+const ownerOf = new WeakMap<OffscreenCanvasRenderingContext2D, OffscreenCanvas>();
+
+/** The document whose engine has the pixels of the canvases that a script makes without one. */
+let offscreenDocument: Document;
+let canvasBehind: (canvas: OffscreenCanvas) => HTMLCanvasElement;
+
+/** A canvas for scripts alone, which stands on one of the document that is not in the page. */
+export class OffscreenCanvas extends EventTarget {
+  readonly #canvas: HTMLCanvasElement;
+  #context: CanvasRenderingContext2D | undefined;
+  static { canvasBehind = canvas => canvas.#canvas; }
+
+  constructor(width: number, height: number) {
+    if (arguments.length < 2) throw new TypeError(`Failed to construct 'OffscreenCanvas': 2 arguments required, but only ${arguments.length} present.`);
+    super();
+    this.#canvas = createCanvas(offscreenDocument, side(width), side(height));
+  }
+  get width(): number { return this.#canvas.width; }
+  set width(value: number) { this.#canvas.width = side(value); }
+  get height(): number { return this.#canvas.height; }
+  set height(value: number) { this.#canvas.height = side(value); }
+
+  getContext(kind: string, _attributes?: object | null): CanvasRenderingContext2D | null {
+    kind = String(kind);
+    if (!["2d", "webgl", "webgl2", "bitmaprenderer", "webgpu"].includes(kind)) {
+      throw new TypeError(`Failed to execute 'getContext' on 'OffscreenCanvas': The provided value '${kind}' is not a valid enum value of type OffscreenRenderingContextType.`);
+    }
+    if (kind !== "2d" || this.#context !== undefined) return kind === "2d" ? this.#context! : null;
+    const context = canvasContext(this.#canvas, kind, OffscreenCanvasRenderingContext2D);
+    if (context !== null) ownerOf.set(this.#context = context, this);
+    return context;
+  }
+
+  async convertToBlob(options?: { type?: string; quality?: number } | null): Promise<object> {
+    if (this.width === 0 || this.height === 0) throw new DOMException("Failed to execute 'convertToBlob' on 'OffscreenCanvas': The size of the OffscreenCanvas is zero.", "IndexSizeError");
+    const blob = await new Promise<object | null>(done => canvasToBlob(this.#canvas, done, options?.type, options?.quality));
+    if (blob === null) throw new DOMException("Failed to execute 'convertToBlob' on 'OffscreenCanvas': Encoding failed.", "EncodingError");
+    return blob;
+  }
+
+  /** Takes what it shows, and leaves it empty. */
+  transferToImageBitmap(): ImageBitmap {
+    const refuse = (message: string) => new DOMException(`Failed to execute 'transferToImageBitmap' on 'OffscreenCanvas': ${message}`, "InvalidStateError");
+    if (this.#context === undefined) throw refuse("Cannot transfer an ImageBitmap from an OffscreenCanvas with no context");
+    if (this.width === 0 || this.height === 0) throw refuse("ImageBitmap construction failed");
+    const bitmap = makeBitmap(copyOf(this.#canvas, this.#canvas, this.width, this.height));
+    this.#context[erase]();
+    return bitmap;
+  }
+}
+webInterfaces(OffscreenCanvas);
+
+/** [EnforceRange] unsigned long long, as far as a canvas goes. */
+function side(value: unknown): number {
+  const number = Math.trunc(Number(value));
+  if (!Number.isFinite(number) || number < 0 || number > Number.MAX_SAFE_INTEGER) {
+    throw new TypeError(`Value is ${Number.isFinite(number) ? "outside the 'unsigned long long' value range" : "not a finite number"}.`);
+  }
+  return Math.min(number, 0x7fff_ffff);
+}
+
 export function installCanvas(global: Record<PropertyKey, unknown>, document: Document, host: CanvasHost): void {
   const journal = canvasJournal(document);
+  offscreenDocument = document;
   if (journal !== null) installations.set(journal, { host, global });
-  Object.assign(global, { CanvasRenderingContext2D, CanvasGradient, Path2D, ImageData });
+  Object.assign(global, { CanvasRenderingContext2D, CanvasGradient, CanvasPattern, OffscreenCanvas, OffscreenCanvasRenderingContext2D, Path2D, ImageData });
   if (typeof host.prepareImageBitmap === "function") installImageBitmap(global, document, host);
 }

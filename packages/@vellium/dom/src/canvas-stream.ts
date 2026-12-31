@@ -5,16 +5,20 @@ export const Command = {
   Close: 8, Ellipse: 9, Transform: 10, Fill: 11, Stroke: 12, Clip: 13,
   FillRect: 14, StrokeRect: 15, ClearRect: 16, DefinePath: 17, FillPaint: 18,
   StrokePaint: 19, DefinePaint: 20, Sampling: 21, StrokeOptions: 22, DrawImage: 23,
-  PutImageData: 25, FillText: 26, FilterText: 27,
+  PutImageData: 25, FillText: 26, FilterText: 27, ArcTo: 29, Erase: 30,
 } as const;
 
 type Opcode = (typeof Command)[keyof typeof Command];
 type PathOpcode = typeof Command.Move | typeof Command.Line | typeof Command.Quadratic |
-  typeof Command.Cubic | typeof Command.Close | typeof Command.Ellipse;
+  typeof Command.Cubic | typeof Command.Close | typeof Command.Ellipse | typeof Command.ArcTo | typeof Command.Transform | typeof Command.BeginPath;
+/** In a Path2D, a transform is for the commands after it, until the next one. A begin has the next command not go on from the point before. */
 export type PathCommand = { op: PathOpcode; coordinates: readonly number[]; anticlockwise?: boolean };
 export type Color = readonly [number, number, number, number];
 /** What the numbers of a gradient are depends on its kind. */
 export type Gradient = { kind: 1 | 2 | 3; numbers: readonly number[]; stops: readonly (readonly [offset: number, color: Color])[] };
+
+/** An image that repeats along x or y, or goes on as it is at its edge. The canvas has its pixels and nobody else draws on it. */
+export type Pattern = { canvas: number; repeats: readonly [x: boolean, y: boolean]; matrix: readonly number[] };
 
 function aligned(bytes: number): number { return Math.ceil(bytes / 8) * 8; }
 
@@ -126,6 +130,13 @@ export class CanvasStream {
     this.#usePaint(op, id);
   }
 
+  pattern(op: typeof Command.FillPaint | typeof Command.StrokePaint, { canvas, repeats, matrix }: Pattern): void {
+    const id = this.#nextPaint++;
+    const payload = this.#payload(Command.DefinePaint, 20 + 8 * matrix.length);
+    doubles(this.#view, words(this.#view, payload, [id, 4, canvas, ...repeats.map(Number)]), matrix);
+    this.#usePaint(op, id);
+  }
+
   #color(offset: number, rgba: Color): number {
     for (let i = 0; i < rgba.length; i++) this.#view.setUint8(offset + i, rgba[i]);
     return offset + rgba.length;
@@ -171,12 +182,12 @@ export class CanvasStream {
     return new Uint8ClampedArray(this.#view.buffer, offset + 16, length);
   }
 
-  text(x: number, y: number, maxWidth: number, align: number, baseline: number, font: string, text: string,
+  text(x: number, y: number, maxWidth: number, align: number, baseline: number, direction: number, font: string, text: string,
     letterSpacing: string): void {
     const offset = this.#payload(Command.FillText, 44 + (font.length + text.length + letterSpacing.length) * 2);
     doubles(this.#view, offset, [x, y, maxWidth]);
     // CanvasDirection uses WebIDL order: ltr, rtl, inherit.
-    const strings = words(this.#view, offset + 24, [align, baseline, 2, font.length, text.length]);
+    const strings = words(this.#view, offset + 24, [align, baseline, direction, font.length, text.length]);
     // What is left of the payload after the text is the letter spacing, if there is any.
     utf16(this.#view, utf16(this.#view, utf16(this.#view, strings, font), text), letterSpacing);
   }

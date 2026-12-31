@@ -19,6 +19,8 @@ const TEXT: u8 = 26;
 const FILTER: u8 = 27;
 const SET_FILTER: u8 = 28;
 const SHAPED: u8 = 24;
+const ARC_TO: u8 = 29;
+const ERASE: u8 = 30;
 
 enum Command<'a> {
     Copy(&'a [u8]),
@@ -183,7 +185,7 @@ impl<'a> CanvasSubmit<'a> {
                     }
                     _ => Command::IgnoreFilter,
                 },
-                1..=25 => Command::Copy(bytes),
+                1..=25 | ARC_TO | ERASE => Command::Copy(bytes),
                 _ => return Err("unknown canvas opcode"),
             };
             commands.push(command);

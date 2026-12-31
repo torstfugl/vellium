@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: MIT
 
-import { ImageData, readCanvasPixels } from "./canvas.js";
+import { canvasSource, ImageData, readCanvasPixels } from "./canvas.js";
+import type { OffscreenCanvas } from "./canvas.js";
 import { HTMLCanvasElement, HTMLImageElement } from "./document.js";
 import type { Document } from "./document.js";
 import { DOMException } from "./events.js";
 import { blobBytes } from "./fetch.js";
 import type { NetworkBlob } from "./fetch.js";
 
-type Source = NetworkBlob | HTMLImageElement | HTMLCanvasElement | ImageBitmap | ImageData;
+type Source = NetworkBlob | HTMLImageElement | HTMLCanvasElement | OffscreenCanvas | ImageBitmap | ImageData;
+/** The pixels of a bitmap are those of an image, or of a canvas that nobody else has. */
+type Holder = HTMLImageElement | HTMLCanvasElement;
 type BitmapOptions = {
   imageOrientation?: "from-image" | "flipY" | "none";
   resizeWidth?: number;
@@ -20,20 +23,27 @@ type Host = {
 };
 
 const token = Symbol("ImageBitmap constructor");
-const bitmaps = new WeakMap<ImageBitmap, HTMLImageElement>();
+const bitmaps = new WeakMap<ImageBitmap, Holder>();
+const sizeOf = (holder: Holder) => holder instanceof HTMLCanvasElement ? [holder.width, holder.height] : [holder.naturalWidth, holder.naturalHeight];
 
 export class ImageBitmap {
-  constructor(secret: typeof token, image: HTMLImageElement) {
+  constructor(secret: typeof token, image: Holder) {
     if (secret !== token) throw new TypeError("Illegal constructor");
     bitmaps.set(this, image);
   }
-  get width(): number { return bitmaps.get(this)?.naturalWidth ?? 0; }
-  get height(): number { return bitmaps.get(this)?.naturalHeight ?? 0; }
+  get width(): number { return this.#size(0); }
+  get height(): number { return this.#size(1); }
+  #size(side: 0 | 1): number {
+    const holder = bitmaps.get(this);
+    return holder === undefined ? 0 : sizeOf(holder)[side];
+  }
   close(): void { bitmaps.delete(this); }
 }
 Object.defineProperty(ImageBitmap.prototype, Symbol.toStringTag, { value: "ImageBitmap", configurable: true });
 
-export function bitmapImage(bitmap: ImageBitmap): HTMLImageElement {
+export const makeBitmap = (canvas: HTMLCanvasElement): ImageBitmap => new ImageBitmap(token, canvas);
+
+export function bitmapImage(bitmap: ImageBitmap): Holder {
   const image = bitmaps.get(bitmap);
   if (image === undefined) throw new DOMException("The ImageBitmap is closed", "InvalidStateError");
   return image;
@@ -71,6 +81,7 @@ export function installImageBitmap(global: Record<PropertyKey, unknown>, documen
     }
     const resize = [dimension(options?.resizeWidth, "resizeWidth"), dimension(options?.resizeHeight, "resizeHeight")];
 
+    source = canvasSource(source) ?? source;
     let bytes: Uint8Array<ArrayBuffer> | undefined;
     let mime = "";
     let size: [number, number] | undefined;
@@ -82,7 +93,7 @@ export function installImageBitmap(global: Record<PropertyKey, unknown>, documen
       const pixels = source instanceof ImageData ? source.data : readCanvasPixels(source, 0, 0, ...size);
       bytes = new Uint8Array(pixels instanceof Float16Array ? Uint8ClampedArray.from(pixels, value => 255 * value) : pixels);
     } else if (source instanceof HTMLImageElement || source instanceof ImageBitmap) {
-      const image = source instanceof ImageBitmap ? bitmapImage(source) : source;
+      const image = (source instanceof ImageBitmap ? bitmapImage(source) : source) as HTMLImageElement;
       if (image.naturalWidth === 0 || image.naturalHeight === 0) {
         throw new DOMException("The image source is unavailable", "InvalidStateError");
       }

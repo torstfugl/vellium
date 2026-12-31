@@ -13,6 +13,28 @@ const move = (...coordinates: Point): PathCommand => ({ op: Command.Move, coordi
 const line = (...coordinates: Point): PathCommand => ({ op: Command.Line, coordinates });
 const close: PathCommand = { op: Command.Close, coordinates: [] };
 
+export type Matrix = readonly [number, number, number, number, number, number];
+export type MatrixInit = Partial<Record<"a" | "b" | "c" | "d" | "e" | "f" | "m11" | "m12" | "m21" | "m22" | "m41" | "m42", number>>;
+export const identity: Matrix = [1, 0, 0, 1, 0, 0];
+
+export function matrixParts(object: MatrixInit | null | undefined): number[] {
+  object ??= {};
+  return ([
+    ["a", "m11", 1], ["b", "m12", 0], ["c", "m21", 0],
+    ["d", "m22", 1], ["e", "m41", 0], ["f", "m42", 0],
+  ] as const).map(([short, long, fallback]) => {
+    const first = object[short], second = object[long];
+    if (first !== undefined && second !== undefined && !Object.is(Number(first), Number(second)) && Number(first) !== Number(second)) {
+      throw new TypeError("Conflicting members of a 2D matrix");
+    }
+    return Number(first !== undefined ? first : second !== undefined ? second : fallback);
+  });
+}
+
+export function multiply([a, b, c, d, e, f]: Matrix, [g, h, i, j, k, l]: Matrix): Matrix {
+  return [a * g + c * h, b * g + d * h, a * i + c * j, b * i + d * j, a * k + c * l + e, b * k + d * l + f];
+}
+
 export function finite(values: readonly unknown[]): number[] | null {
   const converted = values.map(Number);
   return converted.every(Number.isFinite) ? converted : null;
@@ -78,6 +100,12 @@ export class CanvasPath {
   bezierCurveTo(cp1x: number, cp1y: number, cp2x: number, cp2y: number, x: number, y: number): void {
     this.#coordinates(Command.Cubic, [cp1x, cp1y, cp2x, cp2y, x, y]);
   }
+  arcTo(x1: number, y1: number, x2: number, y2: number, radius: number): void {
+    const coordinates = finite([x1, y1, x2, y2, radius]);
+    if (coordinates === null) return;
+    if (coordinates[4] < 0) throw new DOMException(`The radius provided (${coordinates[4]}) is negative.`, "IndexSizeError");
+    this.#append([{ op: Command.ArcTo, coordinates }]);
+  }
   rect(x: number, y: number, width: number, height: number): void {
     const values = finite([x, y, width, height]);
     if (values === null) return;
@@ -113,9 +141,26 @@ export class Path2D extends CanvasPath {
     super(additional => { for (const command of additional) commands.push(command); });
     stored.set(this, commands);
   }
+
+  addPath(path: Path2D, transform?: MatrixInit | null): void {
+    if (!(path instanceof Path2D)) throw new TypeError("Failed to execute 'addPath' on 'Path2D': parameter 1 is not of type 'Path2D'.");
+    const matrix = matrixParts(transform) as unknown as Matrix;
+    if (!matrix.every(Number.isFinite)) return;
+    const own = pathCommands(this), added = [...pathCommands(path)];
+    if (added.length === 0) return;
+    const turn = (matrix: Matrix) => own.push({ op: Command.Transform, coordinates: matrix });
+    const plain = matrix.every((value, at) => value === identity[at]);
+    own.push({ op: Command.BeginPath, coordinates: [] });
+    if (!plain) turn(matrix);
+    for (const command of added) {
+      if (command.op === Command.Transform) turn(multiply(matrix, command.coordinates as unknown as Matrix));
+      else own.push(command);
+    }
+    if (!plain) turn(identity);
+  }
 }
 
-export function pathCommands(path: Path2D): readonly PathCommand[] {
+export function pathCommands(path: Path2D): PathCommand[] {
   return stored.get(path)!;
 }
 

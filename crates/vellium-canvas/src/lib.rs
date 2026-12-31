@@ -19,7 +19,7 @@ use vello::{
     Scene,
     kurbo::{Affine, BezPath, Cap, Join, Rect, Shape, Stroke, Vec2},
     peniko::{
-        Blob, Brush, Color, Compose, Fill, FontData, ImageAlphaType, ImageBrush, ImageData,
+        Blob, Brush, Color, Compose, Extend, Fill, FontData, ImageAlphaType, ImageBrush, ImageData,
         ImageFormat, ImageQuality, ImageSampler,
     },
 };
@@ -474,11 +474,17 @@ impl<I: Inputs> Playback<'_, I> {
                         | Command::DrawPath(Draw::Fill | Draw::Stroke, ..)
                         | Command::Text(..)
                         | Command::Pixels(..)
+                        | Command::Erase
                 )
             {
-                if !matches!(command, Command::DrawRect(Draw::Clear, rect)
-                    if state.clears_bitmap(rect, self.bounds()))
-                {
+                let erases = match command {
+                    Command::DrawRect(Draw::Clear, rect) => {
+                        state.clears_bitmap(rect, self.bounds())
+                    }
+                    Command::Erase => true,
+                    _ => false,
+                };
+                if !erases {
                     self.finish_batch()?;
                 }
                 previous = false;
@@ -560,6 +566,7 @@ impl<I: Inputs> Playback<'_, I> {
                     self.text(state, stroke, runs)?
                 }
                 Command::Pixels(origin, size, rgba) => self.put_pixels(origin, size, rgba)?,
+                Command::Erase => self.erase(),
                 Command::Filters(filters) => state.filters = filters.into(),
                 Command::DrawRect(..)
                 | Command::Image(..)
@@ -688,12 +695,18 @@ impl<I: Inputs> Playback<'_, I> {
         rule: Fill,
         shape: &impl Shape,
     ) -> Result<(), Error> {
+        let paint = if draw == Draw::Stroke {
+            &state.stroke
+        } else {
+            &state.fill
+        };
+        let paint = self.resolve(paint, state)?;
         if draw == Draw::Stroke
             && let Some((image, transform)) = hairline::rasterize(
                 shape,
                 &state.outline,
                 state.matrix,
-                &state.stroke.brush,
+                &paint.brush,
                 state.alpha,
                 self.size(),
             )
@@ -710,24 +723,81 @@ impl<I: Inputs> Playback<'_, I> {
         }
         let area = state.matrix.transform_rect_bbox(area);
         self.draw(state, area, |scene| {
+            let brush = paint.brush.clone().multiply_alpha(state.alpha);
+            let moved = paint.moved(state.matrix);
             if draw == Draw::Stroke {
-                scene.stroke(
-                    &state.outline,
-                    state.matrix,
-                    &state.stroke.brush.clone().multiply_alpha(state.alpha),
-                    centered(&state.stroke, state.matrix),
-                    shape,
-                );
+                scene.stroke(&state.outline, state.matrix, &brush, moved, shape);
             } else {
-                scene.fill(
-                    rule,
-                    state.matrix,
-                    &state.fill.brush.clone().multiply_alpha(state.alpha),
-                    centered(&state.fill, state.matrix),
-                    shape,
-                );
+                scene.fill(rule, state.matrix, &brush, moved, shape);
             }
         })
+    }
+
+    /// Finds the image of a pattern as it is now.
+    fn resolve(&mut self, paint: &Paint, state: &State) -> Result<Resolved, Error> {
+        let (canvas, repeats, matrix) = match paint {
+            Paint::Brush { brush, turn } => {
+                return Ok(Resolved {
+                    brush: brush.clone(),
+                    turn: *turn,
+                    pattern: None,
+                });
+            }
+            &Paint::Pattern {
+                canvas,
+                repeats,
+                matrix,
+            } => (canvas, repeats, matrix),
+        };
+        let Found::Image(image) = self.find(Source::Canvas(canvas))? else {
+            return Ok(Resolved {
+                brush: Color::TRANSPARENT.into(),
+                turn: Affine::IDENTITY,
+                pattern: None,
+            });
+        };
+        let extend = |repeats| if repeats { Extend::Repeat } else { Extend::Pad };
+        let mut brush = ImageBrush::new(image).with_quality(state.quality);
+        brush.sampler.x_extend = extend(repeats[0]);
+        brush.sampler.y_extend = extend(repeats[1]);
+        Ok(Resolved {
+            brush: brush.into(),
+            turn: Affine::IDENTITY,
+            pattern: Some(matrix),
+        })
+    }
+
+    /// The pixels of an image or canvas to draw from.
+    fn find(&mut self, source: Source) -> Result<Found, Error> {
+        if source == Source::Canvas(self.id) {
+            self.finish_batch()?;
+            return Ok(self.previous_image().map_or(Found::Nothing, Found::Image));
+        }
+        if let Some(image) = self.images.get(&source) {
+            return Ok(Found::Image(image.clone()));
+        }
+        let image = if let Source::Canvas(id) = source
+            && let Some(bitmap) = self.inputs.canvas_bitmap(id)
+            && !matches!(bitmap, Bitmap::Resident(_))
+        {
+            match bitmap {
+                Bitmap::Spilled(image) => image.clone(),
+                blank => return Ok(Found::Blank(blank.size())),
+            }
+        } else if let Some(data) = self.inputs.image(source) {
+            self.renderer.cached_image(self.document, source, data)
+        } else {
+            return Ok(Found::Nothing);
+        };
+        self.images.insert(source, image.clone());
+        Ok(Found::Image(image))
+    }
+
+    /// Empties the bitmap, whatever was to be drawn on it.
+    fn erase(&mut self) {
+        self.scene.reset();
+        self.batch = Batch::default();
+        self.pending = true;
     }
 
     fn clear(&mut self, state: &State, rect: Rect) -> Result<(), Error> {
@@ -736,9 +806,7 @@ impl<I: Inputs> Playback<'_, I> {
         }
         let bounds = self.bounds();
         if state.clears_bitmap(rect, bounds) {
-            self.scene.reset();
-            self.batch = Batch::default();
-            self.pending = true;
+            self.erase();
             return Ok(());
         }
         self.reserve(state, state.matrix.transform_rect_bbox(rect.abs()), true)?;
@@ -763,37 +831,20 @@ impl<I: Inputs> Playback<'_, I> {
         if src.is_zero_area() || dst.is_zero_area() {
             return Ok(());
         }
-        let image = if source == Source::Canvas(self.id) {
-            self.finish_batch()?;
-            let Some(image) = self.previous_image() else {
-                return Ok(());
-            };
-            image
-        } else if let Some(image) = self.images.get(&source) {
-            image.clone()
-        } else if let Source::Canvas(id) = source
-            && let Some(bitmap) = self.inputs.canvas_bitmap(id)
-            && !matches!(bitmap, Bitmap::Resident(_))
-        {
-            let Bitmap::Spilled(image) = bitmap else {
+        let image = match self.find(source)? {
+            Found::Image(image) => image,
+            Found::Blank(size) => {
                 // A transparent source can still clear destination pixels
                 // under copy, source-in and other compositing operations.
-                let [w, h] = bitmap.size().map(f64::from);
+                let [w, h] = size.map(f64::from);
                 if state.compose != Compose::SrcOver
                     && !src.intersect(Rect::new(0., 0., w, h)).is_zero_area()
                 {
                     self.draw(state, Rect::ZERO, |_| {})?;
                 }
                 return Ok(());
-            };
-            self.images.insert(source, image.clone());
-            image.clone()
-        } else if let Some(data) = self.inputs.image(source) {
-            let image = self.renderer.cached_image(self.document, source, data);
-            self.images.insert(source, image.clone());
-            image
-        } else {
-            return Ok(());
+            }
+            Found::Nothing => return Ok(()),
         };
         let scale = (dst.width() / src.width(), dst.height() / src.height());
         let map = Affine::translate((dst.x0, dst.y0))
@@ -843,7 +894,7 @@ impl<I: Inputs> Playback<'_, I> {
         if runs.is_empty() {
             return Ok(());
         }
-        let paint = if stroke { &state.stroke } else { &state.fill };
+        let paint = self.resolve(if stroke { &state.stroke } else { &state.fill }, state)?;
         let brush = &paint.brush;
         let outline = stroke.then_some(&state.outline);
         let bounds = self.bounds();
@@ -875,9 +926,9 @@ impl<I: Inputs> Playback<'_, I> {
                 _ => {
                     let mut layer = Scene::new();
                     let bounds = state.matrix.inverse().transform_rect_bbox(area);
-                    let middle = centered(paint, matrix);
+                    let moved = paint.moved(matrix);
                     let brush = brush.clone().multiply_alpha(state.alpha);
-                    layer.fill(Fill::NonZero, matrix, &brush, middle, &bounds);
+                    layer.fill(Fill::NonZero, matrix, &brush, moved, &bounds);
                     TextPaint::Texture(self.renderer.render(&layer, size)?)
                 }
             };
@@ -968,11 +1019,35 @@ fn pop_clips(scene: &mut Scene, state: &State) {
     }
 }
 
+/// What there is to draw of a source.
+enum Found {
+    Image(ImageData),
+    /// A canvas of this size that nothing was drawn on.
+    Blank([u32; 2]),
+    Nothing,
+}
+
+/// A paint with its image.
+struct Resolved {
+    brush: Brush,
+    /// Turns a conic gradient to where it starts.
+    turn: Affine,
+    /// Where a pattern is.
+    pattern: Option<Affine>,
+}
+
+impl Resolved {
+    fn moved(&self, matrix: Affine) -> Option<Affine> {
+        self.pattern
+            .or_else(|| Some(centered(&self.brush, matrix)? * self.turn))
+    }
+}
+
 /// Moves a gradient so that a pixel has the color of its middle. Vello takes that
 /// of its corner.
-fn centered(paint: &Paint, matrix: Affine) -> Option<Affine> {
-    let moves = matches!(paint.brush, Brush::Gradient(_)) && matrix.determinant() != 0.0;
-    moves.then(|| matrix.inverse() * Affine::translate((-0.5, -0.5)) * matrix * paint.turn)
+fn centered(brush: &Brush, matrix: Affine) -> Option<Affine> {
+    let moves = matches!(brush, Brush::Gradient(_)) && matrix.determinant() != 0.0;
+    moves.then(|| matrix.inverse() * Affine::translate((-0.5, -0.5)) * matrix)
 }
 
 fn image_brush(image: &ImageData, quality: ImageQuality, alpha: f32) -> ImageBrush<&ImageData> {

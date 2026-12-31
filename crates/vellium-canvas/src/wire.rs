@@ -17,23 +17,6 @@ use crate::Source;
 
 type Result<T> = std::result::Result<T, &'static str>;
 
-/// What shapes are filled with.
-#[derive(Clone, Debug)]
-pub(crate) struct Paint {
-    pub brush: Brush,
-    /// Turns a conic gradient to where it starts.
-    pub turn: Affine,
-}
-
-impl From<Color> for Paint {
-    fn from(color: Color) -> Self {
-        Self {
-            brush: color.into(),
-            turn: Affine::IDENTITY,
-        }
-    }
-}
-
 #[derive(Debug)]
 pub(crate) enum Command<'a> {
     Save,
@@ -53,6 +36,7 @@ pub(crate) enum Command<'a> {
     Pixels([i32; 2], [u32; 2], &'a [u8]),
     Filters(Vec<Filter>),
     IgnoreFilter,
+    Erase,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -61,6 +45,32 @@ pub(crate) enum Draw {
     Stroke,
     Clip,
     Clear,
+}
+
+/// What a shape is filled with.
+#[derive(Clone, Debug)]
+pub(crate) enum Paint {
+    Brush {
+        brush: Brush,
+        /// Turns a conic gradient to where it starts.
+        turn: Affine,
+    },
+    /// The pixels of another canvas, which repeat along x and y, or go on as they
+    /// are at the edge.
+    Pattern {
+        canvas: NodeId,
+        repeats: [bool; 2],
+        matrix: Affine,
+    },
+}
+
+impl From<Color> for Paint {
+    fn from(color: Color) -> Self {
+        Self::Brush {
+            brush: color.into(),
+            turn: Affine::IDENTITY,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -77,11 +87,23 @@ pub(crate) enum PathOp {
     Cubic(Point, Point, Point),
     Close,
     Ellipse(Arc),
+    /// A line towards a corner and an arc that touches both of its sides.
+    ArcTo(Point, Point, f64),
 }
 
 impl PathOp {
     pub fn append(self, path: &mut BezPath, matrix: Affine) {
         let point = |p| matrix * p;
+        // What comes after a closed part starts where that did.
+        if path.elements().last() == Some(&PathEl::ClosePath)
+            && !matches!(self, Self::Move(_) | Self::Close)
+            && let Some(start) = path.elements().iter().rev().find_map(|part| match part {
+                PathEl::MoveTo(start) => Some(*start),
+                _ => None,
+            })
+        {
+            path.move_to(start);
+        }
         match self {
             Self::Move(p) => path.move_to(point(p)),
             Self::Line(p) => line_or_move(path, point(p)),
@@ -98,8 +120,17 @@ impl PathOp {
                 path.curve_to(point(a), point(b), point(c));
             }
             Self::Close => {
-                if path.current_position().is_some() {
+                if !matches!(path.elements().last(), None | Some(PathEl::ClosePath)) {
                     path.close_path();
+                }
+            }
+            Self::ArcTo(corner, to, radius) => {
+                let from = path
+                    .current_position()
+                    .map_or(corner, |from| matrix.inverse() * from);
+                match corner_arc(from, corner, to, radius) {
+                    Some(arc) => Self::Ellipse(arc).append(path, matrix),
+                    None => line_or_move(path, point(corner)),
                 }
             }
             Self::Ellipse(arc) => {
@@ -120,6 +151,32 @@ impl PathOp {
             }
         }
     }
+}
+
+/// The arc of a radius that touches the lines from `from` to `corner` and from
+/// there to `to`, unless these are on one line.
+fn corner_arc(from: Point, corner: Point, to: Point, radius: f64) -> Option<Arc> {
+    let (before, after) = (from - corner, to - corner);
+    let lengths = before.hypot() * after.hypot();
+    let sin = before.cross(after) / lengths;
+    // As in Chromium, sides that almost go on straight count as one line. The arc
+    // would be far away.
+    if radius == 0.0 || !sin.is_finite() || sin.abs() <= 1.0 / 4096.0 {
+        return None;
+    }
+    // From the corner to where the arc touches, by the half of the angle there.
+    let half = before.cross(after).abs().atan2(before.dot(after)) / 2.0;
+    let start = corner + before.normalize() * (radius / half.tan());
+    let center =
+        corner + (before.normalize() + after.normalize()).normalize() * (radius / half.sin());
+    let turn = (std::f64::consts::PI - 2.0 * half) * -sin.signum();
+    Some(Arc::new(
+        center,
+        (radius, radius),
+        (start - center).atan2(),
+        turn,
+        0.0,
+    ))
 }
 
 fn line_or_move(path: &mut BezPath, point: Point) {
@@ -273,14 +330,39 @@ impl<'a> Reader<'a> {
                     rotation,
                 ))
             }
+            29 => {
+                let path = PathOp::ArcTo(self.point()?, self.point()?, self.number()?);
+                if matches!(path, PathOp::ArcTo(_, _, radius) if radius < 0.0) {
+                    return Err("negative JCV1 arc radius");
+                }
+                path
+            }
             _ => return Err("unknown JCV1 path opcode"),
         })
+    }
+
+    fn affine(&mut self) -> Result<Affine> {
+        let mut coeffs = [0.0; 6];
+        for value in &mut coeffs {
+            *value = self.number()?;
+        }
+        Ok(Affine::new(coeffs))
     }
 
     fn paint(&mut self) -> Result<Paint> {
         let mut turn = Affine::IDENTITY;
         let mut gradient = match self.word()? {
             0 => return Ok(self.color()?.into()),
+            4 => {
+                return Ok(Paint::Pattern {
+                    canvas: NodeId::from_raw(self.word()?),
+                    repeats: [
+                        self.enum_value(&[false, true])?,
+                        self.enum_value(&[false, true])?,
+                    ],
+                    matrix: self.affine()?,
+                });
+            }
             1 => Gradient::new_linear(self.point()?, self.point()?),
             2 => {
                 let start = self.point()?;
@@ -317,7 +399,7 @@ impl<'a> Reader<'a> {
         // A canvas mixes colors and their alpha apart.
         gradient.interpolation_alpha_space = InterpolationAlphaSpace::Unpremultiplied;
         gradient = gradient.with_stops(stops.as_slice());
-        Ok(Paint {
+        Ok(Paint::Brush {
             brush: gradient.into(),
             turn,
         })
@@ -416,14 +498,8 @@ impl<'a> Reader<'a> {
             1 => Command::Save,
             2 => Command::Restore,
             3 => Command::Begin,
-            4..=9 => Command::Path(self.path(op)?),
-            10 => {
-                let mut coeffs = [0.0; 6];
-                for value in &mut coeffs {
-                    *value = self.number()?;
-                }
-                Command::Transform(Affine::new(coeffs))
-            }
+            4..=9 | 29 => Command::Path(self.path(op)?),
+            10 => Command::Transform(self.affine()?),
             11..=13 => {
                 let draw = [Draw::Fill, Draw::Stroke, Draw::Clip][op as usize - 11];
                 let id = self.word()?;
@@ -442,9 +518,22 @@ impl<'a> Reader<'a> {
                 let len = self.word()? as usize;
                 let mut records = Reader(self.take(len)?);
                 let mut path = BezPath::new();
+                let (mut matrix, mut apart) = (Affine::IDENTITY, false);
                 while !records.0.is_empty() {
                     let (op, mut fields) = records.record()?;
-                    fields.path(op)?.append(&mut path, Affine::IDENTITY);
+                    // Another path that went in has its own transform, and does not
+                    // go on from the point before it.
+                    match op {
+                        3 => apart = true,
+                        10 => matrix = fields.affine()?,
+                        _ if apart => {
+                            let mut start = BezPath::new();
+                            fields.path(op)?.append(&mut start, matrix);
+                            apart = start.elements().is_empty();
+                            path.extend(start);
+                        }
+                        _ => fields.path(op)?.append(&mut path, matrix),
+                    }
                     fields.end()?;
                 }
                 Command::DefinePath(id, path)
@@ -503,6 +592,7 @@ impl<'a> Reader<'a> {
                     Command::IgnoreFilter
                 }
             },
+            30 => Command::Erase,
             _ => return Err("unknown JCV1 render opcode"),
         })
     }
@@ -543,6 +633,43 @@ mod tests {
             };
             assert_eq!(arc.sweep_angle, expected);
         }
+    }
+
+    #[test]
+    fn a_corner_gets_an_arc_unless_it_is_none() {
+        let corner = Point::new(10.0, 0.0);
+        let arc = |to, radius| corner_arc(Point::ORIGIN, corner, to, radius);
+        let right = arc(Point::new(10.0, 10.0), 4.0).unwrap();
+        assert!(right.center.distance(Point::new(6.0, 4.0)) < 1e-9);
+        assert!((right.start_angle + TAU / 4.0).abs() < 1e-9);
+        assert!((right.sweep_angle - TAU / 4.0).abs() < 1e-9);
+        let left = arc(Point::new(10.0, -10.0), 4.0).unwrap();
+        assert!(left.center.distance(Point::new(6.0, -4.0)) < 1e-9);
+        assert!((left.sweep_angle + TAU / 4.0).abs() < 1e-9);
+        for (to, radius) in [
+            (Point::new(20.0, 0.0), 4.0),
+            (Point::new(1.0, 0.001), 4.0),
+            (corner, 4.0),
+            (Point::new(10.0, 10.0), 0.0),
+        ] {
+            assert!(arc(to, radius).is_none(), "{to} {radius}");
+        }
+    }
+
+    #[test]
+    fn what_follows_a_closed_part_starts_where_that_did() {
+        let mut path = BezPath::new();
+        for part in [
+            PathOp::Move(Point::new(1.0, 1.0)),
+            PathOp::Move(Point::new(5.0, 5.0)),
+            PathOp::Line(Point::new(9.0, 5.0)),
+            PathOp::Close,
+            PathOp::Close,
+            PathOp::Line(Point::new(9.0, 9.0)),
+        ] {
+            part.append(&mut path, Affine::IDENTITY);
+        }
+        assert_eq!(path.to_svg(), "M1,1 M5,5 L9,5 Z M5,5 L9,9");
     }
 
     #[test]
