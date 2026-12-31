@@ -5,6 +5,10 @@
 //
 //   VELLIUM_PAGES=pages.jsonl VELLIUM_JOINED_SEEDS=0..500 cargo test --release \
 //     -p vellium-layout --test static_layout writes_pages -- --ignored
+//
+// VELLIUM_SEAM_SEEDS in place of VELLIUM_JOINED_SEEDS gives pages that have
+// subgrids, anchors and popovers too.
+//
 //   node src/joined-pages.mjs pages.jsonl [out.jsonl]
 import fs from "node:fs";
 
@@ -50,6 +54,12 @@ async function measure({ sheets, adopted, nodes }) {
     for (const [property, value] of node.style) own.style.setProperty(property, value);
     if (node.kind !== "shadow" && !own.parentNode) parent.append(own);
   }
+  for (const { name, open, invoker } of nodes) {
+    const popover = byName.get(name);
+    if (!open || !popover?.isConnected) continue;
+    const source = byName.get(invoker);
+    popover.showPopover(source?.isConnected ? { source } : {});
+  }
   for (let round = 0; round < 60; round++) {
     const moving = document.getAnimations();
     if (!moving.length) break;
@@ -72,7 +82,7 @@ for (const page of pages) {
   const [width, height] = page.size.map(Math.round);
   const tab = await browser.newPage({ viewport: { width, height }, colorScheme: page.dark ? "dark" : "light" });
   try {
-    await tab.setContent(`<!doctype html><style>html { font: 15px/20px "Liberation Sans" }</style><body>`);
+    await tab.setContent(`<!doctype html><style>@position-try --x { inset: auto; top: anchor(top); width: 30px } html { font: 15px/20px "Liberation Sans" }</style><body>`);
     const theirs = await tab.evaluate(measure, page);
     const found = [];
     page.nodes.forEach((node, index) => {

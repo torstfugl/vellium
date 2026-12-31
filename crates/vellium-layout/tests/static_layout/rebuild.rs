@@ -62,6 +62,8 @@ enum Op {
     State(u32, bool, ElementState),
     Value(u32, String),
     Listeners(u32, u32),
+    /// Names what opened a popover, or nothing.
+    Invoker(u32, u32),
     Shadow(u32, u32),
     /// Inserts a rule: a sheet, an index, what it is in, a selector and
     /// declarations.
@@ -986,6 +988,70 @@ const STYLES: [&[Declaration]; 4] = [
     ],
 ];
 
+/// What meets in pages where all of it is mixed: subgrids and anchors in clamps,
+/// beside floats and in containers, under masks and in scrollers.
+const SEAMS: [Declaration; 56] = [
+    ("display", "grid"),
+    ("display", "grid"),
+    ("display", "grid"),
+    ("grid-template-columns", "subgrid"),
+    ("grid-template-columns", "subgrid"),
+    ("grid-template-rows", "subgrid"),
+    ("grid-template-rows", "subgrid"),
+    ("grid-template-columns", "60px auto 1fr"),
+    ("grid-template-columns", "min-content minmax(30px, 1fr)"),
+    ("grid-template-rows", "auto 40px"),
+    ("grid-column", "span 2"),
+    ("grid-row", "span 2"),
+    ("grid-column", "1 / -1"),
+    ("gap", "6px"),
+    ("align-items", "baseline"),
+    ("mask", "linear-gradient(#000, transparent)"),
+    (
+        "mask",
+        "linear-gradient(currentcolor, #0004) content-box exclude, linear-gradient(#000 0 0)",
+    ),
+    ("mask-image", "radial-gradient(#000, transparent)"),
+    ("mask-image", "none"),
+    ("mask-size", "50% 20px"),
+    ("mask-clip", "text"),
+    ("opacity", "0.5"),
+    ("filter", "blur(1px)"),
+    ("will-change", "transform"),
+    ("mix-blend-mode", "multiply"),
+    ("clip-path", "inset(3px round 5px)"),
+    ("shape-outside", "circle()"),
+    ("shape-outside", "polygon(0 0, 100% 30px, 20px 100%)"),
+    ("shape-margin", "6px"),
+    ("float", "left"),
+    ("float", "right"),
+    ("-webkit-line-clamp", "2"),
+    ("-webkit-line-clamp", "3"),
+    ("display", "-webkit-box"),
+    ("-webkit-box-orient", "vertical"),
+    ("container-type", "inline-size"),
+    ("container-type", "size"),
+    ("container-type", "normal"),
+    ("overflow", "auto"),
+    ("overflow", "auto"),
+    ("overflow", "hidden"),
+    ("overflow", "visible"),
+    ("position", "sticky"),
+    ("top", "4px"),
+    ("position", "static"),
+    ("position", "relative"),
+    ("width", "min-content"),
+    ("width", "fit-content"),
+    ("max-width", "max-content"),
+    ("min-width", "min-content"),
+    ("width", "50%"),
+    ("height", "60px"),
+    ("height", "auto"),
+    ("display", "contents"),
+    ("display", "block"),
+    ("display", "none"),
+];
+
 const TEXT_TAGS: [&str; 7] = ["div", "div", "span", "span", "span", "p", "br"];
 
 /// What boxes take without another layout, with what paints by it.
@@ -1152,6 +1218,7 @@ struct Node {
     mask: u32,
     value: Option<String>,
     listeners: u32,
+    invoker: Option<u32>,
     shadow: Option<u32>,
     adopted: Vec<usize>,
     /// The slottables that the engine was last told a slot has.
@@ -1170,6 +1237,7 @@ impl Node {
             mask: 0,
             value: None,
             listeners: 0,
+            invoker: None,
             shadow: None,
             adopted: Vec::new(),
             assigned: Vec::new(),
@@ -1313,6 +1381,10 @@ type Place = (u32, u8);
 /// The scrollbars of a document after a layout, the horizontal one first.
 type Bars = BTreeMap<Place, (FragmentKind, [bool; 2])>;
 
+/// The boxes with a scrollbar that has nothing to scroll, with the size of their
+/// port and their content.
+type Left = BTreeMap<Place, [Size; 2]>;
+
 /// What each box scrolls.
 fn contents(side: &Side<'_>) -> BTreeMap<Place, Rect> {
     let nodes = &side.engine.snapshot().0.nodes;
@@ -1369,6 +1441,7 @@ struct History {
     /// Nodes put into a list since the last flush, and since the last layout.
     put: Vec<u32>,
     inserted: HashSet<u32>,
+    left: Left,
 }
 
 impl History {
@@ -1460,10 +1533,12 @@ impl History {
 const OVERFLOW: [&str; 2] = ["overflow-x", "overflow-y"];
 
 /// Checks that no scrollbar is missing, and that one which a new document
-/// does not have is there because the content overflows beside it.
+/// does not have is there because the content overflows beside it. `left` gets those
+/// for which that was so only before they had it.
 fn overflows(
     side: &mut Side<'_>,
     plain: &Side<'_>,
+    (start, left): (&Bars, &mut Left),
     model: &Model,
     frame: &FrameInput<'_>,
 ) -> Result<(), Failure> {
@@ -1582,8 +1657,14 @@ fn overflows(
                 port.size.width - padding.left - padding.right,
             ][axis]
                 > 0.0;
-            if has[axis] && !new[axis] && !over[axis] || scrolls && room && over[axis] && !has[axis]
-            {
+            let place = (name, fragment.kind as u8);
+            // It took both when it was new, each perhaps only for the other one, and
+            // was not laid out since.
+            let sizes = [port.size, content.size];
+            let is_left = has[axis] && !new[axis] && !over[axis];
+            if is_left && (!start.contains_key(&place) || left.get(&place) == Some(&sizes)) {
+                left.insert(place, sizes);
+            } else if is_left || scrolls && room && over[axis] && !has[axis] {
                 let text = format!("{name} axis {axis}: {scroll:?}, new {new:?}");
                 return Err(Failure("scrollbars", text));
             }
@@ -1789,6 +1870,11 @@ impl Model {
                     side.assign(slot, &nodes);
                 }
                 let inside = self.below(*node);
+                // A popover holds what opened it.
+                let mut invokers = self.nodes.values().filter_map(|node| node.invoker);
+                if invokers.any(|invoker| inside.contains(&invoker)) {
+                    return false;
+                }
                 for node in inside {
                     self.nodes.remove(&node);
                     let id = side.ids.remove(&node).unwrap();
@@ -1863,6 +1949,15 @@ impl Model {
                 };
                 node.listeners = bits;
                 side.record(Opcode::Listeners, name, bits, 0);
+            }
+            &Op::Invoker(name, invoker) => {
+                let known = self.element(invoker).map(|_| invoker);
+                let Some(node) = self.element(name) else {
+                    return false;
+                };
+                node.invoker = known;
+                let invoker = known.map_or(0, |invoker| side.ids[&invoker]);
+                side.record(Opcode::SetInvoker, name, invoker, 0);
             }
             Op::Rule(sheet, index, within, selector, declarations) => {
                 let rules = &mut self.sheets[*sheet];
@@ -1985,6 +2080,13 @@ impl Model {
         for &name in &all {
             if !self.nodes[&name].assigned.is_empty() {
                 side.assign(name, &self.nodes[&name].assigned);
+            }
+        }
+        for &name in &all {
+            if let Some(invoker) = self.nodes[&name].invoker
+                && let Some(&invoker) = side.ids.get(&invoker)
+            {
+                side.record(Opcode::SetInvoker, name, invoker, 0);
             }
         }
         if let Some(focused) = self.focused {
@@ -2472,7 +2574,7 @@ fn run(
                     pack,
                     &mut model,
                     &mut edited,
-                    &start,
+                    (&start, &mut history.left),
                     caches,
                     &mut random,
                     paths,
@@ -2488,7 +2590,7 @@ fn compare<'a>(
     pack: &'a Pack,
     model: &mut Model,
     edited: &mut Side<'a>,
-    start: &Bars,
+    (start, left): (&Bars, &mut Left),
     (cache, paints, accessibility): (&mut ProjectionCache, bool, bool),
     random: &mut Random,
     paths: &mut Paths,
@@ -2509,11 +2611,27 @@ fn compare<'a>(
     };
     let mut built = build(start);
     if start.is_empty() {
-        overflows(edited, &built, model, &frame)?;
+        overflows(edited, &built, (start, left), model, &frame)?;
     } else {
         let plain = build(&Bars::new());
-        overflows(edited, &plain, model, &frame)?;
+        overflows(edited, &plain, (start, left), model, &frame)?;
         paths.kept_bars += usize::from(bars(edited) != bars(&plain));
+    }
+    // A scroller that a layout left as it was can have a scrollbar with nothing
+    // to scroll since its own last one, which started without it.
+    let (own, new) = (bars(edited), bars(&built));
+    let mut other = own.keys().chain(new.keys());
+    if other.any(|place| own.get(place) != new.get(place) && left.contains_key(place)) {
+        paths.other_bars += 1;
+        return Ok(());
+    }
+    if own != new {
+        let mut start = start.clone();
+        start.retain(|place, _| own.get(place) == new.get(place));
+        let again = build(&start);
+        if bars(&again) == own {
+            built = again;
+        }
     }
     // A new document first lays containers out without what is in them, which can
     // take away a scrollbar that the content would keep. `overflows` found both
@@ -2715,6 +2833,8 @@ struct Author<'a> {
     joined: bool,
     /// Whether the page has inputs whose parts are in shadow trees.
     controls: bool,
+    /// Whether it has subgrids, anchors, masks and a top layer as well.
+    seams: bool,
 }
 
 /// What the pages and the edits have the most of.
@@ -2735,6 +2855,7 @@ enum Most {
     Anchors,
     Joined,
     Controls,
+    Seams,
 }
 
 impl Author<'_> {
@@ -2811,7 +2932,8 @@ impl Author<'_> {
             .map(|_| self.declaration())
             .collect();
         // Apart from each other these seldom come to a box with an anchor.
-        if self.anchors && self.random.below(3) != 0 {
+        let anchored = self.anchors || self.seams && self.random.below(3) == 0;
+        if anchored && self.random.below(3) != 0 {
             let name = self.random.pick(&["--a", "--a", "--b"]);
             if self.random.below(2) == 0 {
                 declarations.push(("anchor-name", name));
@@ -2825,7 +2947,21 @@ impl Author<'_> {
     }
 
     fn declaration(&mut self) -> Declaration {
-        if self.joined && self.random.below(5) != 0 {
+        if self.seams && self.random.below(2) == 0 {
+            // Boxes in each other with the sizes of the others would have huge text.
+            let letters = &LETTERS[..6];
+            let lists = [
+                &SEAMS[..],
+                &SEAMS,
+                &GRIDS,
+                &ANCHORS,
+                &LINES,
+                &LIMITS,
+                letters,
+            ];
+            let list = self.random.pick(&lists);
+            self.random.pick(list)
+        } else if self.joined && self.random.below(5) != 0 {
             let lists = [&JOINED[..], &JOINED, &MIXED, &CONTAINERS, &FLOATS, &TEXTS];
             let list = self.random.pick(&lists);
             self.random.pick(list)
@@ -2870,7 +3006,9 @@ impl Author<'_> {
         };
         let mut selector = selector(random);
         let mut declarations = self.declarations();
-        if self.letters && self.random.below(3) != 0 {
+        let has_letter =
+            self.letters && self.random.below(3) != 0 || self.seams && self.random.below(4) == 0;
+        if has_letter {
             selector += "::first-letter";
         } else if self.lists && self.random.below(3) == 0 {
             selector += "::marker";
@@ -2951,6 +3089,13 @@ impl Author<'_> {
 
     /// Makes a box with something in it that takes several elements or styles.
     fn block(&mut self) -> u32 {
+        if self.seams && self.random.below(2) == 0 {
+            return if self.random.below(2) == 0 {
+                self.subgrid()
+            } else {
+                self.anchored()
+            };
+        }
         match self.random.below(3) {
             0 => self.details(),
             1 => {
@@ -2983,6 +3128,69 @@ impl Author<'_> {
                 clamped
             }
         }
+    }
+
+    /// A grid whose items take its tracks.
+    fn subgrid(&mut self) -> u32 {
+        let grid = self.element_in(0, "div");
+        self.push(Op::Style(grid, "display", "grid"));
+        let columns = ["auto 1fr 50px", "repeat(3, auto)", "1fr 2fr", "30% auto"];
+        let columns = self.random.pick(&columns);
+        self.push(Op::Style(grid, "grid-template-columns", columns));
+        for _ in 0..=self.random.below(3) {
+            let item = self.element_in(grid, "div");
+            self.push(Op::Style(item, "display", "grid"));
+            let spans = self.random.pick(&["span 2", "1 / -1", "span 3"]);
+            self.push(Op::Style(item, "grid-column", spans));
+            let axes = ["grid-template-columns", "grid-template-rows"];
+            let axis = self.random.pick(&axes);
+            self.push(Op::Style(item, axis, "subgrid"));
+            for _ in 0..=self.random.below(3) {
+                let cell = self.element_in(item, "div");
+                match self.random.below(5) {
+                    0 => self.clamp(cell),
+                    1 => {
+                        let float = self.element_in(cell, "div");
+                        self.push(Op::Style(float, "float", "left"));
+                        self.words_in(float);
+                    }
+                    2 => self.push(Op::Style(cell, "container-type", "inline-size")),
+                    _ => {}
+                }
+                self.words_in(cell);
+            }
+        }
+        grid
+    }
+
+    /// A box with an anchor in it, and one or two boxes beside that.
+    fn anchored(&mut self) -> u32 {
+        let around = self.element_in(0, "div");
+        if self.random.below(3) != 0 {
+            self.push(Op::Style(around, "position", "relative"));
+        }
+        if self.random.below(3) == 0 {
+            self.push(Op::Style(around, "overflow", "auto"));
+            self.push(Op::Style(around, "height", "60px"));
+        }
+        self.words_in(around);
+        let tag = self.random.pick(&["div", "span", "button"]);
+        let anchor = self.element_in(around, tag);
+        self.words_in(anchor);
+        if self.random.below(3) == 0 {
+            self.push(Op::Style(anchor, "float", "right"));
+        }
+        self.push(Op::Style(anchor, "anchor-name", "--a"));
+        for _ in 0..=self.random.below(2) {
+            let beside = self.element_in(around, "div");
+            self.words_in(beside);
+            let position = self.random.pick(&["absolute", "fixed"]);
+            self.push(Op::Style(beside, "position", position));
+            self.push(Op::Style(beside, "position-anchor", "--a"));
+            let (property, value) = self.random.pick(&BESIDE);
+            self.push(Op::Style(beside, property, value));
+        }
+        around
     }
 
     fn element_in(&mut self, parent: u32, tag: &'static str) -> u32 {
@@ -3314,6 +3522,15 @@ impl Author<'_> {
                     let value = Some("manual".to_owned());
                     self.push(Op::Attribute(element, "popover", value));
                 }
+                if self.seams {
+                    let invoker = self.element();
+                    let invoker = if self.random.below(3) == 0 {
+                        0
+                    } else {
+                        invoker
+                    };
+                    self.push(Op::Invoker(element, invoker));
+                }
                 self.push(Op::State(element, true, open));
             }
             2 => {}
@@ -3425,7 +3642,7 @@ impl Author<'_> {
             return;
         }
         let element = self.element();
-        if self.top_layer && self.random.below(4) == 0 {
+        if self.top_layer && self.random.below(4) == 0 || self.seams && self.random.below(12) == 0 {
             self.top_layer_edit(element);
             return;
         }
@@ -3639,11 +3856,12 @@ fn write(pack: &Pack, seed: u64, most: Most) -> Vec<Op> {
         limits: most == Most::Limits,
         letters: most == Most::Letters,
         lists: most == Most::Lists,
-        texts: matches!(most, Most::Texts | Most::Joined),
+        texts: matches!(most, Most::Texts | Most::Joined | Most::Seams),
         top_layer: most == Most::TopLayer,
         lines: most == Most::Lines,
         anchors: most == Most::Anchors,
-        joined: most == Most::Joined,
+        joined: matches!(most, Most::Joined | Most::Seams),
+        seams: most == Most::Seams,
         controls: most == Most::Controls,
     };
     author.page(seed.is_multiple_of(3), seed % 8 == 6);
@@ -3806,6 +4024,9 @@ fn run_seeds(variable: &str, usual: &str, most: Most, overlay: bool) {
         if overlay {
             ops.insert(0, Op::OverlayScrollbars);
         }
+        if most == Most::Seams && seed.is_multiple_of(2) {
+            ops.insert(0, Op::TextThreads);
+        }
         if let Some(failure) = outcome(&pack, &ops, 0, &mut paths) {
             let (ops, failure) = reduce(&pack, ops, failure);
             eprintln!("seed {seed}, {}", report(&ops, &failure));
@@ -3824,7 +4045,7 @@ fn run_seeds(variable: &str, usual: &str, most: Most, overlay: bool) {
         other_bars,
     } = paths;
     // Edits at the top lay out the whole page.
-    let mixed = matches!(most, Most::Mixed | Most::Joined);
+    let mixed = matches!(most, Most::Mixed | Most::Joined | Most::Seams);
     let enough = if mixed { frames / 8 } else { frames / 2 };
     let ran = partial > enough
         && other_bars * 20 < frames
@@ -3922,31 +4143,56 @@ fn edits_among_everything_give_what_a_new_document_gives() {
     run_seeds("VELLIUM_JOINED_SEEDS", "0..6", Most::Joined, false);
 }
 
+/// Subgrids, anchors, masks, shapes and the top layer among those.
+#[test]
+fn edits_where_features_meet_give_what_a_new_document_gives() {
+    run_seeds("VELLIUM_SEAM_SEEDS", "0..6", Most::Seams, false);
+}
+
 /// Writes random pages with some of everything to the file `VELLIUM_PAGES`, one in
 /// each line, with the rects that all elements have, for
-/// `tests/reftests/src/joined-pages.mjs`. `VELLIUM_JOINED_SEEDS` says which.
+/// `tests/reftests/src/joined-pages.mjs`. `VELLIUM_JOINED_SEEDS` says which, or
+/// `VELLIUM_SEAM_SEEDS` for pages with subgrids, anchors and popovers too.
 #[test]
 #[ignore = "writes pages to compare with chromium"]
 fn writes_pages_with_some_of_everything() {
     let path = std::env::var("VELLIUM_PAGES").expect("VELLIUM_PAGES");
-    let seeds = std::env::var("VELLIUM_JOINED_SEEDS").expect("VELLIUM_JOINED_SEEDS");
+    let (seeds, most) = match std::env::var("VELLIUM_SEAM_SEEDS") {
+        Ok(seeds) => (seeds, Most::Seams),
+        Err(_) => {
+            let seeds = std::env::var("VELLIUM_JOINED_SEEDS").expect("VELLIUM_JOINED_SEEDS");
+            (seeds, Most::Joined)
+        }
+    };
     let (from, to) = seeds.split_once("..").expect("a range of seeds");
     // `joined-pages.mjs` has the same rule.
-    let pack = Fixture::new("html { font: 15px/20px Liberation Sans }").pack();
+    let pack = Fixture::new(
+        "@position-try --x { inset: auto; top: anchor(top); width: 30px }
+        html { font: 15px/20px Liberation Sans }",
+    )
+    .pack();
+    let open = ElementState::POPOVER_OPEN;
     let mut lines = String::new();
     for seed in from.parse::<u64>().unwrap()..to.parse().unwrap() {
         let mut model = Model::new();
         let mut side = Side::new(&pack);
-        for op in write(&pack, seed, Most::Joined) {
+        for op in write(&pack, seed, most) {
             // The other page has no pointer, focus or typed values.
-            if !matches!(
-                op,
-                Op::State(..) | Op::Focus(..) | Op::Value(..) | Op::Scroll(..)
-            ) {
+            let skipped = match op {
+                Op::State(_, _, state) => state != open,
+                _ => matches!(op, Op::Focus(..) | Op::Value(..) | Op::Scroll(..)),
+            };
+            if !skipped {
                 model.apply(&op, &mut side);
             }
         }
         model.assign();
+        for node in model.nodes.values_mut() {
+            // Nothing else can be shown in the top layer.
+            if node.attribute("popover").is_none() {
+                node.state &= !open.bits();
+            }
+        }
         let mut side = Side::new(&pack);
         model.build(&mut side);
         side.flush();
@@ -3976,6 +4222,7 @@ fn writes_pages_with_some_of_everything() {
                 serde_json::json!({
                     "name": name, "kind": kind, "text": text, "parent": host, "rect": rect,
                     "attributes": node.attributes, "style": node.style, "adopted": node.adopted,
+                    "open": node.state & open.bits() != 0, "invoker": node.invoker,
                 })
             })
             .collect();
@@ -4382,21 +4629,41 @@ fn a_transition_to_none_leaves_nothing() {
     }
 }
 
-/// A new document has no sizes of containers to start from.
 #[test]
-fn edits_in_containers_give_what_a_new_document_gives() {
-    run_seeds("VELLIUM_CONTAINER_SEEDS", "0..8", Most::Containers, false);
+fn placeholders_and_backdrops_follow_the_width_of_the_window() {
+    let rule = |selector: &str, declaration| Op::Rule(0, 0, "", selector.into(), vec![declaration]);
+    check_edits(&[
+        rule("::placeholder", ("font-size", "4vw")),
+        rule("::backdrop", ("width", "50vw")),
+        Op::Element(101, "textarea"),
+        Op::Attribute(101, "placeholder", Some("every block".into())),
+        Op::Insert(super::BODY, 101, 0),
+        Op::Element(102, "div"),
+        Op::Insert(super::BODY, 102, 0),
+        Op::State(102, true, ElementState::POPOVER_OPEN),
+        Op::Frame(true, true),
+        Op::Resize(400.0, 480.0),
+        Op::Frame(true, true),
+    ]);
 }
 
-/// Boxes and text take these styles in place.
 #[test]
-fn color_edits_give_what_a_new_document_gives() {
-    run_seeds("VELLIUM_COLOR_SEEDS", "0..6", Most::Colors, false);
-}
-
-#[test]
-fn color_edits_with_overlay_scrollbars_give_what_a_new_document_gives() {
-    run_seeds("VELLIUM_COLOR_SEEDS", "6..10", Most::Colors, true);
+fn threads_leave_balanced_lines_with_a_float_to_the_layout() {
+    let mut ops = vec![Op::TextThreads];
+    let text = "continues every of continues in every ".repeat(4);
+    // The layout can be first at some of them.
+    for name in (101..601).step_by(10) {
+        ops.extend(block(name, "div", super::BODY, &text));
+        ops.push(Op::Style(name, "text-wrap", "balance"));
+        ops.extend(block(name + 2, "div", name, "in"));
+        ops.push(Op::Style(name + 2, "float", "left"));
+        ops.extend([
+            Op::Text(name + 4, text.clone()),
+            Op::Insert(name, name + 4, 0),
+        ]);
+    }
+    ops.push(Op::Frame(true, true));
+    check_edits(&ops);
 }
 
 /// The box is beside the outer anchor once the inner one is in the top layer.
@@ -4423,6 +4690,78 @@ fn an_anchor_that_opens_leaves_its_boxes_to_the_one_around_it() {
         Op::Frame(true, true),
     ]);
     check_edits(&ops);
+}
+
+#[test]
+fn a_subgrid_with_baselines_keeps_its_lines_through_an_edit_around_it() {
+    let mut ops = Vec::new();
+    let mut put = |parent, name, style: &[Declaration]| {
+        ops.extend([Op::Element(name, "div"), Op::Insert(parent, name, 0)]);
+        let style = style.iter();
+        ops.extend(style.map(|&(property, value)| Op::Style(name, property, value)));
+    };
+    put(super::BODY, 101, &[]);
+    put(101, 102, &[]);
+    put(102, 129, &[]);
+    put(129, 131, &[]);
+    put(129, 133, &[("position", "fixed")]);
+    put(131, 138, &[("display", "grid")]);
+    let rows = [("display", "grid"), ("grid-template-rows", "subgrid")];
+    put(138, 139, &rows);
+    put(139, 140, &[]);
+    put(139, 142, &[]);
+    put(138, 144, &[]);
+    put(144, 145, &[("overflow", "hidden")]);
+    let baseline = vec![("align-items", "baseline")];
+    let rule = Op::Rule(0, 0, "", ":nth-last-child(2)".into(), baseline);
+    ops.insert(0, rule);
+    ops.extend([
+        Op::Text(141, "a".into()),
+        Op::Insert(140, 141, 0),
+        Op::Frame(true, true),
+        Op::Element(151, "div"),
+        Op::Insert(101, 151, 0),
+        Op::Frame(true, true),
+    ]);
+    check_edits(&ops);
+}
+
+/// As in Chromium, only a layout of the box itself takes the scrollbar away.
+#[test]
+fn a_box_that_is_moved_keeps_a_scrollbar_with_nothing_to_scroll() {
+    let mut ops = block(101, "div", super::BODY, "").to_vec();
+    ops.extend(block(103, "div", super::BODY, "a"));
+    ops.extend([
+        Op::Style(103, "position", "relative"),
+        Op::Style(103, "overflow", "auto"),
+        Op::Element(105, "div"),
+        Op::Style(105, "position", "absolute"),
+        Op::Style(105, "height", "200px"),
+        // It is only wide where there is no scrollbar beside it.
+        Op::Style(105, "width", "calc(max(0px, 100% - 620px) * 1000 + 10px)"),
+        Op::Insert(103, 105, 0),
+        Op::Frame(true, true),
+        Op::SetText(102, "a".into()),
+        Op::Frame(true, true),
+    ]);
+    check_edits(&ops);
+}
+
+/// A new document has no sizes of containers to start from.
+#[test]
+fn edits_in_containers_give_what_a_new_document_gives() {
+    run_seeds("VELLIUM_CONTAINER_SEEDS", "0..8", Most::Containers, false);
+}
+
+/// Boxes and text take these styles in place.
+#[test]
+fn color_edits_give_what_a_new_document_gives() {
+    run_seeds("VELLIUM_COLOR_SEEDS", "0..6", Most::Colors, false);
+}
+
+#[test]
+fn color_edits_with_overlay_scrollbars_give_what_a_new_document_gives() {
+    run_seeds("VELLIUM_COLOR_SEEDS", "6..10", Most::Colors, true);
 }
 
 /// What is around an anchor can get new boxes that are where the old ones were.
@@ -4487,40 +4826,6 @@ fn a_table_row_that_becomes_an_anchor_gets_its_boxes() {
     check_edits(&ops);
 }
 
-#[test]
-fn a_subgrid_with_baselines_keeps_its_lines_through_an_edit_around_it() {
-    let mut ops = Vec::new();
-    let mut put = |parent, name, style: &[Declaration]| {
-        ops.extend([Op::Element(name, "div"), Op::Insert(parent, name, 0)]);
-        let style = style.iter();
-        ops.extend(style.map(|&(property, value)| Op::Style(name, property, value)));
-    };
-    put(super::BODY, 101, &[]);
-    put(101, 102, &[]);
-    put(102, 129, &[]);
-    put(129, 131, &[]);
-    put(129, 133, &[("position", "fixed")]);
-    put(131, 138, &[("display", "grid")]);
-    let rows = [("display", "grid"), ("grid-template-rows", "subgrid")];
-    put(138, 139, &rows);
-    put(139, 140, &[]);
-    put(139, 142, &[]);
-    put(138, 144, &[]);
-    put(144, 145, &[("overflow", "hidden")]);
-    let baseline = vec![("align-items", "baseline")];
-    let rule = Op::Rule(0, 0, "", ":nth-last-child(2)".into(), baseline);
-    ops.insert(0, rule);
-    ops.extend([
-        Op::Text(141, "a".into()),
-        Op::Insert(140, 141, 0),
-        Op::Frame(true, true),
-        Op::Element(151, "div"),
-        Op::Insert(101, 151, 0),
-        Op::Frame(true, true),
-    ]);
-    check_edits(&ops);
-}
-
 /// Its columns and its ratio give it another width than its text does.
 #[test]
 fn a_limit_by_content_leaves_out_the_tracks_of_a_subgrid() {
@@ -4544,42 +4849,5 @@ fn a_limit_by_content_leaves_out_the_tracks_of_a_subgrid() {
         Op::SetText(108, "every other".into()),
         Op::Frame(true, true),
     ]);
-    check_edits(&ops);
-}
-
-#[test]
-fn placeholders_and_backdrops_follow_the_width_of_the_window() {
-    let rule = |selector: &str, declaration| Op::Rule(0, 0, "", selector.into(), vec![declaration]);
-    check_edits(&[
-        rule("::placeholder", ("font-size", "4vw")),
-        rule("::backdrop", ("width", "50vw")),
-        Op::Element(101, "textarea"),
-        Op::Attribute(101, "placeholder", Some("every block".into())),
-        Op::Insert(super::BODY, 101, 0),
-        Op::Element(102, "div"),
-        Op::Insert(super::BODY, 102, 0),
-        Op::State(102, true, ElementState::POPOVER_OPEN),
-        Op::Frame(true, true),
-        Op::Resize(400.0, 480.0),
-        Op::Frame(true, true),
-    ]);
-}
-
-#[test]
-fn threads_leave_balanced_lines_with_a_float_to_the_layout() {
-    let mut ops = vec![Op::TextThreads];
-    let text = "continues every of continues in every ".repeat(4);
-    // The layout can be first at some of them.
-    for name in (101..601).step_by(10) {
-        ops.extend(block(name, "div", super::BODY, &text));
-        ops.push(Op::Style(name, "text-wrap", "balance"));
-        ops.extend(block(name + 2, "div", name, "in"));
-        ops.push(Op::Style(name + 2, "float", "left"));
-        ops.extend([
-            Op::Text(name + 4, text.clone()),
-            Op::Insert(name, name + 4, 0),
-        ]);
-    }
-    ops.push(Op::Frame(true, true));
     check_edits(&ops);
 }

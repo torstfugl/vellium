@@ -954,6 +954,8 @@ fn rectangle(x: f32, y: f32, w: f32, h: f32) -> [PathCommand; 5] {
 #[test]
 fn only_the_part_of_a_path_in_the_viewport_takes_memory() {
     let Some(mut gpu) = gpu() else { return };
+    // A fallback adapter starts with one, as a check that it works.
+    gpu.release_vello();
     let mut draw = |origin: f32, width: f32| {
         let mut scene = Scene::new([64, 40], 1.0, PaintValues::default());
         let mut add = |rect: Rect, fill| {

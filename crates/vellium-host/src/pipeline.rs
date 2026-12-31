@@ -938,9 +938,8 @@ mod tests {
         }
         let seeds = std::env::var("VELLIUM_TEXT_SEEDS").unwrap_or_else(|_| "0..6".into());
         let (from, to) = seeds.split_once("..").unwrap();
-        for seed in from.parse::<u64>().unwrap()..to.parse().unwrap() {
-            type_at_random(seed);
-        }
+        let seeds = from.parse::<u64>().unwrap()..to.parse().unwrap();
+        crate::parallel::map(seeds, crate::parallel::drawing_threads(), type_at_random);
     }
 
     fn type_at_random(seed: u64) {

@@ -4,6 +4,7 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 
 import { VelliumDriver } from "../../../../tests/compat/src/vellium-driver.mjs";
@@ -21,12 +22,8 @@ try {
   await driver.waitForIdle(2);
   await driver.request("app.quit", {}, 5_000);
   const child = driver._child;
-  const exit = child.exitCode === null
-    ? await Promise.race([
-        new Promise((resolve) => child.once("exit", (code, signal) => resolve({ code, signal }))),
-        new Promise((_, reject) => setTimeout(() => reject(new Error("runtime did not exit within 10 seconds")), 10_000)),
-      ])
-    : { code: child.exitCode, signal: child.signalCode };
+  if (child.exitCode === null) await once(child, "exit", { signal: AbortSignal.timeout(10_000) });
+  const exit = { code: child.exitCode, signal: child.signalCode };
   assert.deepEqual(exit, { code: 0, signal: null }, `runtime exit: ${JSON.stringify(exit)}\n${driver.stderrText()}`);
   assert.ok(fs.existsSync(tap), "the recording was not written");
 

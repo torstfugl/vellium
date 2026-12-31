@@ -756,7 +756,7 @@ fn sends_all_that_is_shown_again_for_a_new_device() {
     };
 
     std::thread::scope(|scope| {
-        let server = scope.spawn(|| serve(&listener, 2, "image/png", PNG));
+        let server = scope.spawn(|| serve(&listener, 1, "image/png", PNG));
         engine.update_layout(&input).unwrap();
         wakes.recv_timeout(Duration::from_secs(4)).unwrap();
         engine.update_layout(&input).unwrap();
@@ -775,6 +775,8 @@ fn sends_all_that_is_shown_again_for_a_new_device() {
         assert!(first.len() > 10, "too little to tell: {}", first.len());
         assert_eq!(first, second);
 
+        server.join().unwrap();
+        let server = scope.spawn(|| serve(&listener, 1, "image/png", PNG));
         wakes.recv_timeout(Duration::from_secs(4)).unwrap();
         engine.update_layout(&input).unwrap();
         let new = key(&engine);

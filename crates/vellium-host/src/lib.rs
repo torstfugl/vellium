@@ -25,6 +25,8 @@ mod memory;
 mod menu;
 mod native;
 mod overlay_control;
+#[cfg(test)]
+mod parallel;
 mod pipeline;
 mod replay;
 mod runtime;

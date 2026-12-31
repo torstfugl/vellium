@@ -8,6 +8,7 @@ use vellium_js::document::MenuDocument;
 use vellium_types::a11y::{A11yRequest, A11yUpdate, accesskit as ax};
 
 use super::*;
+use crate::parallel;
 
 const PAGE: &str = r#"
     document.body.style.cssText = 'margin: 0; height: 2000px';
@@ -344,9 +345,8 @@ fn check(window: &Window, tree: &Tree, step: &str) {
 
 #[test]
 fn frames_are_where_the_page_shows_them() {
-    follow("Object.keys(frames)", &STEPS);
-    follow("Object.keys(frames)", &STRUCTURE);
-    for alone in [
+    let all = [&STEPS[..], &STRUCTURE].map(|steps| ("Object.keys(frames)", steps));
+    let alone = [
         "['fixed']",
         "['hidden']",
         "['sticky']",
@@ -354,15 +354,18 @@ fn frames_are_where_the_page_shows_them() {
         "['turned']",
         "['deep']",
         "['outer', 'inner']",
-    ] {
-        follow(alone, &ALONE);
-    }
+    ];
+    let alone = alone.map(|shown| (shown, &ALONE[..]));
+    let pages = all.into_iter().chain(alone);
+    parallel::map(pages, parallel::threads(1), |(shown, steps)| {
+        follow(shown, steps);
+    });
 }
 
 /// Follows the steps on a page with some of its iframes.
 fn follow(shown: &str, steps: &[(&str, usize)]) {
     // Every step from a new projection, and from the updates before it.
-    for fresh in [true, false] {
+    parallel::map([true, false], 2, |fresh| {
         with_menu_bar(|mut window| {
             window.eval(PAGE);
             window.eval(&format!(
@@ -394,7 +397,7 @@ fn follow(shown: &str, steps: &[(&str, usize)]) {
                 check(&window, &tree, step);
             }
         });
-    }
+    });
 }
 
 /// Script can put nodes where an element shows none of its children.

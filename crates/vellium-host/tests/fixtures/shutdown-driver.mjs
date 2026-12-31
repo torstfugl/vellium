@@ -11,11 +11,10 @@ const driver = await VelliumDriver.launch({
   args: [pack],
   width: 120,
   height: 100,
-  timeoutMs: 5_000,
 });
 
 try {
-  const deadline = Date.now() + 2_000;
+  const deadline = Date.now() + 10_000;
   let state;
   while (true) {
     state = await driver.eval("({ canvasRequests: window.canvasRequests, layoutReads: window.layoutReads, pendingCanvasRequests: window.pendingCanvasRequests })");

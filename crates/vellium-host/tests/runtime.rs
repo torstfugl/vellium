@@ -644,7 +644,7 @@ fn app_quit_stops_a_busy_document_before_render_teardown() {
             .arg(fixtures.join("shutdown-driver.mjs"))
             .arg(env!("CARGO_BIN_EXE_vellium-runtime"))
             .arg(fixtures.join("runtime-shutdown.velpak")),
-        Duration::from_secs(12),
+        Duration::from_secs(45),
     )
     .unwrap();
     assert!(

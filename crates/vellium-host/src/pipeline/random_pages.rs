@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Random pages that change and scroll. What a frame draws over the last one
 //! has to be what a whole draw shows.
-//! `VELLIUM_PAGE_SEEDS=0..500` runs other seeds than the usual few.
+//! `VELLIUM_PAGE_SEEDS=0..500` and `VELLIUM_SEAM_PAGE_SEEDS` run other seeds than
+//! the usual few.
 
 use std::{fmt::Write as _, sync::mpsc, time::Instant};
 
@@ -12,12 +13,12 @@ use vellium_types::{
     NodeId, Point, Size,
     engine::{DecodedBatch, DocumentEngine, FrameInput, ScrollSync},
     fragment::{MirrorRead, NodeKind},
-    journal::{AtomKind, Opcode, Record},
+    journal::{AtomKind, ElementState, Opcode, Record},
     render::{FramePainter, Viewport},
 };
 
 use super::{StartupReplay, connect};
-use crate::{control, input::InputRouter};
+use crate::{control, input::InputRouter, parallel};
 
 struct Random(u64);
 
@@ -200,6 +201,41 @@ const MASKS: [Declaration; 22] = [
     ("padding", "6px 9px"),
 ];
 
+/// What a box can have on a page with some of everything, next to floats and
+/// masks.
+const SEAMS: [Declaration; 24] = [
+    ("anchor-name", "--a"),
+    ("anchor-name", "--a"),
+    ("anchor-name", "none"),
+    (
+        "position",
+        "absolute; position-anchor: --a; position-area: bottom",
+    ),
+    (
+        "position",
+        "fixed; position-anchor: --a; position-area: right",
+    ),
+    ("position", "absolute"),
+    ("position", "fixed"),
+    ("position", "static"),
+    ("position-anchor", "--a"),
+    ("position-area", "bottom"),
+    ("position-area", "top span-all"),
+    ("position-try-fallbacks", "flip-block"),
+    ("display", "grid"),
+    ("display", "grid"),
+    ("grid-template-columns", "1fr auto 60px"),
+    ("grid-template-columns", "subgrid"),
+    ("grid-column", "span 2"),
+    ("display", "-webkit-box"),
+    ("-webkit-box-orient", "vertical"),
+    ("-webkit-line-clamp", "2"),
+    ("overflow", "auto"),
+    ("container-type", "inline-size"),
+    ("shape-outside", "circle()"),
+    ("height", "90px"),
+];
+
 const DOTS: &str = "url(\"data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%2720%27 height=%2720%27%3E%3Ccircle cx=%2710%27 cy=%2710%27 r=%278%27/%3E%3C/svg%3E\") 0 0/20px 20px round";
 
 const WORDS: [&str; 8] = [
@@ -257,6 +293,7 @@ struct Page {
     floats: bool,
     masks: bool,
     drawings: bool,
+    seams: bool,
 }
 
 impl Page {
@@ -301,6 +338,10 @@ impl Page {
             let (name, value) = random.of(&MASKS);
             let _ = write!(style, "{name}:{value};");
         }
+        if self.seams && random.one_in(3) {
+            let (name, value) = random.of(&SEAMS);
+            let _ = write!(style, "{name}:{value};");
+        }
         let scrolls = depth > 0 && random.one_in(16);
         if scrolls {
             let height = 60 + random.below(260);
@@ -335,7 +376,7 @@ impl Page {
     }
 
     /// Either the window scrolls, or a pane beside bars as in an app.
-    fn new(random: &mut Random, floats: bool, masks: bool, drawings: bool) -> Self {
+    fn new(random: &mut Random, [floats, masks, drawings, seams]: [bool; 4]) -> Self {
         let mut page = Self {
             html: String::from(
                 "<!doctype html><html id=root><body style='margin:0;font:14px/1.3 sans-serif'>",
@@ -344,9 +385,18 @@ impl Page {
             floats,
             masks,
             drawings,
+            seams,
         };
         if drawings {
             page.html += DEFINITIONS;
+        }
+        if seams {
+            let backdrop = random.of(&["#0046", "linear-gradient(#0a08, #a0f3)", "none"]);
+            let filter = random.of(&["none", "blur(5px)", "invert(.6)"]);
+            let _ = write!(
+                page.html,
+                "<style>::backdrop{{background:{backdrop};backdrop-filter:{filter}}}</style>"
+            );
         }
         let effects = random.of(&[0, 0, 4, 20, 60]);
         let app = random.one_in(2);
@@ -448,6 +498,9 @@ struct Edits {
     floats: bool,
     masks: bool,
     drawings: bool,
+    seams: bool,
+    /// What is in the top layer.
+    shown: Vec<NodeId>,
 }
 
 impl Edits {
@@ -524,6 +577,24 @@ impl Edits {
             self.style(node, name, value);
             return format!("{raw} {name}:{value}");
         }
+        if self.seams && random.one_in(4) {
+            if random.one_in(3) {
+                let open = ElementState::POPOVER_OPEN.bits();
+                let place = self.shown.iter().position(|&shown| shown == node);
+                match place {
+                    Some(place) => _ = self.shown.remove(place),
+                    None => self.shown.push(node),
+                }
+                let state = if place.is_none() { open } else { 0 };
+                self.record(Opcode::SetState, raw, state, open);
+                return format!("{raw} in the top layer: {}", place.is_none());
+            }
+            let (name, value) = random.of(&SEAMS);
+            // Only one of those written together.
+            let value = value.split(';').next().unwrap();
+            self.style(node, name, value);
+            return format!("{raw} {name}:{value}");
+        }
         match random.below(12) {
             0..3 => {
                 let color = random.color();
@@ -578,36 +649,68 @@ fn random_pages_draw_over_the_last_frame_what_a_whole_draw_shows() {
     if std::env::var("VELLIUM_GPU_TESTS").as_deref() != Ok("1") {
         return;
     }
-    let seeds = std::env::var("VELLIUM_PAGE_SEEDS").unwrap_or_else(|_| "0..20".into());
-    let (from, to) = seeds.split_once("..").unwrap();
-    let adapter = vellium_gpu::AdapterPreference::Software;
-    let mut counts = Counts::default();
-    let mut failures = Vec::new();
-    for seed in from.parse::<u64>().unwrap()..to.parse().unwrap() {
-        let mut renderer = pollster::block_on(StaticRenderer::headless_on(adapter)).unwrap();
-        if let Err(failure) = check(seed, &mut renderer, &mut counts) {
-            let failure = format!("seed {seed}, {failure}");
-            println!("{failure}");
-            failures.push(failure);
-        }
+    run_seeds("VELLIUM_PAGE_SEEDS", "0..20", false);
+}
+
+/// Those with floats, masks, drawings, anchors, subgrids and a top layer in one.
+#[test]
+fn random_pages_with_some_of_everything_draw_what_a_whole_draw_shows() {
+    if std::env::var("VELLIUM_GPU_TESTS").as_deref() != Ok("1") {
+        return;
     }
-    let Counts {
-        drawn,
-        shifted,
-        partial,
-    } = counts;
+    run_seeds("VELLIUM_SEAM_PAGE_SEEDS", "0..4", true);
+}
+
+fn run_seeds(variable: &str, usual: &str, seams: bool) {
+    let seeds = std::env::var(variable);
+    let is_usual = seeds.is_err();
+    let seeds = seeds.unwrap_or_else(|_| usual.into());
+    let (from, to) = seeds.split_once("..").unwrap();
+    let seeds = from.parse::<u64>().unwrap()..to.parse().unwrap();
+    let results = parallel::map(seeds, parallel::drawing_threads(), |seed| {
+        let adapter = vellium_gpu::AdapterPreference::Software;
+        let mut renderer = pollster::block_on(StaticRenderer::headless_on(adapter)).unwrap();
+        let mut counts = Counts::default();
+        let result = check(seed, seams, &mut renderer, &mut counts);
+        let failure = result
+            .err()
+            .map(|failure| format!("seed {seed}, {failure}"));
+        if let Some(failure) = &failure {
+            println!("{failure}");
+        }
+        (counts, failure)
+    });
+    let mut failures = Vec::new();
+    let [mut drawn, mut shifted, mut partial] = [0; 3];
+    for (counts, failure) in results {
+        drawn += counts.drawn;
+        shifted += counts.shifted;
+        partial += counts.partial;
+        failures.extend(failure);
+    }
     println!("{drawn} drawn, {shifted} moved pixels, {partial} kept some");
     let count = failures.len();
     assert!(count == 0, "{count} failed\n{}", failures.join("\n"));
-    assert!(shifted > 0 && partial > drawn / 2);
+    // A few other seeds can have only pages that change as a whole.
+    assert!(!is_usual || shifted > 0 && partial > drawn / 2);
 }
 
-fn check(seed: u64, renderer: &mut StaticRenderer, counts: &mut Counts) -> Result<(), String> {
+fn check(
+    seed: u64,
+    seams: bool,
+    renderer: &mut StaticRenderer,
+    counts: &mut Counts,
+) -> Result<(), String> {
     let mut random = Random((seed + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
-    let floats = seed / 4 % 5 == 4;
-    let masks = seed / 4 % 5 == 2;
-    let drawings = seed / 4 % 5 == 3;
-    let page = Page::new(&mut random, floats, masks, drawings);
+    let floats = seams || seed / 4 % 5 == 4;
+    let masks = seams || seed / 4 % 5 == 2;
+    // A page with references keeps fewer of its pixels, so not all have them.
+    let drawings = if seams {
+        seed % 4 == 3
+    } else {
+        seed / 4 % 5 == 3
+    };
+    let page = Page::new(&mut random, [floats, masks, drawings, seams]);
     let compiled = vellium_packer::compile_html_to_document_bin(&page.html, "/index.html").unwrap();
     let mut pack = vellium_packer::PackBuilder::new();
     let mime = vellium_packer::MimeSpec::Builtin(0);
@@ -638,6 +741,7 @@ fn check(seed: u64, renderer: &mut StaticRenderer, counts: &mut Counts) -> Resul
         floats,
         masks,
         drawings,
+        seams,
         ..Edits::default()
     };
     let mut seen = (0, 0, Vec::new());
@@ -645,6 +749,7 @@ fn check(seed: u64, renderer: &mut StaticRenderer, counts: &mut Counts) -> Resul
     let mut steps: Vec<String> = Vec::new();
     let mut rendered = None;
     let mut over = Vec::new();
+    let mut whole = Vec::new();
     for step in 0..12 {
         let mut commit = step == 0;
         if step > 0 {
@@ -730,16 +835,23 @@ fn check(seed: u64, renderer: &mut StaticRenderer, counts: &mut Counts) -> Resul
         if (last != shown || latched.changed) && !latched.shows_rendered(last, animated) {
             over = renderer.render_cached_rgba(latched.frame).unwrap();
         }
+        // Nothing about the frame is new since it was last compared.
+        let same = last == shown && !latched.changed && !latched.animating && !animated;
         rendered = shown.map(|id| (id, latched.animating));
         let stats = renderer.tile_stats();
-        let whole = renderer.render_rgba(latched.frame).unwrap();
+        if !same {
+            whole = renderer.render_rgba(latched.frame).unwrap();
+        }
         if step > 0 {
             counts.drawn += 1;
             counts.shifted += usize::from(stats.shifted > 0);
             counts.partial += usize::from(stats.reused + stats.shifted > 0);
         }
-        let pixels = |rgba: &[u8]| rgba.as_chunks::<4>().0.to_vec();
-        let (over, whole) = (pixels(&over), pixels(&whole));
+        render.mark_presented(step, tick.vsync, &tasks).unwrap();
+        if over == whole {
+            continue;
+        }
+        let [over, whole] = [&over, &whole].map(|rgba| rgba.as_chunks::<4>().0);
         // Where a soft edge moves to can round it the other way, more so in a
         // turned box or where one is over another.
         let apart = |i: usize| {
@@ -756,7 +868,6 @@ fn check(seed: u64, renderer: &mut StaticRenderer, counts: &mut Counts) -> Resul
                 [first % width, first / width],
             ));
         }
-        render.mark_presented(step, tick.vsync, &tasks).unwrap();
     }
     Ok(())
 }
