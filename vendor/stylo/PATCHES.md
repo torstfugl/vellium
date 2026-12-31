@@ -167,15 +167,16 @@ by. `selector_map.rs` can look up the entries for any element apart from the
 others, `bloom.rs` tells the hashes in the filter, and in `sharing/mod.rs` the
 results are the positions of the selectors that match and not a bit for each.
 
-## Parse a value with `var()` once for the elements of a parent
+## Parse a value with `var()` once for the same custom properties
 
 Upstream candidate. A value with `var()` was put together and parsed again for
 each element that a rule matches, unless elements shared their whole style. In
 `rule_cache.rs`, a traversal now keeps the declarations that such values come
-to. In `properties/cascade.rs`, another element takes one if it has the custom
-properties of the same parent and none of its own, the same writing mode, and
-the value has no `attr()`. A debug build parses the value again and compares.
-`custom_properties_map.rs` can tell whether two maps are the same one.
+to. In `properties/cascade.rs`, another element takes one if the custom
+properties that the value reads are the same for it, it has the same writing
+mode, and the value has no `attr()`. A debug build parses the value again and compares.
+`custom_properties_map.rs` can tell whether two maps are the same one, or have
+the same values for some names.
 `SubstitutionCache::parsed` counts the values parsed, for the embedding's tests.
 
 ## Skip the damage of a style with new inherited values

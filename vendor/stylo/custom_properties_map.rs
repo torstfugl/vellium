@@ -216,6 +216,40 @@ impl CustomPropertiesMap {
             })
     }
 
+    /// Whether these properties have the same values in both. One that waits for
+    /// others to be substituted has none yet.
+    pub fn has_same(&self, names: &[Name], other: &Self) -> bool {
+        let [own, others] = [&*self.0, &*other.0];
+        // Mostly one adds a few to the other, or both do to the same one.
+        let [parent, other_parent] = [own, others].map(|map| map.parent.as_deref());
+        let is = |a: Option<&Inner>, b: &Inner| a.is_some_and(|a| std::ptr::eq(a, b));
+        let [near, other_near] = if parent.is_some_and(|parent| is(other_parent, parent)) {
+            [Some(own), Some(others)]
+        } else if is(parent, others) {
+            [Some(own), None]
+        } else if is(other_parent, own) {
+            [None, Some(others)]
+        } else {
+            return names.iter().all(|name| Self::is_same(self.get(name), other.get(name)));
+        };
+        names.iter().all(|name| {
+            let holds = |map: Option<&Inner>| {
+                map.is_some_and(|map| map.own_properties.contains_key(name))
+            };
+            !holds(near) && !holds(other_near)
+                || Self::is_same(self.get(name), other.get(name))
+        })
+    }
+
+    fn is_same(own: Option<&ComputedRegisteredValue>, other: Option<&ComputedRegisteredValue>) -> bool {
+        let waits = own
+            .and_then(|value| value.as_universal())
+            .is_some_and(|value| value.has_references());
+        !waits
+            && can_deduplicate_values(own, other)
+            && own.map(|value| value.url_data()) == other.map(|value| value.url_data())
+    }
+
     /// Whether both have the same properties, in whatever order and maps they are.
     #[cfg(debug_assertions)]
     pub fn has_same_values(&self, other: &Self) -> bool {

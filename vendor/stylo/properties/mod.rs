@@ -1633,6 +1633,12 @@ impl UnparsedValue {
         flags.contains(ReferenceFlags::ATTR)
     }
 
+    /// The custom properties that the value reads, if they are all known.
+    pub(crate) fn names(&self) -> Option<Vec<custom_properties::Name>> {
+        let mut names = Vec::new();
+        cascade::note_names(&self.variable_value.references, &mut names).then_some(names)
+    }
+
     fn substitute_variables<'cache>(
         &self,
         longhand_id: LonghandId,

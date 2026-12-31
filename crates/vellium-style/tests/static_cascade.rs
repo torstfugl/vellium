@@ -2150,6 +2150,40 @@ fn an_inline_style_reaches_the_values_that_depend_on_it() {
     }
 }
 
+/// Elements with different variables share what a value comes to, if it reads none
+/// of those. The font size keeps them from taking the rest from another element.
+#[test]
+fn values_with_variables_are_parsed_once_where_these_are_the_same() {
+    const ROWS: u32 = 40;
+    let pack = fixture();
+    let rules = ":root { --ink: red } :root.blue { --ink: blue }
+        .row { background-color: var(--ink); z-index: var(--level, 3) }";
+    let (mut document, mut decoder, mut cascade) = page_of_rows(&pack, rules, ROWS, |index| {
+        let level = if index % 2 == 0 { "" } else { "; --level: 7" };
+        format!("font-size: {}px; --own: {index}{level}", index + 1)
+    });
+    for class in ["blue", ""] {
+        let edit = batch_bytes(&[record(Opcode::SetAttr, HTML, CLASS, 0)], &[class]);
+        document.apply_journal(&mut decoder, &edit).unwrap();
+        cascade
+            .update(&mut document, screen(800.0, 600.0, 1.0))
+            .unwrap();
+        let parsed = document.parsed_values();
+        assert!((1..10).contains(&parsed), "{class}: {parsed} values");
+        let blue = f32::from(u8::from(!class.is_empty()));
+        for index in 0..ROWS {
+            let css = document.computed_style(id(1000 + 2 * index)).unwrap();
+            let color = css.resolve_color(&css.get_background().background_color);
+            assert_eq!(color.raw_components()[..3], [1.0 - blue, 0.0, blue]);
+            let level =
+                css.computed_value_to_string(style::properties::PropertyDeclarationId::Longhand(
+                    style::properties::LonghandId::ZIndex,
+                ));
+            assert_eq!(level, if index % 2 == 0 { "3" } else { "7" });
+        }
+    }
+}
+
 /// Rules that each match one element and only declare variables leave it all
 /// values that do not read these, and the others come to what they say.
 #[test]

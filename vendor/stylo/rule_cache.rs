@@ -8,6 +8,7 @@
 use crate::FxHashMap;
 use crate::computed_value_flags::ComputedValueFlags;
 use crate::context::CascadeInputs;
+use crate::custom_properties::Name;
 use crate::custom_properties_map::CustomPropertiesMap;
 use crate::logical_geometry::WritingMode;
 use crate::properties::{
@@ -137,7 +138,7 @@ impl CachedConditions {
 }
 
 /// The declarations that values with `var()` or `env()` came to in this
-/// traversal. Elements that take their custom properties from the same parent
+/// traversal. Elements for which the custom properties in a value are the same
 /// get the same declaration, and parsing it can cost more than the rest of
 /// their cascade.
 #[derive(Default)]
@@ -149,20 +150,26 @@ pub struct SubstitutionCache {
     maps: RefCell<FxHashMap<usize, VecDeque<CustomPropertiesMap>>>,
 }
 
-type SubstitutionMap = FxHashMap<(usize, LonghandId), SmallVec<[Substituted; 1]>>;
+type SubstitutionMap = FxHashMap<(usize, LonghandId), KnownValue>;
 
-struct Substituted {
+struct KnownValue {
     /// Kept alive, so that no other value gets its address.
     _value: Arc<UnparsedValue>,
+    /// The custom properties that it can read, if that is known.
+    names: Option<Vec<Name>>,
+    substituted: SmallVec<[Substituted; 1]>,
+}
+
+struct Substituted {
     /// Kept alive, so that nothing changes it in place.
-    inherited: CustomPropertiesMap,
+    variables: CustomPropertiesMap,
     writing_mode: WritingMode,
     declaration: PropertyDeclaration,
 }
 
 impl SubstitutionCache {
-    /// How many parents the value of one declaration is kept for.
-    const PARENTS: usize = 4;
+    /// For how many other custom properties the value of one declaration is kept.
+    const VARIANTS: usize = 4;
 
     /// How many maps with the same first name are kept.
     const MAPS: usize = 16;
@@ -201,14 +208,23 @@ impl SubstitutionCache {
         &self,
         value: &Arc<UnparsedValue>,
         longhand: LonghandId,
-        inherited: &CustomPropertiesMap,
+        variables: &CustomPropertiesMap,
         writing_mode: WritingMode,
     ) -> Option<PropertyDeclaration> {
         let cache = self.known.borrow();
-        let known = cache.get(&(value.heap_ptr().addr(), longhand))?;
-        let found = known.iter().find(|known| {
-            known.inherited.ptr_eq(inherited) && known.writing_mode == writing_mode
-        })?;
+        let KnownValue {
+            names, substituted, ..
+        } = cache.get(&(value.heap_ptr().addr(), longhand))?;
+        let mut alike = substituted
+            .iter()
+            .filter(|known| known.writing_mode == writing_mode);
+        let found = alike
+            .clone()
+            .find(|known| known.variables.ptr_eq(variables))
+            .or_else(|| {
+                let names = names.as_ref()?;
+                alike.find(|known| known.variables.has_same(names, variables))
+            })?;
         Some(found.declaration.clone())
     }
 
@@ -217,18 +233,23 @@ impl SubstitutionCache {
         &self,
         value: &Arc<UnparsedValue>,
         longhand: LonghandId,
-        inherited: &CustomPropertiesMap,
+        variables: &CustomPropertiesMap,
         writing_mode: WritingMode,
         declaration: PropertyDeclaration,
     ) {
         let mut cache = self.known.borrow_mut();
-        let known = cache.entry((value.heap_ptr().addr(), longhand)).or_default();
-        if known.len() == Self::PARENTS {
-            known.remove(0);
+        let known = cache
+            .entry((value.heap_ptr().addr(), longhand))
+            .or_insert_with(|| KnownValue {
+                _value: value.clone(),
+                names: value.names(),
+                substituted: SmallVec::new(),
+            });
+        if known.substituted.len() == Self::VARIANTS {
+            known.substituted.remove(0);
         }
-        known.push(Substituted {
-            _value: value.clone(),
-            inherited: inherited.clone(),
+        known.substituted.push(Substituted {
+            variables: variables.clone(),
             writing_mode,
             declaration,
         });

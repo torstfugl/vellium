@@ -555,7 +555,7 @@ impl VariableReads {
 
 /// Collects the names of custom properties in a value, with those in fallbacks.
 /// Returns whether all of them are known.
-fn note_names(references: &References, names: &mut Vec<Name>) -> bool {
+pub(super) fn note_names(references: &References, names: &mut Vec<Name>) -> bool {
     let mut known = true;
     for reference in &references.refs {
         if let SubstitutionFunction::Var(function) = &reference.function {
@@ -1225,8 +1225,7 @@ impl<'a> Cascade<'a> {
             "Need a Stylist to substitute variables!"
         );
         let cache = self.substitutions.filter(|_| {
-            // An element with custom properties of its own has a map that no
-            // other shares, and one with attr() has attributes of its own.
+            // One with attr() has attributes of its own.
             let own = &context.builder.substitution_functions().custom_properties;
             let initial = self.stylist.get_custom_property_initial_values();
             !declaration.value.has_attr()
@@ -1235,12 +1234,10 @@ impl<'a> Cascade<'a> {
                     .builder
                     .invalid_non_custom_properties
                     .contains(declaration.id)
-                && own
-                    .inherited
-                    .ptr_eq(&context.inherited_custom_properties().inherited)
                 && own.non_inherited.ptr_eq(&initial.non_inherited)
         });
-        let inherited = &context.inherited_custom_properties().inherited;
+        let functions = context.builder.substitution_functions();
+        let variables = &functions.custom_properties.inherited;
         let writing_mode = context.builder.writing_mode;
         macro_rules! substitute {
             ($shorthand_cache:expr) => {
@@ -1255,7 +1252,7 @@ impl<'a> Cascade<'a> {
             };
         }
         if let Some(known) = cache.and_then(|cache| {
-            cache.find(&declaration.value, declaration.id, inherited, writing_mode)
+            cache.find(&declaration.value, declaration.id, variables, writing_mode)
         }) {
             debug_assert_eq!(known, *substitute!(&mut Default::default()));
             return Cow::Owned(known);
@@ -1270,7 +1267,7 @@ impl<'a> Cascade<'a> {
         cache.insert(
             &declaration.value,
             declaration.id,
-            inherited,
+            variables,
             writing_mode,
             substituted.as_ref().clone(),
         );
