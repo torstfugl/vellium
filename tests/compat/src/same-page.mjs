@@ -17,8 +17,7 @@ const built = (name) => path.join(root, "target/debug", name + (process.platform
 /** What a test that starts both needs. */
 export const gated = { skip: process.env.VELLIUM_GPU_TESTS !== "1", timeout: 90_000 };
 
-/** Runs `use` with a driver of each on the page, Chromium first, and gives what it returned for each. */
-export async function inBoth(html, use, size = { width: 640, height: 480 }) {
+async function withPage(html, use) {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "same-page-"));
   try {
     const distDir = path.join(work, "dist");
@@ -26,22 +25,32 @@ export async function inBoth(html, use, size = { width: 640, height: 480 }) {
     fs.writeFileSync(path.join(distDir, "index.html"), html);
     const pack = path.join(work, "page.velpak");
     execFileSync(process.env.VELLIUM_BIN ?? built("vellium"), ["pack", distDir, "--out", pack], { timeout: 15_000 });
-    const run = async (driver) => {
-      try {
-        return await use(driver);
-      } finally {
-        await driver.close();
-      }
-    };
-    const chromium = await run(await ChromiumDriver.launch({ distDir, ...size }));
-    const vellium = await run(await VelliumDriver.launch({
-      binaryPath: process.env.VELLIUM_RUNTIME_BIN ?? built("vellium-runtime"),
-      args: [pack], ...size, gpuAdapter: process.env.VELLIUM_GPU_ADAPTER,
-    }));
-    return [chromium, vellium];
+    return await use(distDir, pack);
   } finally {
     fs.rmSync(work, { recursive: true, force: true });
   }
+}
+async function run(driver, use) {
+  try {
+    return await use(driver);
+  } finally {
+    await driver.close();
+  }
+}
+const launch = (pack, size) => VelliumDriver.launch({
+  binaryPath: process.env.VELLIUM_RUNTIME_BIN ?? built("vellium-runtime"),
+  args: [pack], ...size, gpuAdapter: process.env.VELLIUM_GPU_ADAPTER,
+});
+
+/** Runs `use` with a driver of each on the page, Chromium first, and gives what it returned for each. */
+export function inBoth(html, use, size = { width: 640, height: 480 }) {
+  return withPage(html, async (distDir, pack) =>
+    [await run(await ChromiumDriver.launch({ distDir, ...size }), use), await run(await launch(pack, size), use)]);
+}
+
+/** The same with Vellium alone, for what Chromium does outside the page. */
+export function inVellium(html, use, size = { width: 640, height: 480 }) {
+  return withPage(html, async (_, pack) => run(await launch(pack, size), use));
 }
 
 /** What the page puts in `window.result` in the end. */

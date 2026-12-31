@@ -10,7 +10,9 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { ChromiumDriver } from "./chromium-driver.mjs";
+import { gated, inVellium } from "./same-page.mjs";
 import { VelliumDriver } from "./vellium-driver.mjs";
+import { CountingDriver } from "./work-counts.mjs";
 
 const page = `<!doctype html><meta charset=utf-8><style>body{margin:20px}input{display:block;margin:0 0 20px;width:200px}
 .styled{appearance:none;height:20px;background:none}
@@ -68,4 +70,18 @@ test("range inputs follow the pointer and keys as in Chromium", {
     for (const driver of drivers) await driver.close();
     fs.rmSync(work, { recursive: true, force: true });
   }
+});
+
+test("a range input that comes to a long page has nothing else in it styled again", gated, async () => {
+  await inVellium("<!doctype html><body>", async plain => {
+    const driver = new CountingDriver(plain);
+    await plain.eval(`document.body.innerHTML = "<p>Some words</p>".repeat(1000); 1`);
+    await driver.settle();
+    const { restyled } = await driver.count(() => plain.eval(`(() => {
+      const input = document.createElement("input");
+      input.type = "range";
+      document.querySelector("p").append(input);
+    })()`));
+    assert.ok(restyled < 20, `${restyled} elements`);
+  }, { env: { VELLIUM_ENGINE_TIMINGS: "1" } });
 });

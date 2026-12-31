@@ -296,9 +296,11 @@ impl<'a> Cascade<'a> {
         let sheets_changed = read
             .as_ref()
             .is_some_and(|read| read.document != self.sources);
+        // A shadow tree without sheets changes no rules, and the document knows
+        // which nodes it moves.
         let shadows_changed = read
             .as_ref()
-            .is_some_and(|read| read.shadows != self.shadow_sources);
+            .is_some_and(|read| !with_sheets(&read.shadows).eq(with_sheets(&self.shadow_sources)));
         let media_flipped = std::mem::take(&mut self.media_flipped);
         if self.device_changed
             || sheets_changed
@@ -340,6 +342,9 @@ impl<'a> Cascade<'a> {
             self.device_changed = false;
             self.preferences_changed = false;
         } else {
+            if let Some(read) = read {
+                self.shadow_sources = read.shadows;
+            }
             document.restyle(&mut self.stylist, &self.document_url.clone().into());
         }
         if cfg!(debug_assertions) && (changed.sheets || changed.attributes) {
@@ -1200,6 +1205,12 @@ impl<'a> Cascade<'a> {
             inline_styles,
         }
     }
+}
+
+fn with_sheets(
+    shadows: &BTreeMap<NodeId, Vec<Source>>,
+) -> impl Iterator<Item = (&NodeId, &Vec<Source>)> {
+    shadows.iter().filter(|(_, sources)| !sources.is_empty())
 }
 
 fn scope_root(
