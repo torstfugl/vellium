@@ -331,9 +331,9 @@ test("clonable shadow roots clone with their host, and getHTML serializes serial
   assert.equal(plain.cloneNode(true).shadowRoot, null);
   const wrapper = document.createElement("section");
   wrapper.append(host);
-  assert.equal(wrapper.getHTML(), '<div title="a > b"><br>light</div>');
+  assert.equal(wrapper.getHTML(), '<div title="a &gt; b"><br>light</div>');
   assert.equal(wrapper.getHTML({ serializableShadowRoots: true }),
-    '<div title="a > b"><template shadowrootmode="open" shadowrootdelegatesfocus="" shadowrootserializable="" ' +
+    '<div title="a &gt; b"><template shadowrootmode="open" shadowrootdelegatesfocus="" shadowrootserializable="" ' +
     'shadowrootclonable=""><slot></slot>inner</template><br>light</div>');
   assert.equal(plain.getHTML({ shadowRoots: [plain.shadowRoot] }), '<template shadowrootmode="open"></template>');
   assert.equal(root.getHTML(), "<slot></slot>inner");

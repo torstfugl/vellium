@@ -6269,8 +6269,9 @@ Object.defineProperty(DOMImplementation.prototype, Symbol.toStringTag, { value: 
 const voidElements = new Set("area base br col embed hr img input link meta param source track wbr".split(" "));
 const rawText = new Set("iframe noembed noframes plaintext script style xmp".split(" "));
 function htmlEscape(value: string, attribute: boolean): string {
-  value = value.replaceAll("&", "&amp;").replaceAll("\u00a0", "&nbsp;");
-  return attribute ? value.replaceAll('"', "&quot;") : value.replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+  if (!/[&\u00a0<>"]/.test(value)) return value;
+  value = value.replaceAll("&", "&amp;").replaceAll("\u00a0", "&nbsp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+  return attribute ? value.replaceAll('"', "&quot;") : value;
 }
 
 function htmlChildren(node: Element): string {

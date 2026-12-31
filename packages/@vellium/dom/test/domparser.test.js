@@ -189,3 +189,22 @@ test("document.execCommand and queryCommand helpers return false", () => {
     assert.equal(doc.queryCommandEnabled(command), false);
   }
 });
+
+test("innerHTML writes text, attributes, raw text, void elements and other namespaces as HTML does", () => {
+  const { doc } = setupRealm();
+  const root = doc.createElement("div");
+  const p = root.appendChild(doc.createElement("p"));
+  p.setAttribute("title", `a "b" & <c>\u00a0d`);
+  p.append(`1 < 2 && 3 > 2\u00a0"x"`, doc.createElement("br"), doc.createComment(" <c> & "));
+  const style = root.appendChild(doc.createElement("style"));
+  style.append("a > b {}");
+  const svg = root.appendChild(doc.createElementNS("http://www.w3.org/2000/svg", "svg"));
+  svg.setAttributeNS("http://www.w3.org/1999/xlink", "xlink:href", "#a");
+  svg.appendChild(doc.createElementNS("http://www.w3.org/2000/svg", "x:g")).append("a<b");
+  const template = root.appendChild(doc.createElement("template"));
+  template.content.append(doc.createElement("i"), "t");
+  assert.equal(root.innerHTML,
+    `<p title="a &quot;b&quot; &amp; &lt;c&gt;&nbsp;d">1 &lt; 2 &amp;&amp; 3 &gt; 2&nbsp;"x"<br><!-- <c> & --></p>` +
+    `<style>a > b {}</style><svg xlink:href="#a"><x:g>a&lt;b</x:g></svg><template><i></i>t</template>`);
+  assert.equal(p.outerHTML, root.innerHTML.slice(0, root.innerHTML.indexOf("<style>")));
+});
