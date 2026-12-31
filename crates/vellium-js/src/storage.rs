@@ -316,6 +316,14 @@ impl Storage {
         Ok(entries.into_iter().filter(is_database).collect())
     }
 
+    /// What each database holds.
+    pub(crate) fn databases(&self) -> io::Result<Vec<Vec<u8>>> {
+        let files = self.database_files()?.into_iter();
+        let each = files.map(|file| self.database_file(&file.file_name().to_string_lossy()));
+        let each = each.collect::<io::Result<Vec<_>>>()?;
+        Ok(each.into_iter().filter_map(|(_, data)| data).collect())
+    }
+
     /// How many bytes the files of this origin take.
     pub(crate) fn usage(&self) -> u64 {
         let databases = self.database_files().unwrap_or_default().into_iter();

@@ -166,6 +166,7 @@ pub(crate) fn install(
     if has_storage {
         binding!("idbRead", idb_read);
         binding!("idbCommit", idb_commit);
+        binding!("idbAll", idb_all);
         binding!("storageUsage", storage_usage);
         if persistent {
             binding!("idbPending", idb_pending);
@@ -894,6 +895,31 @@ fn idb_read(
                 .and_then(|data| bytes_value(scope, data))
                 .unwrap_or_else(|| v8::null(scope).into());
             result.set(v8::Array::new_with_elements(scope, &[revision.into(), data]).into());
+        }
+        Err(error) => crate::bindings::throw(scope, &error.to_string(), false),
+    }
+}
+
+/// What each database of the origin holds.
+fn idb_all(
+    scope: &mut PinScope<'_, '_>,
+    _: FunctionCallbackArguments<'_>,
+    mut result: ReturnValue<'_>,
+) {
+    let net = network(scope);
+    let all = match &net.storage {
+        Some(store) => store.databases(),
+        None => {
+            let area = net.area.lock().unwrap();
+            let data = area.databases.values().map(|(_, data)| data.clone());
+            Ok(data.flatten().collect())
+        }
+    };
+    match all {
+        Ok(all) => {
+            if let Some(all) = array(scope, all, bytes_value) {
+                result.set(all.into());
+            }
         }
         Err(error) => crate::bindings::throw(scope, &error.to_string(), false),
     }

@@ -123,7 +123,7 @@ block inside. The background, border and shadow of a letter only show when it fl
 
 ## Web APIs
 
-vellium-dom defines 383 of the 1,015 interfaces, functions and
+vellium-dom defines 386 of the 1,015 interfaces, functions and
 objects that the reference Chromium has on `window` (see
 [§11 Web APIs and libraries](architecture.md#11-web-apis-and-libraries)).
 
@@ -140,17 +140,17 @@ and the full list follows it.
 
 | Area | In Chromium | Defined | Not defined |
 | --- | ---: | ---: | ---: |
-| [DOM](#dom) | 100 | 75 | 25 |
+| [DOM](#dom) | 100 | 76 | 24 |
 | [Events](#events) | 38 | 26 | 12 |
 | [CSSOM](#cssom) | 79 | 37 | 42 |
 | [Geometry](#geometry) | 22 | 22 | 0 |
 | [Timing](#timing) | 71 | 37 | 34 |
-| [Network, storage](#network-storage) | 107 | 55 | 52 |
+| [Network, storage](#network-storage) | 107 | 57 | 50 |
 | [Graphics, media](#graphics-media) | 325 | 90 | 235 |
 | [Forms, editing](#forms-editing) | 30 | 23 | 7 |
 | [Window and navigation](#window-and-navigation) | 51 | 12 | 39 |
 | [Device and platform](#device-and-platform) | 192 | 6 | 186 |
-| **All** | **1,015** | **383** | **632** |
+| **All** | **1,015** | **386** | **629** |
 
 The runtime also leaves `__vellium`, its internal host bindings, on the global, and keeps the API
 of [native modules](native-modules.md) under a symbol rather than a name.
@@ -174,13 +174,13 @@ with the GlobalShortcuts portal.
 
 ### DOM
 
-**Defined (75):** `AbortController`, `AbortSignal`, `AbstractRange`, `Attr`, `CharacterData`, `Comment`, `CustomElementRegistry`, `customElements`, `CustomStateSet`, `Document`, `document`, `DocumentFragment`, `DocumentType`, `DOMException`, `DOMImplementation`, `DOMParser`, `DOMTokenList`, `Element`, `ElementInternals`, `HTMLAnchorElement`, `HTMLBaseElement`, `HTMLBodyElement`, `HTMLBRElement`, `HTMLCollection`, `HTMLDataElement`, `HTMLDetailsElement`, `HTMLDialogElement`, `HTMLDivElement`, `HTMLDListElement`, `HTMLElement`, `HTMLHeadElement`, `HTMLHeadingElement`, `HTMLHRElement`, `HTMLHtmlElement`, `HTMLIFrameElement`, `HTMLLIElement`, `HTMLLinkElement`, `HTMLMenuElement`, `HTMLMetaElement`, `HTMLModElement`, `HTMLOListElement`, `HTMLParagraphElement`, `HTMLPreElement`, `HTMLQuoteElement`, `HTMLScriptElement`, `HTMLSlotElement`, `HTMLSpanElement`, `HTMLStyleElement`, `HTMLTableCaptionElement`, `HTMLTableCellElement`, `HTMLTableColElement`, `HTMLTableElement`, `HTMLTableRowElement`, `HTMLTableSectionElement`, `HTMLTemplateElement`, `HTMLTimeElement`, `HTMLTitleElement`, `HTMLUListElement`, `HTMLUnknownElement`, `MutationObserver`, `MutationRecord`, `NamedNodeMap`, `Node`, `NodeFilter()`, `NodeIterator`, `NodeList`, `NodeRange`, `Range`, `ShadowRoot`, `StaticRange`, `Text`, `TreeWalker`, `Window`, `XMLDocument`, `XMLSerializer`.
+**Defined (76):** `AbortController`, `AbortSignal`, `AbstractRange`, `Attr`, `CharacterData`, `Comment`, `CustomElementRegistry`, `customElements`, `CustomStateSet`, `Document`, `document`, `DocumentFragment`, `DocumentType`, `DOMException`, `DOMImplementation`, `DOMParser`, `DOMStringList`, `DOMTokenList`, `Element`, `ElementInternals`, `HTMLAnchorElement`, `HTMLBaseElement`, `HTMLBodyElement`, `HTMLBRElement`, `HTMLCollection`, `HTMLDataElement`, `HTMLDetailsElement`, `HTMLDialogElement`, `HTMLDivElement`, `HTMLDListElement`, `HTMLElement`, `HTMLHeadElement`, `HTMLHeadingElement`, `HTMLHRElement`, `HTMLHtmlElement`, `HTMLIFrameElement`, `HTMLLIElement`, `HTMLLinkElement`, `HTMLMenuElement`, `HTMLMetaElement`, `HTMLModElement`, `HTMLOListElement`, `HTMLParagraphElement`, `HTMLPreElement`, `HTMLQuoteElement`, `HTMLScriptElement`, `HTMLSlotElement`, `HTMLSpanElement`, `HTMLStyleElement`, `HTMLTableCaptionElement`, `HTMLTableCellElement`, `HTMLTableColElement`, `HTMLTableElement`, `HTMLTableRowElement`, `HTMLTableSectionElement`, `HTMLTemplateElement`, `HTMLTimeElement`, `HTMLTitleElement`, `HTMLUListElement`, `HTMLUnknownElement`, `MutationObserver`, `MutationRecord`, `NamedNodeMap`, `Node`, `NodeFilter()`, `NodeIterator`, `NodeList`, `NodeRange`, `Range`, `ShadowRoot`, `StaticRange`, `Text`, `TreeWalker`, `Window`, `XMLDocument`, `XMLSerializer`.
 
-**Not defined (25):** `CDATASection`, `DOMError`, `DOMStringList`, `DOMStringMap`, `HTMLAllCollection`, `HTMLDirectoryElement`, `HTMLDocument`, `HTMLFontElement`, `HTMLFrameElement`, `HTMLFrameSetElement`, `HTMLMarqueeElement`, `OpaqueRange`, `ProcessingInstruction`, `Sanitizer`, `Trusted…` (6), `trustedTypes`, `WebKitMutationObserver`, `XPathEvaluator`, `XPathExpression`, `XPathResult`.
+**Not defined (24):** `CDATASection`, `DOMError`, `DOMStringMap`, `HTMLAllCollection`, `HTMLDirectoryElement`, `HTMLDocument`, `HTMLFontElement`, `HTMLFrameElement`, `HTMLFrameSetElement`, `HTMLMarqueeElement`, `OpaqueRange`, `ProcessingInstruction`, `Sanitizer`, `Trusted…` (6), `trustedTypes`, `WebKitMutationObserver`, `XPathEvaluator`, `XPathExpression`, `XPathResult`.
 
 <details><summary>Every name not defined in DOM</summary>
 
-`CDATASection`, `DOMError`, `DOMStringList`, `DOMStringMap`, `HTMLAllCollection`, `HTMLDirectoryElement`, `HTMLDocument`, `HTMLFontElement`, `HTMLFrameElement`, `HTMLFrameSetElement`, `HTMLMarqueeElement`, `OpaqueRange`, `ProcessingInstruction`, `Sanitizer`, `TrustedHTML`, `TrustedHTMLParserOptions`, `TrustedScript`, `TrustedScriptURL`, `TrustedTypePolicy`, `TrustedTypePolicyFactory`, `trustedTypes`, `WebKitMutationObserver`, `XPathEvaluator`, `XPathExpression`, `XPathResult`
+`CDATASection`, `DOMError`, `DOMStringMap`, `HTMLAllCollection`, `HTMLDirectoryElement`, `HTMLDocument`, `HTMLFontElement`, `HTMLFrameElement`, `HTMLFrameSetElement`, `HTMLMarqueeElement`, `OpaqueRange`, `ProcessingInstruction`, `Sanitizer`, `TrustedHTML`, `TrustedHTMLParserOptions`, `TrustedScript`, `TrustedScriptURL`, `TrustedTypePolicy`, `TrustedTypePolicyFactory`, `trustedTypes`, `WebKitMutationObserver`, `XPathEvaluator`, `XPathExpression`, `XPathResult`
 
 </details>
 
@@ -220,13 +220,13 @@ with the GlobalShortcuts portal.
 
 ### Network, storage
 
-**Defined (55):** `atob()`, `Blob`, `btoa()`, `ByteLengthQueuingStrategy`, `CloseEvent`, `CompressionStream`, `CountQueuingStrategy`, `Crypto`, `crypto`, `CryptoKey`, `DecompressionStream`, `EventSource`, `fetch()`, `File`, `FileList`, `FileReader`, `Headers`, `IDBCursor`, `IDBCursorWithValue`, `IDBDatabase`, `IDBFactory`, `IDBObjectStore`, `IDBOpenDBRequest`, `IDBRequest`, `IDBTransaction`, `IDBVersionChangeEvent`, `indexedDB`, `localStorage`, `Lock`, `LockManager`, `ReadableStream`, `ReadableStreamDefaultController`, `ReadableStreamDefaultReader`, `Request`, `Response`, `sessionStorage`, `Storage`, `StorageEvent`, `StorageManager`, `SubtleCrypto`, `TextDecoder`, `TextDecoderStream`, `TextEncoder`, `TextEncoderStream`, `TransformStream`, `TransformStreamDefaultController`, `URL`, `URLSearchParams`, `WebSocket`, `WritableStream`, `WritableStreamDefaultController`, `WritableStreamDefaultWriter`, `XMLHttpRequest`, `XMLHttpRequestEventTarget`, `XMLHttpRequestUpload`.
+**Defined (57):** `atob()`, `Blob`, `btoa()`, `ByteLengthQueuingStrategy`, `CloseEvent`, `CompressionStream`, `CountQueuingStrategy`, `Crypto`, `crypto`, `CryptoKey`, `DecompressionStream`, `EventSource`, `fetch()`, `File`, `FileList`, `FileReader`, `Headers`, `IDBCursor`, `IDBCursorWithValue`, `IDBDatabase`, `IDBFactory`, `IDBIndex`, `IDBKeyRange`, `IDBObjectStore`, `IDBOpenDBRequest`, `IDBRequest`, `IDBTransaction`, `IDBVersionChangeEvent`, `indexedDB`, `localStorage`, `Lock`, `LockManager`, `ReadableStream`, `ReadableStreamDefaultController`, `ReadableStreamDefaultReader`, `Request`, `Response`, `sessionStorage`, `Storage`, `StorageEvent`, `StorageManager`, `SubtleCrypto`, `TextDecoder`, `TextDecoderStream`, `TextEncoder`, `TextEncoderStream`, `TransformStream`, `TransformStreamDefaultController`, `URL`, `URLSearchParams`, `WebSocket`, `WritableStream`, `WritableStreamDefaultController`, `WritableStreamDefaultWriter`, `XMLHttpRequest`, `XMLHttpRequestEventTarget`, `XMLHttpRequestUpload`.
 
-**Not defined (52):** `BackgroundFetchManager`, `BackgroundFetchRecord`, `BackgroundFetchRegistration`, `Cache`, `caches`, `CacheStorage`, `CookieChangeEvent`, `CookieStore`, `cookieStore`, `CookieStoreManager`, `fetchLater()`, `FetchLaterResult`, `FileSystemDirectoryHandle`, `FileSystemFileHandle`, `FileSystemHandle`, `FileSystemObserver`, `FileSystemWritableFileStream`, `IDBIndex`, `IDBKeyRange`, `IDBRecord`, `NavigationPreloadManager`, `PeriodicSyncManager`, `PushManager`, `PushSubscription`, `PushSubscriptionOptions`, `QuotaExceededError`, `ReadableByteStreamController`, `ReadableStreamBYOBReader`, `ReadableStreamBYOBRequest`, `ServiceWorker`, `ServiceWorkerContainer`, `ServiceWorkerRegistration`, `showDirectoryPicker()`, `showOpenFilePicker()`, `showSaveFilePicker()`, `StorageBucket`, `StorageBucketManager`, `SyncManager`, `URLPattern`, `webkitRequestFileSystem()`, `webkitResolveLocalFileSystemURL()`, `webkitURL`, `WebSocketError`, `WebSocketStream`, `WebTransport…` (7), `WebTransport`.
+**Not defined (50):** `BackgroundFetchManager`, `BackgroundFetchRecord`, `BackgroundFetchRegistration`, `Cache`, `caches`, `CacheStorage`, `CookieChangeEvent`, `CookieStore`, `cookieStore`, `CookieStoreManager`, `fetchLater()`, `FetchLaterResult`, `FileSystemDirectoryHandle`, `FileSystemFileHandle`, `FileSystemHandle`, `FileSystemObserver`, `FileSystemWritableFileStream`, `IDBRecord`, `NavigationPreloadManager`, `PeriodicSyncManager`, `PushManager`, `PushSubscription`, `PushSubscriptionOptions`, `QuotaExceededError`, `ReadableByteStreamController`, `ReadableStreamBYOBReader`, `ReadableStreamBYOBRequest`, `ServiceWorker`, `ServiceWorkerContainer`, `ServiceWorkerRegistration`, `showDirectoryPicker()`, `showOpenFilePicker()`, `showSaveFilePicker()`, `StorageBucket`, `StorageBucketManager`, `SyncManager`, `URLPattern`, `webkitRequestFileSystem()`, `webkitResolveLocalFileSystemURL()`, `webkitURL`, `WebSocketError`, `WebSocketStream`, `WebTransport…` (7), `WebTransport`.
 
 <details><summary>Every name not defined in Network, storage</summary>
 
-`BackgroundFetchManager`, `BackgroundFetchRecord`, `BackgroundFetchRegistration`, `Cache`, `caches`, `CacheStorage`, `CookieChangeEvent`, `CookieStore`, `cookieStore`, `CookieStoreManager`, `fetchLater()`, `FetchLaterResult`, `FileSystemDirectoryHandle`, `FileSystemFileHandle`, `FileSystemHandle`, `FileSystemObserver`, `FileSystemWritableFileStream`, `IDBIndex`, `IDBKeyRange`, `IDBRecord`, `NavigationPreloadManager`, `PeriodicSyncManager`, `PushManager`, `PushSubscription`, `PushSubscriptionOptions`, `QuotaExceededError`, `ReadableByteStreamController`, `ReadableStreamBYOBReader`, `ReadableStreamBYOBRequest`, `ServiceWorker`, `ServiceWorkerContainer`, `ServiceWorkerRegistration`, `showDirectoryPicker()`, `showOpenFilePicker()`, `showSaveFilePicker()`, `StorageBucket`, `StorageBucketManager`, `SyncManager`, `URLPattern`, `webkitRequestFileSystem()`, `webkitResolveLocalFileSystemURL()`, `webkitURL`, `WebSocketError`, `WebSocketStream`, `WebTransport`, `WebTransportBidirectionalStream`, `WebTransportDatagramDuplexStream`, `WebTransportDatagramsWritable`, `WebTransportError`, `WebTransportReceiveStream`, `WebTransportSendGroup`, `WebTransportSendStream`
+`BackgroundFetchManager`, `BackgroundFetchRecord`, `BackgroundFetchRegistration`, `Cache`, `caches`, `CacheStorage`, `CookieChangeEvent`, `CookieStore`, `cookieStore`, `CookieStoreManager`, `fetchLater()`, `FetchLaterResult`, `FileSystemDirectoryHandle`, `FileSystemFileHandle`, `FileSystemHandle`, `FileSystemObserver`, `FileSystemWritableFileStream`, `IDBRecord`, `NavigationPreloadManager`, `PeriodicSyncManager`, `PushManager`, `PushSubscription`, `PushSubscriptionOptions`, `QuotaExceededError`, `ReadableByteStreamController`, `ReadableStreamBYOBReader`, `ReadableStreamBYOBRequest`, `ServiceWorker`, `ServiceWorkerContainer`, `ServiceWorkerRegistration`, `showDirectoryPicker()`, `showOpenFilePicker()`, `showSaveFilePicker()`, `StorageBucket`, `StorageBucketManager`, `SyncManager`, `URLPattern`, `webkitRequestFileSystem()`, `webkitResolveLocalFileSystemURL()`, `webkitURL`, `WebSocketError`, `WebSocketStream`, `WebTransport`, `WebTransportBidirectionalStream`, `WebTransportDatagramDuplexStream`, `WebTransportDatagramsWritable`, `WebTransportError`, `WebTransportReceiveStream`, `WebTransportSendGroup`, `WebTransportSendStream`
 
 </details>
 

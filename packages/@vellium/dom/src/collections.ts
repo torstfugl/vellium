@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 import { DOMException } from "./events.js";
+import { webInterfaces } from "./interfaces.js";
 import { createRecords } from "./records.js";
 
 function indexOfKey(key: PropertyKey): number {
@@ -63,6 +64,21 @@ export class NodeList<T> implements Iterable<T> {
     for (const [index, value] of this.entries()) callback.call(receiver, value, index, this);
   }
 }
+
+const stringLists = new WeakMap<DOMStringList, () => readonly string[]>();
+export class DOMStringList {
+  readonly [index: number]: string;
+  constructor(items: () => readonly string[]) {
+    const proxy = indexed(this, items);
+    stringLists.set(proxy, items);
+    return proxy;
+  }
+  get length(): number { return stringLists.get(this)!().length; }
+  item(index: number): string | null { return stringLists.get(this)!()[index >>> 0] ?? null; }
+  contains(text: string): boolean { return stringLists.get(this)!().includes(String(text)); }
+  [Symbol.iterator](): IterableIterator<string> { return stringLists.get(this)!()[Symbol.iterator](); }
+}
+webInterfaces(DOMStringList);
 
 type ClassAttribute = { read(): string | null; write(value: string): void };
 const classAttributes = new WeakMap<DOMTokenList, ClassAttribute>();

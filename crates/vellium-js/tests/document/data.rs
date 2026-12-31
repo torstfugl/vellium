@@ -562,3 +562,41 @@ fn windows_of_one_origin_share_their_locks() {
     first.join().unwrap();
     assert_eq!(finish(&mut second), r#""held""#);
 }
+
+#[test]
+fn databases_and_what_they_take_are_known_after_a_restart() {
+    let root = tempfile::tempdir().unwrap();
+    let mut first = runner(durable_sources(root.path()));
+    first
+        .eval(
+            "globalThis.result = null;
+            const open = (name, version) => new Promise(done => {
+              const request = indexedDB.open(name, version);
+              request.onupgradeneeded = () => request.result.createObjectStore('s', { keyPath: 'id', autoIncrement: true }).createIndex('i', 'n');
+              request.onsuccess = () => {
+                const put = request.result.transaction('s', 'readwrite');
+                put.objectStore('s').put({ n: 'x'.repeat(5000) });
+                put.oncomplete = done;
+              };
+            });
+            open('a', 2).then(() => open('b')).then(() => { globalThis.result = 'stored'; });",
+        )
+        .unwrap();
+    finish(&mut first);
+    quit(first);
+    let mut second = runner(durable_sources(root.path()));
+    second
+        .eval(
+            "globalThis.result = null;
+            (async () => {
+              const names = (await indexedDB.databases()).map(({ name, version }) => name + version).sort();
+              const { usage } = await navigator.storage.estimate();
+              const db = await new Promise(done => { indexedDB.open('a').onsuccess = event => done(event.target.result); });
+              const store = db.transaction('s').objectStore('s');
+              const key = await new Promise(done => { store.index('i').getKey(IDBKeyRange.lowerBound('x')).onsuccess = event => done(event.target.result); });
+              globalThis.result = [names, usage > 10000 && usage < 20000, store.keyPath, key].join();
+            })();",
+        )
+        .unwrap();
+    assert_eq!(finish(&mut second), r#""a2,b1,true,id,1""#);
+}
