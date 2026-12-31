@@ -1101,8 +1101,8 @@ const COLORS: [Declaration; 40] = [
     ("user-select", "none"),
 ];
 
-const MIXED_TAGS: [&str; 8] = [
-    "div", "div", "div", "canvas", "canvas", "table", "td", "textarea",
+const MIXED_TAGS: [&str; 10] = [
+    "div", "div", "div", "canvas", "canvas", "table", "td", "textarea", "video", "audio",
 ];
 
 const PSEUDOS: [&str; 6] = [
@@ -3072,7 +3072,11 @@ impl Author<'_> {
                 }
                 None
             }
-            "canvas" => {
+            "audio" => {
+                self.push(Op::Attribute(name, "controls", Some(String::new())));
+                None
+            }
+            "canvas" | "video" => {
                 let width = self.random.pick(&["20", "90", "400"]);
                 self.push(Op::Attribute(name, "width", Some(width.into())));
                 None
@@ -3690,6 +3694,10 @@ impl Author<'_> {
                 let (name, value) = self.declaration();
                 let value = if self.random.below(2) == 0 { "" } else { value };
                 self.push(Op::Style(top, name, value));
+            }
+            3 if matches!(self.model.nodes[&element].kind, Kind::Element("audio")) => {
+                let controls = (self.random.below(2) == 0).then(String::new);
+                self.push(Op::Attribute(element, "controls", controls));
             }
             3 => {
                 let width = self.random.pick(&["20", "90", "400"]);

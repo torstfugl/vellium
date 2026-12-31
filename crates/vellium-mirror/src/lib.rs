@@ -698,6 +698,15 @@ impl Node {
 }
 
 impl Element {
+    /// The attribute that names the image that it shows, for one that shows one.
+    fn image_attribute(&self) -> Option<LocalName> {
+        match &*self.name {
+            "img" if self.namespace == ns!(html) => Some(markup5ever::local_name!("src")),
+            "video" if self.namespace == ns!(html) => Some(LocalName::from("poster")),
+            _ => None,
+        }
+    }
+
     fn new(name: LocalName, namespace: Namespace, tag_atom: u32, namespace_atom: u32) -> Self {
         Self {
             name,
@@ -1260,17 +1269,11 @@ impl Document {
 
     pub fn image_src(&self, target: NodeId) -> Option<&str> {
         let element = self.node(target)?.element()?;
-        if element.namespace != ns!(html)
-            || element.name != markup5ever::local_name!("img")
-            || element.blob_image_unavailable
-        {
+        let name = element.image_attribute()?;
+        if element.blob_image_unavailable {
             return None;
         }
-        Some(
-            &element
-                .attr(&ns!(), &markup5ever::local_name!("src"))?
-                .scalar,
-        )
+        Some(&element.attr(&ns!(), &name)?.scalar)
     }
 
     pub fn reject_blob_image(&mut self, target: NodeId, generation: u32) {

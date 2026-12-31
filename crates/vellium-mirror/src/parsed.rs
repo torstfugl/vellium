@@ -43,7 +43,7 @@ impl Names<'_> {
         // A style sheet, an image and a template do more than exist.
         let html = &**namespace == "http://www.w3.org/1999/xhtml";
         if name.prefix.is_some()
-            || html && matches!(&**local, "style" | "link" | "template" | "img")
+            || html && matches!(&**local, "style" | "link" | "template" | "img" | "video")
         {
             return Err(ReplayError::Unsupported(Opcode::CreateElement));
         }

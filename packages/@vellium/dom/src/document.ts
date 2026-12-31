@@ -1690,8 +1690,16 @@ export function buildParts(localName: string, build: (element: HTMLElement) => v
   partBuilders.set(localName, build);
   reactingElements.add(localName);
 }
+/** What an element of a name does when it gets a parent, in the page or not. */
+const insertionSteps = new Map<string, (element: HTMLElement) => void>();
+export function whenInserted(localName: string, run: (element: HTMLElement) => void): void {
+  insertionSteps.set(localName, run);
+  reactingElements.add(localName);
+}
 function syncParts(node: Node): void {
-  if (implementsNode(node, HTMLElement) && node.isConnected) partBuilders.get(node.localName)?.(node);
+  if (!implementsNode(node, HTMLElement)) return;
+  insertionSteps.get(node.localName)?.(node);
+  if (node.isConnected) partBuilders.get(node.localName)?.(node);
 }
 
 function illegalInvocation(): never { throw new TypeError("Illegal invocation"); }
@@ -7803,6 +7811,18 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
   }
   Image.prototype = HTMLImageElement.prototype;
   global.Image = Image;
+  function Audio(src?: string): HTMLElement {
+    if (new.target === undefined) throw new TypeError("Audio requires new");
+    const audio = document.createElement("audio") as HTMLElement;
+    audio.setAttribute("preload", "auto");
+    if (src !== undefined) audio.setAttribute("src", src);
+    return audio;
+  }
+  const audioType = htmlElementTypes.get("audio");
+  if (audioType !== undefined) {
+    Audio.prototype = audioType.prototype;
+    global.Audio = Audio;
+  }
   function Option(text = "", value?: string, defaultSelected = false, selected = false): HTMLOptionElement {
     if (new.target === undefined) throw new TypeError("Option requires new");
     const option = document.createElement("option") as HTMLOptionElement;

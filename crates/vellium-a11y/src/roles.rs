@@ -178,6 +178,8 @@ pub(crate) fn role(doc: &Document, id: NodeId) -> Role {
         "fieldset" => Role::Group,
         "iframe" => Role::Iframe,
         "canvas" => Role::Canvas,
+        "video" => Role::Video,
+        "audio" => Role::Audio,
         "table" => Role::Table,
         tag @ ("thead" | "tbody" | "tfoot" | "tr" | "td" | "th") => {
             let mut table = None;

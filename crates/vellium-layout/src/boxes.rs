@@ -1830,7 +1830,7 @@ impl<'a, 'b> Builder<'a, 'b> {
     fn is_replaced(&self, owner: NodeId) -> bool {
         matches!(
             self.document.html_element(owner),
-            Some("img" | "canvas" | "iframe")
+            Some("img" | "canvas" | "iframe" | "video" | "audio")
         ) || self.document.is_svg_root(owner)
     }
 
@@ -1856,6 +1856,23 @@ impl<'a, 'b> Builder<'a, 'b> {
                 Replacement::EmptyImage
             };
             Some((IntrinsicSize::dimensions(extent, extent), replacement))
+        } else if matches!(self.document.html_element(owner), Some("video" | "audio")) {
+            // Nothing plays, so all that can show is the poster of a video.
+            // Without one it has the default size, and no ratio.
+            let poster = self
+                .document
+                .image_src(owner)
+                .filter(|src| !src.trim().is_empty())
+                .and_then(|src| self.resources().resolve(src))
+                .and_then(|url| self.images.find(self.cascade.resources(), &url));
+            let nothing = IntrinsicSize {
+                width: None,
+                height: None,
+                ratio: None,
+            };
+            Some(poster.map_or((nothing, Replacement::EmptyImage), |image| {
+                (image.intrinsic, Replacement::Image(image))
+            }))
         } else if self.document.html_element(owner) == Some("iframe") {
             // No natural aspect ratio: specifying one dimension leaves the
             // other at the default object size.

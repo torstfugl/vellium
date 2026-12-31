@@ -1,0 +1,16 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<!-- Videos that do not play show their posters, fitted as images are, and none of what is in them. -->
+<meta charset="utf-8">
+<style>
+  body { margin: 10px; font-size: 0; background: #eee }
+  video { margin: 5px; background: #ccd; vertical-align: top }
+</style>
+<video width="160" height="120" poster="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='60' height='90'%3E%3Crect width='60' height='90' fill='teal'/%3E%3Ccircle cx='30' cy='45' r='30' fill='gold'/%3E%3C/svg%3E"></video>
+<video width="160" height="120" style="object-fit: cover" poster="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='60' height='90'%3E%3Crect width='60' height='90' fill='teal'/%3E%3Ccircle cx='30' cy='45' r='30' fill='gold'/%3E%3C/svg%3E"></video>
+<video width="160" height="120" style="object-fit: fill; border: 3px solid navy; border-radius: 20px" poster="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='60' height='90'%3E%3Crect width='60' height='90' fill='teal'/%3E%3Ccircle cx='30' cy='45' r='30' fill='gold'/%3E%3C/svg%3E"></video>
+<video width="160" height="120" style="object-fit: none; object-position: right bottom" poster="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='60' height='90'%3E%3Crect width='60' height='90' fill='teal'/%3E%3Ccircle cx='30' cy='45' r='30' fill='gold'/%3E%3C/svg%3E"></video>
+<video poster="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='60' height='90'%3E%3Crect width='60' height='90' fill='teal'/%3E%3Ccircle cx='30' cy='45' r='30' fill='gold'/%3E%3C/svg%3E"></video>
+<video><div style="width: 200px; height: 200px; background: red"></div></video>
+<video src="data:text/plain,none" poster="missing.png" width="100"><p style="font-size: 20px">Fallback</p></video>
+<audio><div style="width: 200px; height: 200px; background: red"></div></audio>

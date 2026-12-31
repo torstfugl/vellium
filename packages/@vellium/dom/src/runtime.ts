@@ -9,6 +9,7 @@ export {
 // Registers per-tag element interfaces with document.js, so it loads after it.
 export * from "./html-elements.js";
 export * from "./svg-elements.js";
+export * from "./media-elements.js";
 // Adds the Popover API to the element interfaces, so it loads after them.
 import "./popover.js";
 export * from "./form-elements.js";

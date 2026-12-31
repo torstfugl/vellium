@@ -2,7 +2,7 @@
 
 // HTML element interfaces whose members reflect content attributes or walk
 // the element's own children. Elements whose interfaces need behaviour that
-// Vellium lacks (media, picture, image maps, ...) stay HTMLElement, so
+// Vellium lacks (picture, image maps, ...) stay HTMLElement, so
 // instanceof checks and feature detection see that behaviour as missing.
 
 import { fallbackBaseURL, implementsNode } from "./document.js";

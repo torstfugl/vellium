@@ -19,6 +19,7 @@ test("createElement returns the HTML interface for each tag and leaves unimpleme
     data: "HTMLDataElement", optgroup: "HTMLOptGroupElement", legend: "HTMLLegendElement", menu: "HTMLMenuElement",
     slot: "HTMLSlotElement", dialog: "HTMLDialogElement", fieldset: "HTMLFieldSetElement", output: "HTMLOutputElement",
     progress: "HTMLProgressElement", meter: "HTMLMeterElement", details: "HTMLDetailsElement",
+    audio: "HTMLAudioElement", video: "HTMLVideoElement", source: "HTMLSourceElement",
   };
   for (const [tag, name] of Object.entries(interfaces)) {
     const element = document.createElement(tag);
@@ -27,11 +28,11 @@ test("createElement returns the HTML interface for each tag and leaves unimpleme
     assert.equal(Object.prototype.toString.call(element), `[object ${name}]`, tag);
     assert.throws(() => new global[name](), { name: "TypeError", message: "Illegal constructor" }, name);
   }
-  for (const tag of ["picture", "audio", "video", "section", "x-y"]) {
+  for (const tag of ["picture", "object", "map", "track", "section", "x-y"]) {
     assert.equal(document.createElement(tag).constructor, global.HTMLElement, tag);
   }
   assert.equal(document.createElement("blink").constructor, global.HTMLUnknownElement);
-  for (const name of ["HTMLPictureElement", "HTMLMediaElement"]) {
+  for (const name of ["HTMLPictureElement", "HTMLObjectElement", "HTMLMapElement", "HTMLTrackElement"]) {
     assert.equal(name in global, false, name);
   }
   assert.equal(document.createElementNS("urn:other", "div").constructor, global.Element);

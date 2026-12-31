@@ -1034,9 +1034,10 @@ impl Changes<'_> {
             (ns!(), LocalName::from(utf8(&atom.value)))
         };
         let style_attr = namespace == ns!() && name == markup5ever::local_name!("style");
-        let src_attr = namespace == ns!() && name == markup5ever::local_name!("src");
+        let image_attr = namespace == ns!() && matches!(&*name, "src" | "poster");
         let bitmap_dimension = namespace == ns!() && matches!(&*name, "width" | "height");
         let element = self.element_mut(id)?;
+        let image_attr = image_attr && element.image_attribute().as_ref() == Some(&name);
         if bitmap_dimension && element.namespace == ns!(html) && &*element.name == "canvas" {
             element.canvas_size = None;
         }
@@ -1067,10 +1068,7 @@ impl Changes<'_> {
         if style_attr {
             element.inline.clear();
         }
-        if src_attr
-            && element.namespace == ns!(html)
-            && element.name == markup5ever::local_name!("img")
-        {
+        if image_attr {
             element.image_generation = element
                 .image_generation
                 .checked_add(1)
