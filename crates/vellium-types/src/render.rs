@@ -13,7 +13,7 @@ use std::{
 
 use crate::{
     DocumentId, DocumentNode, NodeId, Point, Size,
-    fragment::{FragmentTree, MirrorRead},
+    fragment::{FragmentId, FragmentTree, MirrorRead},
 };
 
 /// Inverse viewport transforms from the presentation that supplied an input hit.
@@ -125,11 +125,15 @@ pub struct WindowFrameId {
     pub frame: FrameId,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PaintError {
     MissingFragment(u64),
     InvalidFragment(u64),
     FrameIdExhausted,
+    /// These groups are in reach and have yet to get their fragments, see
+    /// [`crate::fragment::FragmentContent::Late`]. The caller asks the engine
+    /// for them and then commits again.
+    Late(Vec<FragmentId>),
 }
 
 impl fmt::Display for PaintError {
@@ -138,6 +142,7 @@ impl fmt::Display for PaintError {
             Self::MissingFragment(id) => write!(f, "fragment {} is missing", id),
             Self::InvalidFragment(id) => write!(f, "fragment {} has invalid tree links", id),
             Self::FrameIdExhausted => f.write_str("the frame ID sequence is exhausted"),
+            Self::Late(groups) => write!(f, "{} groups have no fragments yet", groups.len()),
         }
     }
 }
@@ -286,6 +291,12 @@ pub trait FramePainter {
         mirror: &dyn MirrorRead,
         point: Point,
     ) -> Vec<NodeId>;
+
+    /// The groups in reach of the last hit test that have yet to get their
+    /// fragments. If there are any, its answer does not count.
+    fn take_late(&self) -> Vec<FragmentId> {
+        Vec::new()
+    }
 
     /// Snapshot or clear the active in-page drag image overlay.
     fn set_drag_image(

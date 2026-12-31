@@ -70,6 +70,8 @@ pub struct StickyConstraints {
 pub enum FragmentContent {
     #[default]
     None,
+    /// See [`vellium_types::fragment::FragmentContent::Late`].
+    Late,
     EditingRect(PaintColor),
     Text(Box<[PositionedRun]>),
     Image {

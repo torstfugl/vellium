@@ -753,7 +753,8 @@ pub(crate) fn build_resolved_hit_test(
 /// The fragments to paint in tree order, with their properties. With `cull`,
 /// groups whose ink is out of reach of the screen are left out with what is
 /// below them, and so are never read from `tree`. Those and the ones without
-/// a box go to `skipped`.
+/// a box go to `skipped`. Fails if groups in reach have yet to get what is
+/// below them.
 fn prepare(
     tree: &mut impl Source,
     properties: &mut PropertyBuilder,
@@ -761,6 +762,7 @@ fn prepare(
     skipped: &mut Vec<Skipped>,
 ) -> Result<Vec<PaintFragment>, PaintError> {
     let mut fragments = Vec::new();
+    let mut late = Vec::new();
     properties.start_document();
     let root = tree.root();
     let mut screen = Rect::default();
@@ -794,6 +796,10 @@ fn prepare(
             });
             continue;
         }
+        if matches!(fragment.content, FragmentContent::Late) {
+            late.push(id);
+            continue;
+        }
         let nodes = properties.node_count();
         let (decoration, content, descendants) = properties
             .add(&fragment, inherited, around, root)
@@ -823,7 +829,11 @@ fn prepare(
             plain: properties.node_count() == nodes,
         });
     }
-    Ok(fragments)
+    if late.is_empty() {
+        Ok(fragments)
+    } else {
+        Err(PaintError::Late(late))
+    }
 }
 
 fn append_hit_regions(
@@ -1386,7 +1396,10 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
     fn content(&mut self, resource_updates: ResourceSeq) {
         let fragment = self.fragment;
         match &fragment.content {
-            FragmentContent::None | FragmentContent::Cells(_) | FragmentContent::Collapsed(_) => {}
+            FragmentContent::None
+            | FragmentContent::Late
+            | FragmentContent::Cells(_)
+            | FragmentContent::Collapsed(_) => {}
             FragmentContent::EditingRect(color) => {
                 let rect = fragment.border_box;
                 self.push(

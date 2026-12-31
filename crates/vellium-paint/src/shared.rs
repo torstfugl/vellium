@@ -936,6 +936,7 @@ fn content(
             selection_color(&fragment.style.art, *fill, active),
         )),
         css::FragmentContent::None => input::FragmentContent::None,
+        css::FragmentContent::Late => input::FragmentContent::Late,
         css::FragmentContent::Collapsed(borders) => {
             let start = border.origin;
             let borders = borders.iter().map(|border| {

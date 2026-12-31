@@ -11,13 +11,14 @@ use vellium_types::{
     NodeId, Point, Rect, ScrollOffset, Size,
     fragment::{
         AnimatedValue, AnimationDirection, AnimationFill, AnimationKeyframe, ArtValues, AtomId,
-        CompositorAnimation, Easing, Filter, Fragment, FragmentId, FragmentKind, FragmentTree,
-        LengthPercentage, MirrorRead, NodeKind, NodeRead, PaintColor, PaintValues, Position2D,
-        ScrollFrame, Transform,
+        CompositorAnimation, Easing, Filter, Fragment, FragmentContent, FragmentId, FragmentKind,
+        FragmentTree, LengthPercentage, MirrorRead, NodeKind, NodeRead, PaintColor, PaintValues,
+        Position2D, ScrollFrame, Transform,
     },
     host::DeltaMode,
     render::{
-        FrameId, FramePainter, FrameTick, ResourceSeq, ResourceUpdate, Viewport, resource_channel,
+        FrameId, FramePainter, FrameTick, PaintError, ResourceSeq, ResourceUpdate, Viewport,
+        resource_channel,
     },
 };
 
@@ -1735,6 +1736,37 @@ fn queries_hit_the_presented_view_from_a_tree_culled_to_it() {
         let looked = mirror.0.take();
         assert!(looked.len() <= 12, "{y}: {looked:?}");
     }
+}
+
+/// A frame and a hit test name the late groups that they reach, and no other.
+#[test]
+fn a_frame_and_a_hit_test_name_the_late_groups_in_reach() {
+    let whole = long(0.0, 0, 1, 0);
+    let late = |tree: &mut FragmentTree, group: u64| {
+        let fragment = tree.nodes.get_mut(&FragmentId(100 + group)).unwrap();
+        fragment.children = Default::default();
+        fragment.content = FragmentContent::Late;
+    };
+    let tick = tick(1, 1);
+    let point = Point { x: 15.0, y: 50.0 };
+    // Groups are 400px high, and the view of 200px reaches as far again below,
+    // to the edge of the second one.
+    let reached = vec![FragmentId(100), FragmentId(101)];
+    let mut near = whole.clone();
+    (0..50).for_each(|group| late(&mut near, group));
+    let (sender, _resources) = resource_channel();
+    let mut painter = Painter::new(Arc::new(FrameMailbox::default()), sender);
+    let named = painter.commit(&tick, &near, &Mirror).unwrap_err();
+    assert_eq!(named, PaintError::Late(reached.clone()));
+    assert_eq!(painter.hit_test(&near, &Mirror, point), None);
+    assert_eq!(painter.take_late(), reached);
+    assert_eq!(painter.take_late(), []);
+
+    let mut far = whole;
+    (2..50).for_each(|group| late(&mut far, group));
+    painter.commit(&tick, &far, &Mirror).unwrap();
+    assert_eq!(painter.hit_test(&far, &Mirror, point), Some(block(0)));
+    assert_eq!(painter.take_late(), []);
 }
 
 /// The blocks paint looked up, which are those it built hit regions for.

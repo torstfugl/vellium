@@ -21,7 +21,7 @@ use vellium_paint::{
 };
 use vellium_types::{
     DocumentId, NodeId, Point, ScrollOffset,
-    fragment::{FragmentTree, MirrorRead},
+    fragment::{FragmentId, FragmentTree, MirrorRead},
     render::{
         DebugOverlayState, DebugOverlays, DragImageFallback, DragImageSpec, FrameId, FramePainter,
         FrameTick, PaintError, ResourceSender, ResourceSeq, Viewport,
@@ -71,6 +71,8 @@ pub struct Painter {
     previous_overlays: DebugOverlays,
     projections: vellium_paint::ProjectionCache,
     hits: std::sync::Mutex<Option<BuiltHits>>,
+    /// See [`FramePainter::take_late`].
+    late: std::sync::Mutex<Vec<FragmentId>>,
     /// Print each commit's paint time and counts (`VELLIUM_ENGINE_TIMINGS=1`).
     timings: bool,
 }
@@ -136,14 +138,21 @@ impl Painter {
             known => {
                 let (hit, properties) = match known {
                     Some((hit, properties, _)) => (hit, properties),
-                    None => build_culled_hit_test(
-                        self.document_id(),
-                        fragments,
-                        mirror,
-                        dpr,
-                        self.scroll.presented_ahead(),
-                    )
-                    .ok()?,
+                    None => {
+                        let built = build_culled_hit_test(
+                            self.document_id(),
+                            fragments,
+                            mirror,
+                            dpr,
+                            self.scroll.presented_ahead(),
+                        );
+                        if let Err(PaintError::Late(groups)) = &built {
+                            let late = self.late.lock();
+                            late.unwrap_or_else(|error| error.into_inner())
+                                .extend(groups);
+                        }
+                        built.ok()?
+                    }
                 };
                 *hits = Some(BuiltHits {
                     generation: fragments.generation,
@@ -203,6 +212,7 @@ impl Painter {
             previous_overlays: DebugOverlays::NONE,
             projections,
             hits: Default::default(),
+            late: Default::default(),
             timings,
         }
     }
@@ -504,6 +514,11 @@ impl FramePainter for Painter {
         self.hit_trees(fragments, mirror, point)
             .map(|(hit, properties)| hit_test_tree_all(&hit, &properties, point))
             .unwrap_or_default()
+    }
+
+    fn take_late(&self) -> Vec<FragmentId> {
+        let mut late = self.late.lock().unwrap_or_else(|error| error.into_inner());
+        std::mem::take(&mut late)
     }
 
     fn set_drag_image(

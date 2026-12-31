@@ -620,6 +620,10 @@ pub struct StickyConstraints {
 #[derive(Clone, Debug)]
 pub enum FragmentContent {
     None,
+    /// A group that has yet to get the fragments in it, and so no children. Its
+    /// place is known, and its ink overflow is around what they will paint. A
+    /// reader that gets there has to ask the engine for them.
+    Late,
     EditingRect(PaintColor),
     Text(Box<[PositionedRun]>),
     Image {
