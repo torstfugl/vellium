@@ -10,12 +10,29 @@ use vellium_types::{
 use vello::{
     Glyph,
     kurbo::{Affine, Arc, BezPath, Cap, Join, PathEl, Point, Rect, Stroke},
-    peniko::{Brush, Color, Compose, Fill, Gradient, ImageQuality},
+    peniko::{Brush, Color, Compose, Fill, Gradient, ImageQuality, InterpolationAlphaSpace},
 };
 
 use crate::Source;
 
 type Result<T> = std::result::Result<T, &'static str>;
+
+/// What shapes are filled with.
+#[derive(Clone, Debug)]
+pub(crate) struct Paint {
+    pub brush: Brush,
+    /// Turns a conic gradient to where it starts.
+    pub turn: Affine,
+}
+
+impl From<Color> for Paint {
+    fn from(color: Color) -> Self {
+        Self {
+            brush: color.into(),
+            turn: Affine::IDENTITY,
+        }
+    }
+}
 
 #[derive(Debug)]
 pub(crate) enum Command<'a> {
@@ -28,7 +45,7 @@ pub(crate) enum Command<'a> {
     DrawRect(Draw, Rect),
     DefinePath(u32, BezPath),
     SetPaint(bool, u32),
-    DefinePaint(u32, Brush),
+    DefinePaint(u32, Paint),
     Sampling(f32, Compose, ImageQuality),
     Stroke(Stroke),
     Image(Source, Rect, Rect),
@@ -260,7 +277,8 @@ impl<'a> Reader<'a> {
         })
     }
 
-    fn paint(&mut self) -> Result<Brush> {
+    fn paint(&mut self) -> Result<Paint> {
+        let mut turn = Affine::IDENTITY;
         let mut gradient = match self.word()? {
             0 => return Ok(self.color()?.into()),
             1 => Gradient::new_linear(self.point()?, self.point()?),
@@ -276,8 +294,10 @@ impl<'a> Reader<'a> {
             }
             3 => {
                 let center = self.point()?;
-                let start = self.number()?.rem_euclid(TAU) as f32;
-                Gradient::new_sweep(center, start, start + std::f32::consts::TAU)
+                // A gradient that starts elsewhere would have to repeat, and with that FXC gives Vello's
+                // shader one color for all of it.
+                turn = Affine::rotate_about(self.number()?, center);
+                Gradient::new_sweep(center, 0.0, std::f32::consts::TAU)
             }
             _ => return Err("unknown JCV1 paint kind"),
         };
@@ -294,8 +314,13 @@ impl<'a> Reader<'a> {
             stops.push((offset as f32, self.color()?));
         }
         stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // A canvas mixes colors and their alpha apart.
+        gradient.interpolation_alpha_space = InterpolationAlphaSpace::Unpremultiplied;
         gradient = gradient.with_stops(stops.as_slice());
-        Ok(gradient.into())
+        Ok(Paint {
+            brush: gradient.into(),
+            turn,
+        })
     }
 
     fn stroke(&mut self) -> Result<Stroke> {

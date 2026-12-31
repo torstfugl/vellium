@@ -13,6 +13,8 @@ type PathOpcode = typeof Command.Move | typeof Command.Line | typeof Command.Qua
   typeof Command.Cubic | typeof Command.Close | typeof Command.Ellipse;
 export type PathCommand = { op: PathOpcode; coordinates: readonly number[]; anticlockwise?: boolean };
 export type Color = readonly [number, number, number, number];
+/** What the numbers of a gradient are depends on its kind. */
+export type Gradient = { kind: 1 | 2 | 3; numbers: readonly number[]; stops: readonly (readonly [offset: number, color: Color])[] };
 
 function aligned(bytes: number): number { return Math.ceil(bytes / 8) * 8; }
 
@@ -111,8 +113,25 @@ export class CanvasStream {
   paint(op: typeof Command.FillPaint | typeof Command.StrokePaint, rgba: Color): void {
     const id = this.#nextPaint++;
     const offset = this.#payload(Command.DefinePaint, 12);
-    const color = words(this.#view, offset, [id, 0]);
-    for (let i = 0; i < rgba.length; i++) this.#view.setUint8(color + i, rgba[i]);
+    this.#color(words(this.#view, offset, [id, 0]), rgba);
+    this.#usePaint(op, id);
+  }
+
+  gradient(op: typeof Command.FillPaint | typeof Command.StrokePaint, { kind, numbers, stops }: Gradient): void {
+    const id = this.#nextPaint++;
+    const payload = this.#payload(Command.DefinePaint, 12 + 8 * numbers.length + 12 * stops.length);
+    let offset = doubles(this.#view, words(this.#view, payload, [id, kind]), numbers);
+    offset = words(this.#view, offset, [stops.length]);
+    for (const [at, rgba] of stops) offset = this.#color(doubles(this.#view, offset, [at]), rgba);
+    this.#usePaint(op, id);
+  }
+
+  #color(offset: number, rgba: Color): number {
+    for (let i = 0; i < rgba.length; i++) this.#view.setUint8(offset + i, rgba[i]);
+    return offset + rgba.length;
+  }
+
+  #usePaint(op: typeof Command.FillPaint | typeof Command.StrokePaint, id: number): void {
     const reference = this.#payload(op, 4);
     this.#view.setUint32(reference, id, true);
   }

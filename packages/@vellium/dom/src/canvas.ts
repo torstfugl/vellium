@@ -2,10 +2,11 @@
 
 import { CanvasPath, finite, pathCommands, Path2D } from "./canvas-path.js";
 import { CanvasStream, Command } from "./canvas-stream.js";
-import type { Color, PathCommand } from "./canvas-stream.js";
+import type { Color, Gradient, PathCommand } from "./canvas-stream.js";
 import { DOMMatrix } from "./geometry.js";
 import { canvasJournal, Document, flushDocument, HTMLCanvasElement, HTMLImageElement, nodeId } from "./document.js";
 import { DOMException } from "./events.js";
+import { webInterfaces } from "./interfaces.js";
 import { Opcode } from "./journal.js";
 import { bitmapImage, ImageBitmap, installImageBitmap } from "./image-bitmap.js";
 import type { Journal } from "./journal.js";
@@ -86,6 +87,43 @@ function serializeColor([red, green, blue, alpha]: Color): string {
   return `rgba(${red}, ${green}, ${blue}, ${alpha / 255})`;
 }
 
+/** The colors along a line, between two circles or around a point. */
+export class CanvasGradient {
+  readonly #parse: (color: string) => Color | null;
+  readonly #kind: Gradient["kind"];
+  readonly #numbers: readonly number[];
+  #stops: Gradient["stops"] = [];
+  constructor(secret: typeof construct, parse: (color: string) => Color | null, kind: Gradient["kind"], numbers: readonly number[]) {
+    if (secret !== construct) throw new TypeError("Illegal constructor");
+    this.#parse = parse;
+    this.#kind = kind;
+    this.#numbers = numbers;
+  }
+  addColorStop(offset: number, color: string): void {
+    if (arguments.length < 2) throw new TypeError(`Failed to execute 'addColorStop' on 'CanvasGradient': 2 arguments required, but only ${arguments.length} present.`);
+    offset = Number(offset);
+    if (!Number.isFinite(offset)) throw new TypeError("Failed to execute 'addColorStop' on 'CanvasGradient': The provided double value is non-finite.");
+    if (offset < 0 || offset > 1) {
+      throw new DOMException(`Failed to execute 'addColorStop' on 'CanvasGradient': The provided value (${offset}) is outside the range (0.0, 1.0).`, "IndexSizeError");
+    }
+    const parsed = this.#parse(String(color));
+    if (parsed === null) {
+      throw new DOMException(`Failed to execute 'addColorStop' on 'CanvasGradient': The value provided ('${color}') could not be parsed as a color.`, "SyntaxError");
+    }
+    this.#stops = [...this.#stops, [offset, parsed]];
+  }
+  /** What it paints now. One without a length or an area paints nothing. */
+  static read(gradient: CanvasGradient): Gradient {
+    const [a, b, c, d, e, f] = gradient.#numbers;
+    const empty = gradient.#kind === 1 ? a === c && b === d : gradient.#kind === 2 && a === d && b === e && c === f;
+    return { kind: gradient.#kind, numbers: gradient.#numbers, stops: empty ? [] : gradient.#stops };
+  }
+}
+const readGradient = CanvasGradient.read;
+Reflect.deleteProperty(CanvasGradient, "read");
+webInterfaces(CanvasGradient);
+type PaintKey = "fill" | "stroke";
+
 const caps = ["butt", "round", "square"] as const;
 const joins = ["miter", "round", "bevel"] as const;
 const qualities = ["low", "medium", "high"] as const;
@@ -95,7 +133,10 @@ const baselines = ["top", "hanging", "middle", "alphabetic", "ideographic", "bot
 function defaults() {
   return {
     transform: identity, alpha: 1, filter: "none", smoothing: true, quality: "low" as typeof qualities[number],
-    fill: "#000000", stroke: "#000000", width: 1, cap: "butt" as typeof caps[number],
+    fill: "#000000" as string | CanvasGradient, stroke: "#000000" as string | CanvasGradient,
+    /** The stops that the renderer knows of a gradient, which can get more of them. */
+    fillStops: undefined as Gradient["stops"] | undefined, strokeStops: undefined as Gradient["stops"] | undefined,
+    width: 1, cap: "butt" as typeof caps[number],
     join: "miter" as typeof joins[number], miterLimit: 10, dash: [] as number[], dashOffset: 0, font: "10px sans-serif", letterSpacing: "0px",
     align: "start" as typeof aligns[number], baseline: "alphabetic" as typeof baselines[number],
   };
@@ -261,11 +302,47 @@ export class CanvasRenderingContext2D extends CanvasPath {
     this.#state.filter = text;
   }
 
-  get fillStyle(): string { return this.#state.fill; }
-  set fillStyle(value: string) { this.#paint("fill", value); }
-  get strokeStyle(): string { return this.#state.stroke; }
-  set strokeStyle(value: string) { this.#paint("stroke", value); }
-  #paint(key: "fill" | "stroke", value: string): void {
+  get fillStyle(): string | CanvasGradient { return this.#state.fill; }
+  set fillStyle(value: string | CanvasGradient) { this.#paint("fill", value); }
+  get strokeStyle(): string | CanvasGradient { return this.#state.stroke; }
+  set strokeStyle(value: string | CanvasGradient) { this.#paint("stroke", value); }
+
+  #gradient(method: string, kind: Gradient["kind"], values: ArrayLike<unknown>, count: number): CanvasGradient {
+    const refuse = (message: string) => `Failed to execute '${method}' on 'CanvasRenderingContext2D': ${message}`;
+    if (values.length < count) throw new TypeError(refuse(`${count} arguments required, but only ${values.length} present.`));
+    const numbers = Array.from({ length: count }, (_, at) => Number(values[at]));
+    if (!numbers.every(Number.isFinite)) throw new TypeError(refuse("The provided double value is non-finite."));
+    if (kind === 2) {
+      for (const [name, radius] of [["r0", numbers[2]], ["r1", numbers[5]]] as const) {
+        if (radius < 0) throw new DOMException(refuse(`The ${name} provided is less than 0.`), "IndexSizeError");
+      }
+    }
+    const parse = (color: string) => color.trim().toLowerCase() === "currentcolor" ? [0, 0, 0, 255] as const : this.#host.cssParseColor(color, nodeId(this.#canvas));
+    // The angle comes first in the call and last in the stream.
+    return new CanvasGradient(construct, parse, kind, kind === 3 ? [numbers[1], numbers[2], numbers[0]] : numbers);
+  }
+  createLinearGradient(x0: number, y0: number, x1: number, y1: number): CanvasGradient { return this.#gradient("createLinearGradient", 1, arguments, 4); }
+  createRadialGradient(x0: number, y0: number, r0: number, x1: number, y1: number, r1: number): CanvasGradient {
+    return this.#gradient("createRadialGradient", 2, arguments, 6);
+  }
+  createConicGradient(startAngle: number, x: number, y: number): CanvasGradient { return this.#gradient("createConicGradient", 3, arguments, 3); }
+
+  /** Tells the renderer of the stops that a gradient got since. */
+  #syncPaint(key: PaintKey): void {
+    const style = this.#state[key];
+    if (typeof style === "string") return;
+    const gradient = readGradient(style);
+    if (this.#state[`${key}Stops`] === gradient.stops) return;
+    this.#record().gradient(key === "fill" ? Command.FillPaint : Command.StrokePaint, gradient);
+    this.#state[`${key}Stops`] = gradient.stops;
+  }
+  #paint(key: PaintKey, value: string | CanvasGradient): void {
+    if (value instanceof CanvasGradient) {
+      if (value === this.#state[key]) return;
+      this.#state[key] = value;
+      this.#state[`${key}Stops`] = undefined;
+      return;
+    }
     const color = this.#host.cssParseColor(String(value), nodeId(this.#canvas));
     if (color === null) return;
     const text = serializeColor(color);
@@ -279,6 +356,7 @@ export class CanvasRenderingContext2D extends CanvasPath {
     if (value === null) return;
     const [, , width, height] = value;
     if (op === Command.StrokeRect ? width === 0 && height === 0 : width === 0 || height === 0) return;
+    if (op !== Command.ClearRect) this.#syncPaint(op === Command.FillRect ? "fill" : "stroke");
     this.#record().geometry(op, value);
   }
   fillRect(x: number, y: number, w: number, h: number): void { this.#rect(Command.FillRect, [x, y, w, h]); }
@@ -291,6 +369,7 @@ export class CanvasRenderingContext2D extends CanvasPath {
     const path = input instanceof Path2D ? pathCommands(input) : undefined;
     const rule = path !== undefined || input === undefined ? String(fillRule) : String(input);
     if (rule !== "nonzero" && rule !== "evenodd") throw new TypeError("Invalid canvas fill rule");
+    if (op !== Command.Clip) this.#syncPaint(op === Command.Fill ? "fill" : "stroke");
     this.#record().drawPath(op, Number(rule === "evenodd"), path);
   }
   fill(pathOrRule?: Path2D | "nonzero" | "evenodd", rule?: "nonzero" | "evenodd"): void {
@@ -594,6 +673,6 @@ export function canvasToBlob(canvas: HTMLCanvasElement, callback: (blob: object 
 export function installCanvas(global: Record<PropertyKey, unknown>, document: Document, host: CanvasHost): void {
   const journal = canvasJournal(document);
   if (journal !== null) installations.set(journal, { host, global });
-  Object.assign(global, { CanvasRenderingContext2D, Path2D, ImageData });
+  Object.assign(global, { CanvasRenderingContext2D, CanvasGradient, Path2D, ImageData });
   if (typeof host.prepareImageBitmap === "function") installImageBitmap(global, document, host);
 }

@@ -25,7 +25,7 @@ use vello::{
 };
 
 use batch::{Batch, tiles};
-use wire::{Command, Draw, Run};
+use wire::{Command, Draw, Paint, Run};
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
@@ -128,8 +128,8 @@ pub struct Context {
 #[derive(Clone, Debug)]
 struct State {
     matrix: Affine,
-    fill: Brush,
-    stroke: Brush,
+    fill: Paint,
+    stroke: Paint,
     outline: Stroke,
     alpha: f32,
     compose: Compose,
@@ -693,7 +693,7 @@ impl<I: Inputs> Playback<'_, I> {
                 shape,
                 &state.outline,
                 state.matrix,
-                &state.stroke,
+                &state.stroke.brush,
                 state.alpha,
                 self.size(),
             )
@@ -714,16 +714,16 @@ impl<I: Inputs> Playback<'_, I> {
                 scene.stroke(
                     &state.outline,
                     state.matrix,
-                    &state.stroke.clone().multiply_alpha(state.alpha),
-                    None,
+                    &state.stroke.brush.clone().multiply_alpha(state.alpha),
+                    centered(&state.stroke, state.matrix),
                     shape,
                 );
             } else {
                 scene.fill(
                     rule,
                     state.matrix,
-                    &state.fill.clone().multiply_alpha(state.alpha),
-                    None,
+                    &state.fill.brush.clone().multiply_alpha(state.alpha),
+                    centered(&state.fill, state.matrix),
                     shape,
                 );
             }
@@ -843,7 +843,8 @@ impl<I: Inputs> Playback<'_, I> {
         if runs.is_empty() {
             return Ok(());
         }
-        let brush = if stroke { &state.stroke } else { &state.fill };
+        let paint = if stroke { &state.stroke } else { &state.fill };
+        let brush = &paint.brush;
         let outline = stroke.then_some(&state.outline);
         let bounds = self.bounds();
         let Some(area) = text::bounds(&runs, state.matrix, outline, bounds) else {
@@ -874,8 +875,9 @@ impl<I: Inputs> Playback<'_, I> {
                 _ => {
                     let mut layer = Scene::new();
                     let bounds = state.matrix.inverse().transform_rect_bbox(area);
+                    let middle = centered(paint, matrix);
                     let brush = brush.clone().multiply_alpha(state.alpha);
-                    layer.fill(Fill::NonZero, matrix, &brush, None, &bounds);
+                    layer.fill(Fill::NonZero, matrix, &brush, middle, &bounds);
                     TextPaint::Texture(self.renderer.render(&layer, size)?)
                 }
             };
@@ -964,6 +966,13 @@ fn pop_clips(scene: &mut Scene, state: &State) {
     for _ in &state.clips {
         scene.pop_layer();
     }
+}
+
+/// Moves a gradient so that a pixel has the color of its middle. Vello takes that
+/// of its corner.
+fn centered(paint: &Paint, matrix: Affine) -> Option<Affine> {
+    let moves = matches!(paint.brush, Brush::Gradient(_)) && matrix.determinant() != 0.0;
+    moves.then(|| matrix.inverse() * Affine::translate((-0.5, -0.5)) * matrix * paint.turn)
 }
 
 fn image_brush(image: &ImageData, quality: ImageQuality, alpha: f32) -> ImageBrush<&ImageData> {

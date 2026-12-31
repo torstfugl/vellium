@@ -1612,6 +1612,41 @@ fn canvas_readback_observes_the_requested_bitmap_version_and_pads_outside() {
     );
 }
 
+/// The part of a turn picks the color, also where the turn starts elsewhere.
+#[test]
+fn canvas_conic_gradients_go_around_their_center() {
+    let Some(mut gpu) = gpu() else { return };
+    let id = NodeId::new(2, 0).unwrap();
+    let (send, messages) = vellium_types::render::resource_channel();
+    send.send(ResourceUpdate::ResizeCanvas { id, size: [40, 40] })
+        .unwrap();
+    let mut definition = [1u32, 3].map(u32::to_le_bytes).concat();
+    for number in [20.0, 20.0, std::f64::consts::FRAC_PI_2] {
+        definition.extend(f64::to_le_bytes(number));
+    }
+    definition.extend(2u32.to_le_bytes());
+    for (at, color) in [(0.0, [0, 0, 0, 255]), (1.0, [240, 240, 240, 255])] {
+        definition.extend(f64::to_le_bytes(at));
+        definition.extend(color);
+    }
+    let stream = canvas_stream(&[
+        (20, definition),
+        (18, 1u32.to_le_bytes().to_vec()),
+        (14, canvas_rect([0., 0., 40., 40.])),
+    ]);
+    let drawn = send
+        .send(ResourceUpdate::SubmitCanvas { id, stream })
+        .unwrap();
+    assert_eq!(gpu.drain_resources(&messages).unwrap(), drawn);
+    let seen = gpu.read_canvas(id, drawn, None).unwrap();
+    let gray = |x: usize, y: usize| seen.rgba[(y * 40 + x) * 4];
+    // Right below the center it starts, and it goes to the left.
+    let around = [(5, 34), (5, 5), (34, 5), (34, 34)].map(|(x, y)| gray(x, y));
+    for (gray, expected) in around.into_iter().zip([30, 90, 150, 210]) {
+        assert!(gray.abs_diff(expected) <= 4, "{around:?}");
+    }
+}
+
 #[test]
 fn a_new_renderer_takes_over_after_the_device_is_lost() {
     let (Some(mut lost), Some(mut gpu)) = (gpu(), gpu()) else {
