@@ -6905,6 +6905,8 @@ function replaceParsedChildren(parent: ParentNode, added: Node[]): void {
   const journal = journalFor(parent);
   const id = nodeId(parent);
   for (const child of removed) unlink(parent, child, true, false);
+  // What it gets now goes to sleep again with it.
+  if (journal?.nodes !== undefined) wake(journal.nodes, state, parent);
   // The parser only produces fresh nodes owned by this document.
   for (const child of added) {
     const childId = linkFreshChild(parent, state, child);

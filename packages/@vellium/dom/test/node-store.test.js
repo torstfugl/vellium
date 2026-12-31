@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import v8 from "node:v8";
 import vm from "node:vm";
-import { bootstrapDocument } from "@vellium/dom";
+import { bootstrapDocument, installDocumentBindings, installDOM } from "@vellium/dom";
 import { Journal, Opcode, RECORD_BYTES } from "@vellium/dom/journal";
 import { nodeById, nodeId } from "../dist/document.js";
 
@@ -230,4 +230,21 @@ test("only an event target takes listeners", () => {
     assert.throws(() => removeEventListener.call(target, "click", listener), TypeError);
   }
   removeEventListener.call(document.createElement("p"), "click", listener);
+});
+
+test("what a detached element gets by innerHTML after its task goes with it", async () => {
+  const { mirror, journal, document } = setup();
+  const window = {};
+  installDOM(window, document);
+  installDocumentBindings(window, document, { parseFragment: () => [1, 1, "b", 0, 1, 3, "text"] });
+  const before = mirror.nodes.size;
+  await (async () => {
+    const element = document.createElement("p");
+    await new Promise(resolve => setTimeout(resolve, 0));
+    element.innerHTML = "<b>text</b>";
+    journal.flush();
+    assert.equal(mirror.nodes.size, before + 3);
+  })();
+  await collect(journal, mirror, before);
+  assert.equal(mirror.nodes.size, before);
 });
