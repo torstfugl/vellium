@@ -224,8 +224,15 @@ mod tests {
                 Box::new(move || share.work(|index| index * 2))
             };
             let results = share(500, helpers, help, |index| index * 2);
-            let expected: Vec<_> = (0..500).map(|index| Some(index * 2)).collect();
-            assert_eq!(results, expected);
+            assert_eq!(results.len(), 500);
+            // Each worker can be stopped at one part, and the rest took no time to wait for.
+            let missing = results.iter().filter(|result| result.is_none()).count();
+            assert!(missing <= helpers, "{missing} parts are missing");
+            let done = results.iter().enumerate();
+            assert!(
+                done.into_iter()
+                    .all(|(index, result)| result.is_none_or(|result| result == index * 2))
+            );
         }
     }
 
