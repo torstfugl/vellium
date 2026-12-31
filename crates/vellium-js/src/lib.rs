@@ -28,6 +28,7 @@ mod data;
 pub mod document;
 mod errors;
 mod fonts;
+mod fragment;
 mod idb_coordinator;
 mod input;
 pub mod inspector;

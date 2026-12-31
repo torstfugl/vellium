@@ -21,8 +21,9 @@ use vellium_types::{
     engine::{
         AnimationEvent, ColorScheme, DecodedBatch, DocumentEngine, EngineError, FaceId,
         FlushReport, FragmentContext, FrameInput, IntersectionEmbedding, IntersectionEntry,
-        IntersectionOptions, MeasureText, MediaState, ParsedDocument, ParsedNode, PointerMedia,
-        Query, QueryValue, ResizeBox, ResizeDelivery, ScrollerOffset, SelectMode, TextMetrics,
+        IntersectionOptions, KeptFragment, MeasureText, MediaState, ParsedDocument, ParsedNode,
+        PlainNames, PointerMedia, Query, QueryValue, ResizeBox, ResizeDelivery, ScrollerOffset,
+        SelectMode, TextMetrics,
     },
     fragment::{
         DisplayKind, Fragment, FragmentContent, FragmentId, FragmentKind, FragmentTree, MirrorRead,
@@ -79,6 +80,8 @@ pub struct StaticDocument<'pack> {
     svg_maps: FxHashMap<NodeId, SvgMap>,
     time_origin: Option<Instant>,
     measure_timings: bool,
+    /// The plain nodes of the last fragment, until script has ids for them.
+    kept: Option<crate::html_fragment::Kept>,
     full_layout: bool,
     /// How often the last update went back to the styles in containers.
     container_passes: usize,
@@ -215,6 +218,7 @@ impl<'pack> StaticDocument<'pack> {
             svg_maps: Default::default(),
             time_origin: None,
             measure_timings,
+            kept: None,
             full_layout: std::env::var_os("VELLIUM_FULL_LAYOUT").is_some_and(|value| value == "1"),
             container_passes: 0,
             motion: Default::default(),
@@ -2044,6 +2048,37 @@ impl DocumentEngine for StaticDocument<'_> {
         html: &[u16],
     ) -> Result<Vec<ParsedNode>, EngineError> {
         crate::html_fragment::parse(&self.document, context, html, self.measure_timings)
+    }
+
+    fn parse_and_keep(
+        &mut self,
+        context: FragmentContext<'_>,
+        html: &[u16],
+        plain: &PlainNames,
+    ) -> Result<KeptFragment, EngineError> {
+        let (fragment, kept) = crate::html_fragment::parse_and_keep(
+            &self.document,
+            context,
+            html,
+            plain,
+            self.measure_timings,
+        )?;
+        self.kept = kept;
+        Ok(fragment)
+    }
+
+    fn create_kept(&mut self, ids: &[NodeId], atoms: &[u32]) -> Result<(), EngineError> {
+        let kept = self
+            .kept
+            .take()
+            .ok_or(EngineError::Unsupported("no nodes were kept"))?;
+        let (nodes, atoms) = kept.nodes(atoms);
+        self.document
+            .create_plain(nodes, ids, &atoms)
+            .map_err(|error| EngineError::InvalidBatch {
+                record: None,
+                reason: error.to_string(),
+            })
     }
 
     fn parse_html_document(&self, html: &[u16]) -> Result<ParsedDocument, EngineError> {

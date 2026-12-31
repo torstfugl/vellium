@@ -460,6 +460,7 @@ impl<'engine> RealmInit<'_, 'engine> {
             scroll_dirty: false,
             scroll_delivery: Vec::new(),
             tap,
+            parsed: Default::default(),
             input: FrameState {
                 tick: options.initial_tick,
                 media: initial_media,

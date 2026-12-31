@@ -11,15 +11,16 @@ use html5ever::{
     tendril::{StrTendril, TendrilSink},
     tree_builder::{ElemName, ElementFlags, NodeOrText, QuirksMode, TreeSink, create_element},
 };
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use vellium_mirror::Document;
 use vellium_types::{
     NodeId,
     engine::{
-        EngineError, FragmentContext, MAX_PARSED_DEPTH, ParsedDocument, ParsedName, ParsedNode,
-        SharedName,
+        EngineError, FragmentContext, KeptFragment, MAX_PARSED_DEPTH, ParsedAtom, ParsedDocument,
+        ParsedName, ParsedNode, PlainKind, PlainNames, PlainNode, SharedName,
     },
     fragment::MirrorRead,
+    journal::AtomKind,
 };
 
 pub(crate) fn parse(
@@ -28,6 +29,211 @@ pub(crate) fn parse(
     html: &[u16],
     measure_timings: bool,
 ) -> Result<Vec<ParsedNode>, EngineError> {
+    let (mut nodes, root, utf16) = run(document, context, html, measure_timings)?;
+    Ok(Export::new(&mut nodes, &utf16).children(root))
+}
+
+/// The plain trees of a fragment, as the parser made them.
+pub(crate) struct Kept {
+    nodes: Vec<Node>,
+    /// Their nodes in document order.
+    order: Vec<usize>,
+    utf16: Utf16,
+    names: Names,
+    atoms: Vec<(AtomKind, SharedName)>,
+}
+
+pub(crate) fn parse_and_keep(
+    document: &Document,
+    context: FragmentContext<'_>,
+    html: &[u16],
+    plain: &PlainNames,
+    measure_timings: bool,
+) -> Result<(KeptFragment, Option<Kept>), EngineError> {
+    let (mut nodes, root, utf16) = run(document, context, html, measure_timings)?;
+    let mut measure = Measure {
+        nodes: &nodes,
+        plain,
+        elements: FxHashMap::default(),
+        attributes: FxHashMap::default(),
+        sizes: vec![0; nodes.len()],
+    };
+    let (kept, _) = measure.children(root);
+    let sizes = measure.sizes;
+    let mut export = Export::new(&mut nodes, &utf16);
+    if kept < plain.fewest {
+        let fragment = KeptFragment {
+            nodes: export.children(root),
+            kept: 0,
+            atoms: Vec::new(),
+            given: Vec::new(),
+        };
+        return Ok((fragment, None));
+    }
+    export.sizes = Some(sizes);
+    let others = export.children(root);
+    let (mut names, roots) = (export.names, export.kept);
+    let mut order = Vec::with_capacity(kept);
+    for root in roots {
+        order.extend(tree(&nodes, root));
+    }
+    let (atoms, given) = atoms(&nodes, &order, &utf16, &mut names);
+    let fragment = KeptFragment {
+        nodes: others,
+        kept,
+        atoms: atoms.clone(),
+        given,
+    };
+    let kept = Kept {
+        nodes,
+        order,
+        utf16,
+        names,
+        atoms,
+    };
+    Ok((fragment, Some(kept)))
+}
+
+/// Finds the trees of plain nodes.
+struct Measure<'a> {
+    nodes: &'a [Node],
+    plain: &'a PlainNames,
+    elements: FxHashMap<&'a LocalName, bool>,
+    attributes: FxHashMap<&'a LocalName, bool>,
+    /// How many nodes the tree of a node has, if all of them are plain.
+    sizes: Vec<usize>,
+}
+
+impl<'a> Measure<'a> {
+    /// How many plain nodes are below a node, and whether all are.
+    fn children(&mut self, id: usize) -> (usize, bool) {
+        let nodes = self.nodes;
+        let (mut plain, mut all) = (0, true);
+        for child in children(nodes, id) {
+            let (below, plain_below) = match &nodes[child].data {
+                Data::Text(_) | Data::Comment(_) => (0, true),
+                Data::Element { name, attrs, .. } => {
+                    let (below, plain) = self.children(child);
+                    (below, plain && self.is_plain(name, attrs))
+                }
+                _ => (0, false),
+            };
+            plain += below;
+            if plain_below {
+                self.sizes[child] = below + 1;
+                plain += 1;
+            }
+            all &= plain_below;
+        }
+        (plain, all)
+    }
+
+    fn is_plain(&mut self, name: &'a QualName, attrs: &'a [Attribute]) -> bool {
+        let plain = self.plain;
+        name.prefix.is_none()
+            && (name.ns != html5ever::ns!(html)
+                || *(self.elements.entry(&name.local))
+                    .or_insert_with(|| plain.elements.contains(&*name.local)))
+            && attrs.iter().all(|Attribute { name, .. }| {
+                name.ns.is_empty()
+                    && name.prefix.is_none()
+                    && *(self.attributes.entry(&name.local))
+                        .or_insert_with(|| !plain.special_attributes.contains(&*name.local))
+            })
+    }
+}
+
+/// The names of some nodes, each once, and what their `id` and `name` attributes say.
+fn atoms(
+    nodes: &[Node],
+    order: &[usize],
+    utf16: &Utf16,
+    names: &mut Names,
+) -> (Vec<(AtomKind, SharedName)>, Vec<Vec<u16>>) {
+    let (mut atoms, mut given) = (Vec::new(), Vec::new());
+    let mut namespaces = FxHashSet::default();
+    let (mut tags, mut attributes) = (FxHashSet::default(), FxHashSet::default());
+    for &id in order {
+        let Data::Element { name, attrs, .. } = &nodes[id].data else {
+            continue;
+        };
+        if tags.insert(&name.local) {
+            atoms.push((AtomKind::Tag, names.local(&name.local)));
+        }
+        if !name.ns.is_empty() && namespaces.insert(&name.ns) {
+            atoms.push((AtomKind::Namespace, names.namespace(&name.ns)));
+        }
+        for attr in attrs {
+            let name = &attr.name.local;
+            if attributes.insert(name) {
+                atoms.push((AtomKind::Attribute, names.local(name)));
+            }
+            if matches!(&**name, "id" | "name") {
+                given.push(utf16.decode(&attr.value));
+            }
+        }
+    }
+    (atoms, given)
+}
+
+/// The nodes of a tree in document order.
+fn tree(nodes: &[Node], root: usize) -> impl Iterator<Item = usize> {
+    std::iter::successors(Some(root), move |&last| {
+        if let Some(first) = nodes[last].first {
+            return Some(first as usize);
+        }
+        let mut id = last;
+        while id != root {
+            if let Some(next) = nodes[id].next {
+                return Some(next as usize);
+            }
+            id = nodes[id].parent? as usize;
+        }
+        None
+    })
+}
+
+impl Kept {
+    /// The nodes for the engine to make, and the names in them with their ids.
+    pub fn nodes(self, atoms: &[u32]) -> (impl Iterator<Item = PlainNode>, Vec<ParsedAtom>) {
+        let Self {
+            mut nodes,
+            order,
+            utf16,
+            mut names,
+            atoms: known,
+        } = self;
+        let atoms = known
+            .into_iter()
+            .zip(atoms)
+            .map(|((kind, name), &id)| ParsedAtom { kind, name, id })
+            .collect();
+        let nodes = order.into_iter().map(move |id| PlainNode {
+            children: children(&nodes, id).count(),
+            kind: match std::mem::replace(&mut nodes[id].data, Data::Root) {
+                Data::Text(text) => PlainKind::Text(utf16.decode(&text)),
+                Data::Comment(text) => PlainKind::Comment(utf16.decode(&text)),
+                Data::Element { name, attrs, .. } => PlainKind::Element {
+                    name: names.parsed(name),
+                    attrs: attrs
+                        .into_iter()
+                        .map(|attr| (names.parsed(attr.name), utf16.decode(&attr.value)))
+                        .collect(),
+                },
+                _ => unreachable!("only plain nodes are kept"),
+            },
+        });
+        (nodes, atoms)
+    }
+}
+
+/// Runs the parser. Returns its nodes and which of them has those of the fragment.
+fn run(
+    document: &Document,
+    context: FragmentContext<'_>,
+    html: &[u16],
+    measure_timings: bool,
+) -> Result<(Vec<Node>, usize, Utf16), EngineError> {
     let start = measure_timings.then(std::time::Instant::now);
     let valid_input = String::from_utf16(html).ok();
     let sink = Sink::new(html);
@@ -59,24 +265,21 @@ pub(crate) fn parse(
         style::context::QuirksMode::Quirks => QuirksMode::Quirks,
     };
     let prepared = measure_timings.then(std::time::Instant::now);
-    let (mut nodes, _) =
+    let (nodes, _) =
         html5ever::driver::parse_fragment_for_element(sink, opts, context_element, true, form)
             .one(input);
     let parsed = measure_timings.then(std::time::Instant::now);
     let root = nodes[0].first.expect("the root of a fragment") as usize;
-    let node_count = nodes.len();
-    let result = export_children(&mut nodes, root, &utf16, &mut Names::default());
     if let (Some(start), Some(prepared), Some(parsed)) = (start, prepared, parsed) {
         eprintln!(
-            "vellium-html-fragment setup_us={} html5ever_us={} export_us={} units={} nodes={}",
+            "vellium-html-fragment setup_us={} html5ever_us={} units={} nodes={}",
             (prepared - start).as_micros(),
             (parsed - prepared).as_micros(),
-            parsed.elapsed().as_micros(),
             html.len(),
-            node_count,
+            nodes.len(),
         );
     }
-    Ok(result)
+    Ok((nodes, root, utf16))
 }
 
 /// The name and attributes of an element that the engine knows, and whether
@@ -150,7 +353,7 @@ pub(crate) fn parse_document(
     let (mut nodes, quirks) = html5ever::parse_document(Sink::new(html), opts).one(input);
     let parsed = measure_timings.then(std::time::Instant::now);
     let node_count = nodes.len();
-    let result = export_children(&mut nodes, 0, &utf16, &mut Names::default());
+    let result = Export::new(&mut nodes, &utf16).children(0);
     if let (Some(start), Some(prepared), Some(parsed)) = (start, prepared, parsed) {
         eprintln!(
             "vellium-html-document setup_us={} html5ever_us={} export_us={} units={} nodes={}",
@@ -172,48 +375,73 @@ pub(crate) fn parse_document(
     })
 }
 
-fn export_children(
-    nodes: &mut [Node],
-    id: usize,
-    utf16: &Utf16,
-    names: &mut Names,
-) -> Vec<ParsedNode> {
-    let mut parsed = Vec::with_capacity(children(nodes, id).count());
-    let mut next = nodes[id].first;
-    while let Some(child) = next {
-        let child = child as usize;
-        next = nodes[child].next;
-        parsed.push(
-            match std::mem::replace(&mut nodes[child].data, Data::Root) {
-                Data::Text(text) => ParsedNode::Text(utf16.decode(&text)),
-                Data::Comment(text) => ParsedNode::Comment(utf16.decode(&text)),
-                Data::Doctype {
-                    name,
-                    public_id,
-                    system_id,
-                } => ParsedNode::Doctype {
-                    name: utf16.decode(&name),
-                    public_id: utf16.decode(&public_id),
-                    system_id: utf16.decode(&system_id),
-                },
-                Data::Element {
-                    name,
-                    attrs,
-                    template,
-                    ..
-                } => ParsedNode::Element {
-                    name: parsed_name(name, names),
-                    attrs: attrs
-                        .into_iter()
-                        .map(|a| (parsed_name(a.name, names), utf16.decode(&a.value)))
-                        .collect(),
-                    children: export_children(nodes, template.unwrap_or(child), utf16, names),
-                },
-                Data::Root | Data::Contents { .. } => continue,
-            },
-        );
+/// Turns the parser's nodes into those for script.
+struct Export<'a> {
+    nodes: &'a mut [Node],
+    utf16: &'a Utf16,
+    names: Names,
+    /// With it, only a mark stays for each plain tree, whose root is in `kept`.
+    sizes: Option<Vec<usize>>,
+    kept: Vec<usize>,
+}
+
+impl<'a> Export<'a> {
+    fn new(nodes: &'a mut [Node], utf16: &'a Utf16) -> Self {
+        Self {
+            nodes,
+            utf16,
+            names: Names::default(),
+            sizes: None,
+            kept: Vec::new(),
+        }
     }
-    parsed
+
+    fn children(&mut self, id: usize) -> Vec<ParsedNode> {
+        let utf16 = self.utf16;
+        let mut parsed = Vec::with_capacity(children(self.nodes, id).count());
+        let mut next = self.nodes[id].first;
+        while let Some(child) = next {
+            let child = child as usize;
+            next = self.nodes[child].next;
+            if let Some(size) = self.sizes.as_ref().map(|sizes| sizes[child])
+                && size != 0
+            {
+                self.kept.push(child);
+                parsed.push(ParsedNode::Kept(size));
+                continue;
+            }
+            parsed.push(
+                match std::mem::replace(&mut self.nodes[child].data, Data::Root) {
+                    Data::Text(text) => ParsedNode::Text(utf16.decode(&text)),
+                    Data::Comment(text) => ParsedNode::Comment(utf16.decode(&text)),
+                    Data::Doctype {
+                        name,
+                        public_id,
+                        system_id,
+                    } => ParsedNode::Doctype {
+                        name: utf16.decode(&name),
+                        public_id: utf16.decode(&public_id),
+                        system_id: utf16.decode(&system_id),
+                    },
+                    Data::Element {
+                        name,
+                        attrs,
+                        template,
+                        ..
+                    } => ParsedNode::Element {
+                        name: self.names.parsed(name),
+                        attrs: attrs
+                            .into_iter()
+                            .map(|a| (self.names.parsed(a.name), utf16.decode(&a.value)))
+                            .collect(),
+                        children: self.children(template.unwrap_or(child)),
+                    },
+                    Data::Root | Data::Contents { .. } => continue,
+                },
+            );
+        }
+        parsed
+    }
 }
 
 /// The names in a document so far.
@@ -223,15 +451,25 @@ struct Names {
     locals: FxHashMap<LocalName, SharedName>,
 }
 
-fn parsed_name(name: QualName, names: &mut Names) -> ParsedName {
-    let namespace = names.namespaces.entry(name.ns);
-    let local = names.locals.entry(name.local);
-    ParsedName {
-        namespace: (namespace.or_insert_with_key(|name| SharedName::from(&**name))).clone(),
-        local: (local.or_insert_with_key(|name| SharedName::from(&**name))).clone(),
-        // html5ever adjusts a foreign element's `xmlns` attribute to an empty
-        // prefix; the DOM gives it none, so it serializes as `xmlns`.
-        prefix: name.prefix.filter(|p| !p.is_empty()).map(|p| p.to_string()),
+impl Names {
+    fn namespace(&mut self, name: &Namespace) -> SharedName {
+        let known = self.namespaces.entry(name.clone());
+        known.or_insert_with(|| SharedName::from(&**name)).clone()
+    }
+
+    fn local(&mut self, name: &LocalName) -> SharedName {
+        let known = self.locals.entry(name.clone());
+        known.or_insert_with(|| SharedName::from(&**name)).clone()
+    }
+
+    fn parsed(&mut self, name: QualName) -> ParsedName {
+        ParsedName {
+            namespace: self.namespace(&name.ns),
+            local: self.local(&name.local),
+            // html5ever adjusts a foreign element's `xmlns` attribute to an empty
+            // prefix; the DOM gives it none, so it serializes as `xmlns`.
+            prefix: name.prefix.filter(|p| !p.is_empty()).map(|p| p.to_string()),
+        }
     }
 }
 

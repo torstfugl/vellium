@@ -77,7 +77,24 @@ impl FrameWindow {
 #[derive(Clone)]
 struct Live(Rc<Cell<bool>>);
 
-struct ActiveDocument(Global<Object>, Global<Function>);
+struct ActiveDocument {
+    document: Global<Object>,
+    /// Gives script what only the engine has of the document.
+    keep: Global<Function>,
+    retire: Global<Function>,
+}
+
+impl ActiveDocument {
+    fn call(scope: &mut PinScope, function: impl Fn(&Self) -> &Global<Function>) {
+        let Some(active) = scope.context_slot::<Self>() else {
+            return;
+        };
+        let (document, function) = (active.document.clone(), function(active).clone());
+        let document = Local::new(scope, document);
+        let function = Local::new(scope, function);
+        let _ = call(scope, function, &[document.into()]);
+    }
+}
 
 pub(super) fn retired(scope: &PinScope) -> bool {
     scope
@@ -344,9 +361,15 @@ impl<'engine> FrameTree<'engine> {
                 unsafe { self.install(scope, &realm) }?;
                 let doc = Local::new(scope, &realm.document);
                 let api = runtime_module(scope, RUNTIME_ENTRY)?;
-                let retire = function(scope, api, "retireFrameDocument")?;
-                let retire = Global::new(scope, retire);
-                scope.set_context_slot(ActiveDocument(realm.document.clone(), retire));
+                let [keep, retire] = ["keepFrameTree", "retireFrameDocument"].map(|name| {
+                    let function = function(scope, api, name)?;
+                    Ok(Global::new(scope, function))
+                });
+                scope.set_context_slot(ActiveDocument {
+                    document: realm.document.clone(),
+                    keep: keep?,
+                    retire: retire?,
+                });
                 if matches!(blank.url.as_str(), "about:blank" | "about:blank#blocked") {
                     let finish = Local::new(scope, &realm.finish);
                     call(scope, finish, &[doc.into()]).map_err(setup)?;
@@ -421,39 +444,50 @@ impl<'engine> FrameTree<'engine> {
         navigating: bool,
     ) {
         let children = self.children.borrow();
-        let mut removed: Vec<_> = children
-            .iter()
-            .filter_map(|(&key, child)| {
-                (child.parent == parent && child.owner.node == owner && child.live.0.replace(false))
-                    .then_some(key)
+        let within = |parent, owner: Option<NodeId>| {
+            children
+                .iter()
+                .filter(move |(_, child)| {
+                    let is_in = child.parent == parent && child.live.0.get();
+                    is_in && owner.is_none_or(|owner| child.owner.node == owner)
+                })
+                .map(|(&key, _)| key)
+        };
+        let mut removed: Vec<_> = within(parent, Some(owner)).collect();
+        let mut at = 0;
+        while let Some(&parent) = removed.get(at) {
+            removed.extend(within(parent, None));
+            at += 1;
+        }
+        let root_parent = parent;
+        let retiring: Vec<_> = removed
+            .into_iter()
+            .map(|key| {
+                let child = &children[&key];
+                let topmost = child.owner.node == owner && child.parent == root_parent;
+                (
+                    child.context.clone(),
+                    child.live.clone(),
+                    !reuse || !topmost,
+                    navigating && topmost,
+                )
             })
             .collect();
-        let mut contexts = Vec::new();
-        let root_parent = parent;
-        while let Some(parent) = removed.pop() {
-            let child = &children[&parent];
-            let detach = !reuse || child.owner.node != owner || child.parent != root_parent;
-            contexts.push((
-                child.context.clone(),
-                detach,
-                navigating && child.owner.node == owner && child.parent == root_parent,
-            ));
-            for (&key, child) in children.iter() {
-                if child.parent == parent && child.live.0.replace(false) {
-                    removed.push(key);
-                }
-            }
-        }
         drop(children);
-        for (context, detach, navigating) in contexts {
+        // Script keeps the tree of a document that goes, and only the engine
+        // has some of it, which answers for as long as the document is live.
+        for (context, ..) in &retiring {
             let context = Local::new(scope, context);
             let scope = &mut v8::ContextScope::new(scope, context);
-            if let Some(active) = scope.context_slot::<ActiveDocument>() {
-                let (document, retire) = (active.0.clone(), active.1.clone());
-                let document = Local::new(scope, document);
-                let retire = Local::new(scope, retire);
-                let _ = call(scope, retire, &[document.into()]);
-            }
+            ActiveDocument::call(scope, |active| &active.keep);
+        }
+        for (_, live, ..) in &retiring {
+            live.0.set(false);
+        }
+        for (context, _, detach, navigating) in retiring {
+            let context = Local::new(scope, context);
+            let scope = &mut v8::ContextScope::new(scope, context);
+            ActiveDocument::call(scope, |active| &active.retire);
             crate::inspector::InspectorSession::frame_destroyed(scope, navigating);
             if detach {
                 context.detach_global();

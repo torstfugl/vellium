@@ -2,7 +2,7 @@
 // <details>: what it shows, its groups and its toggle events.
 
 import {
-  assignSlots, attributeChanged, buildParts, controlShadow, defineElementInterface, descendants, HTMLElement, HTMLSlotElement, implementsNode, Node,
+  assignSlots, attributeChanged, buildParts, controlShadow, defineElementInterface, knownDescendants, HTMLElement, HTMLSlotElement, implementsNode, Node,
   queueDocumentTask, reflect,
 } from "./document.js";
 import { dispatchTrustedEvent, ToggleEvent } from "./events.js";
@@ -51,7 +51,7 @@ function build(details: HTMLElement): void {
 function* openRivals(details: HTMLDetailsElement): Iterable<HTMLDetailsElement> {
   const { name } = details;
   if (name === "") return;
-  for (const node of descendants(details.getRootNode())) {
+  for (const node of knownDescendants(details.getRootNode())) {
     if (node !== details && implementsNode(node, HTMLDetailsElement) && node.open && node.name === name) yield node;
   }
 }

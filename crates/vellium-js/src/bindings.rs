@@ -4,14 +4,13 @@
 
 use std::{cell::RefCell, ptr::NonNull};
 
-use rustc_hash::FxHashMap;
 use v8::{Local, PinScope, Value};
 use vellium_journal::BatchDecoder;
 use vellium_types::{
     NodeId, Point, Rect, ScrollOffset,
     engine::{
-        self, Direction, DocumentEngine, EngineError, FragmentContext, FrameInput, MeasureText,
-        MediaState, ParsedName, ParsedNode, Pseudo, Query, QueryValue, SelectMode, SharedName,
+        self, Direction, DocumentEngine, EngineError, FrameInput, MeasureText, MediaState,
+        ParsedName, ParsedNode, Pseudo, Query, QueryValue, SelectMode,
     },
     journal::Opcode,
     render::{DragImageSpec, FrameId, FramePainter, FrameTick},
@@ -19,7 +18,7 @@ use vellium_types::{
 
 use crate::{
     DocumentShutdown, canvas::Staging, context_slots::ContextSlots, document::DocumentError,
-    scroll::ScrollState,
+    fragment, scroll::ScrollState,
 };
 
 pub(crate) struct Bridge<'engine> {
@@ -34,6 +33,7 @@ pub(crate) struct Bridge<'engine> {
     pub scroll_dirty: bool,
     pub scroll_delivery: Vec<ScrollOffset>,
     pub tap: Option<Tap>,
+    pub parsed: fragment::Parsed,
 }
 
 /// A journal tap and the instant its frame times count from.
@@ -302,7 +302,7 @@ pub(crate) fn with_bridge<R>(
     f(&mut bridge.borrow_mut())
 }
 
-fn adjust_canvas_memory(scope: &mut PinScope<'_, '_>, mut delta: i64) {
+pub(crate) fn adjust_external_memory(scope: &mut PinScope<'_, '_>, mut delta: i64) {
     // V8 checks the size of each individual adjustment. A single flush
     // or navigation may account for many very large canvases at once.
     const CHUNK: i64 = 1 << 30;
@@ -313,10 +313,11 @@ fn adjust_canvas_memory(scope: &mut PinScope<'_, '_>, mut delta: i64) {
     }
 }
 
-pub(crate) fn release_canvas_memory(scope: &mut PinScope<'_, '_>) {
+pub(crate) fn release_external_memory(scope: &mut PinScope<'_, '_>) {
     if scope.context_slot::<BridgePointer>().is_some() {
         let bytes = with_bridge(scope, |bridge| bridge.staging.release_bitmaps());
-        adjust_canvas_memory(scope, -bytes);
+        adjust_external_memory(scope, -bytes);
+        fragment::forget(scope);
     }
 }
 
@@ -362,7 +363,19 @@ pub(crate) fn install(
         ("query", v8::Function::new(scope, query)),
         ("scrollOffset", v8::Function::new(scope, scroll_offset)),
         ("queryNumber", v8::Function::new(scope, query_number)),
-        ("parseFragment", v8::Function::new(scope, parse_fragment)),
+        ("parseFragment", v8::Function::new(scope, fragment::parse)),
+        ("deferNodes", v8::Function::new(scope, fragment::defer)),
+        ("createParsed", v8::Function::new(scope, fragment::create)),
+        (
+            "parsedChildren",
+            v8::Function::new(scope, fragment::children),
+        ),
+        ("parsedIds", v8::Function::new(scope, fragment::ids)),
+        ("parsedGone", v8::Function::new(scope, fragment::gone)),
+        (
+            "parsedAncestors",
+            v8::Function::new(scope, fragment::ancestors),
+        ),
         ("parseHtml", v8::Function::new(scope, parse_html)),
         ("parseXml", v8::Function::new(scope, parse_xml)),
         ("buildDetached", v8::Function::new(scope, build_detached)),
@@ -456,7 +469,7 @@ fn flush(
         Some(Ok((count, delta))) => {
             // Adjusting can trigger GC. Release the bridge borrow and the
             // journal backing store before entering V8 again.
-            adjust_canvas_memory(scope, delta);
+            adjust_external_memory(scope, delta);
             result.set_uint32(count);
         }
         Some(Err(error)) => throw(scope, &error, false),
@@ -941,157 +954,10 @@ pub(crate) fn rect<'s>(scope: &mut PinScope<'s, '_>, rect: Rect) -> Option<Local
     )
 }
 
-fn parse_fragment(
-    scope: &mut PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments,
-    mut result: v8::ReturnValue,
-) {
-    // The context is the id of a node, or the name of an HTML element.
-    let name = string(scope, args.get(1));
-    let context = match &name {
-        Some(name) => Some(FragmentContext::Html {
-            name,
-            in_form: args.get(2).is_true(),
-        }),
-        None => unsigned(args.get(1)).map(|id| FragmentContext::Node(NodeId::from_raw(id))),
-    };
-    let (Some(html), Some(context)) = (utf16(scope, args.get(0)), context) else {
-        throw(scope, "invalid fragment arguments", false);
-        return;
-    };
-    let parsed = with_bridge(scope, |bridge| bridge.engine.parse_fragment(context, &html));
-    match parsed {
-        Ok(nodes) => {
-            let mut list = NodeList::default();
-            match list.nodes(scope, nodes) {
-                Some(()) => result.set(v8::Array::new_with_elements(scope, &list.values).into()),
-                None => throw(scope, "could not build fragment result", false),
-            }
-        }
-        Err(error) => throw_engine(scope, error),
-    }
-}
-
-const HTML_NAMESPACE: &str = "http://www.w3.org/1999/xhtml";
-
-/// Lists what `parseMarkup` of vellium-dom reads: for each node its type and
-/// text, or its name, attributes and children with a count before each. One
-/// list is much faster to make than an object for each node. An HTML element
-/// has type 1 and only a local name. Others have type 2 and a full name, and
-/// so has an attribute after a null.
-#[derive(Default)]
-struct NodeList<'s> {
-    values: Vec<Local<'s, Value>>,
-    /// The names in it, by their address. The same ones come again and again.
-    names: FxHashMap<*const u8, (SharedName, Local<'s, Value>)>,
-    numbers: [Option<Local<'s, Value>>; 16],
-}
-
-impl<'s> NodeList<'s> {
-    fn number(&mut self, scope: &mut PinScope<'s, '_>, number: usize) {
-        let value = match self.numbers.get(number) {
-            Some(Some(value)) => *value,
-            known => {
-                let is_small = known.is_some();
-                let value = v8::Integer::new_from_unsigned(scope, number as u32).into();
-                if is_small {
-                    self.numbers[number] = Some(value);
-                }
-                value
-            }
-        };
-        self.values.push(value);
-    }
-
-    fn name(&mut self, scope: &mut PinScope<'s, '_>, name: &SharedName) -> Option<()> {
-        let value = match self.names.get(&name.as_ptr()) {
-            Some((_, value)) => *value,
-            None => {
-                let value = internalized(scope, name)?;
-                self.names.insert(name.as_ptr(), (name.clone(), value));
-                value
-            }
-        };
-        self.values.push(value);
-        Some(())
-    }
-
-    fn text(&mut self, scope: &mut PinScope<'s, '_>, text: &[u16]) -> Option<()> {
-        self.values.push(two_byte(scope, text)?.into());
-        Some(())
-    }
-
-    fn nodes(&mut self, scope: &mut PinScope<'s, '_>, nodes: Vec<ParsedNode>) -> Option<()> {
-        self.number(scope, nodes.len());
-        for node in nodes {
-            match node {
-                ParsedNode::Element {
-                    name,
-                    attrs,
-                    children,
-                } => {
-                    let is_html = name.namespace == HTML_NAMESPACE && name.prefix.is_none();
-                    self.number(scope, if is_html { 1 } else { 2 });
-                    self.qualified(scope, &name, is_html)?;
-                    self.number(scope, attrs.len());
-                    for (name, value) in attrs {
-                        let plain = name.namespace.is_empty() && name.prefix.is_none();
-                        if !plain {
-                            self.values.push(v8::null(scope).into());
-                        }
-                        self.qualified(scope, &name, plain)?;
-                        self.text(scope, &value)?;
-                    }
-                    self.nodes(scope, children)?;
-                }
-                ParsedNode::Text(value) => {
-                    self.number(scope, 3);
-                    self.text(scope, &value)?;
-                }
-                ParsedNode::Comment(value) => {
-                    self.number(scope, 8);
-                    self.text(scope, &value)?;
-                }
-                ParsedNode::Doctype {
-                    name,
-                    public_id,
-                    system_id,
-                } => {
-                    self.number(scope, 10);
-                    for value in [name, public_id, system_id] {
-                        self.text(scope, &value)?;
-                    }
-                }
-            }
-        }
-        Some(())
-    }
-
-    fn qualified(
-        &mut self,
-        scope: &mut PinScope<'s, '_>,
-        name: &ParsedName,
-        only_local: bool,
-    ) -> Option<()> {
-        if only_local {
-            return self.name(scope, &name.local);
-        }
-        if name.namespace.is_empty() {
-            self.values.push(v8::null(scope).into());
-        } else {
-            self.name(scope, &name.namespace)?;
-        }
-        self.name(scope, &name.local)?;
-        let prefix = match &name.prefix {
-            Some(prefix) => internalized(scope, prefix)?,
-            None => v8::null(scope).into(),
-        };
-        self.values.push(prefix);
-        Some(())
-    }
-}
-
-fn internalized<'s>(scope: &mut PinScope<'s, '_>, value: &str) -> Option<Local<'s, Value>> {
+pub(crate) fn internalized<'s>(
+    scope: &mut PinScope<'s, '_>,
+    value: &str,
+) -> Option<Local<'s, Value>> {
     let kind = v8::NewStringType::Internalized;
     Some(v8::String::new_from_utf8(scope, value.as_bytes(), kind)?.into())
 }
@@ -1324,6 +1190,8 @@ fn parsed_node<'s>(scope: &mut PinScope<'s, '_>, node: ParsedNode) -> Option<Loc
                 "comment"
             }
         }
+        // Only a fragment has them.
+        ParsedNode::Kept(_) => return None,
         ParsedNode::Doctype {
             ref name,
             ref public_id,
@@ -1483,7 +1351,7 @@ pub(crate) fn set(
     (object.create_data_property(scope, key.into(), value) == Some(true)).then_some(())
 }
 
-fn throw_engine(scope: &mut PinScope<'_, '_>, error: EngineError) {
+pub(crate) fn throw_engine(scope: &mut PinScope<'_, '_>, error: EngineError) {
     throw(
         scope,
         &error.to_string(),

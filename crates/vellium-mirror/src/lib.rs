@@ -28,6 +28,7 @@ mod holders;
 mod replay;
 pub use forms::{InputKind, TextEdit};
 mod motion;
+mod parsed;
 pub use motion::iteration;
 mod script_motion;
 pub use script_motion::{CssEffect, Steer};
@@ -261,6 +262,40 @@ pub struct AccessibilityChanges {
 }
 
 impl AccessibilityChanges {
+    /// Notes an attribute that an element got or lost.
+    fn attribute(&mut self, id: NodeId, name: &str) {
+        self.pending = true;
+        let name = name.strip_prefix("-vellium-").unwrap_or(name);
+        if matches!(name, "class" | "style" | "states") || name.starts_with("data-") {
+            // Only styles read these.
+            return;
+        }
+        let local = matches!(
+            name,
+            "aria-label"
+                | "aria-description"
+                | "aria-checked"
+                | "aria-pressed"
+                | "aria-valuenow"
+                | "aria-valuetext"
+                | "aria-valuemin"
+                | "aria-valuemax"
+                | "aria-invalid"
+                | "aria-required"
+                | "aria-level"
+                | "aria-expanded"
+                | "alt"
+                | "title"
+                | "placeholder"
+        );
+        if local {
+            self.nodes.insert(id);
+            self.properties.insert(id);
+        } else {
+            self.links.insert(id);
+        }
+    }
+
     /// Adds what a later batch changed.
     pub fn extend(&mut self, later: Self) {
         self.nodes.extend(later.nodes);
@@ -660,6 +695,27 @@ impl Node {
 }
 
 impl Element {
+    fn new(name: LocalName, namespace: Namespace, tag_atom: u32, namespace_atom: u32) -> Self {
+        Self {
+            name,
+            namespace,
+            tag_atom,
+            namespace_atom,
+            attrs: Vec::new(),
+            inline: Vec::new(),
+            state: 0,
+            state_mask: 0,
+            top_layer: None,
+            leaves_top_layer: false,
+            invoker: None,
+            value: None,
+            text_edit: None,
+            image_generation: 0,
+            blob_image_unavailable: false,
+            canvas_size: None,
+        }
+    }
+
     fn accessibility_name_candidate(&self) -> bool {
         self.namespace == ns!(html) && matches!(&*self.name, "label" | "title" | "dialog" | "base")
             || self.attr(&ns!(), &markup5ever::local_name!("id")).is_some()

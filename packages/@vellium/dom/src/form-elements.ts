@@ -4,7 +4,7 @@
 
 import { DOMTokenList, HTMLCollection, NodeList } from "./collections.js";
 import {
-  defineElementInterface, descendants, formControls, formFor, HTMLButtonElement, HTMLElement, HTMLFormElement, HTMLInputElement,
+  defineElementInterface, knownDescendants, formControls, formFor, HTMLButtonElement, HTMLElement, HTMLFormElement, HTMLInputElement,
   HTMLLabelElement, HTMLOptionElement, HTMLSelectElement, HTMLTextAreaElement, implementsNode, labelable, reflect, resetControl,
   selectRange, textOf,
 } from "./document.js";
@@ -27,7 +27,7 @@ class Labelled extends HTMLElement {
     if (!labelable(this)) return null;
     let labels = labelLists.get(this);
     if (labels === undefined) {
-      labelLists.set(this, labels = new NodeList(() => [...descendants(this.getRootNode())].filter(
+      labelLists.set(this, labels = new NodeList(() => [...knownDescendants(this.getRootNode())].filter(
         (node): node is HTMLLabelElement => implementsNode(node, HTMLLabelElement) && node.control === this)));
     }
     return labels;

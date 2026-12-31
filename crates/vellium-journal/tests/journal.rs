@@ -600,3 +600,34 @@ fn validates_the_editable_state_bit_for_both_set_and_clear() {
         .unwrap()
         .commit();
 }
+
+#[test]
+fn nodes_made_without_records_take_their_ids_as_those_with_records_do() {
+    let mut decoder = BatchDecoder::new(NodeId::from_raw(1)).unwrap();
+    let ids = [2, 3].map(NodeId::from_raw);
+    // Given back, as the engine made none.
+    drop(decoder.create_nodes(&ids).unwrap());
+    decoder.create_nodes(&ids).unwrap().commit();
+    for taken in [
+        &ids[..1],
+        &[NodeId::from_raw(4), NodeId::from_raw(4)],
+        &[NodeId::NONE],
+    ] {
+        assert!(matches!(
+            decoder.create_nodes(taken),
+            Err(RecordError::Node(_))
+        ));
+    }
+    let record = |op, a, b| {
+        let mut writer = BatchWriter::new();
+        writer.record(op, 0, a, b, 0).unwrap();
+        writer.finish().remove(0)
+    };
+    let insert = record(Insert, 2, 3);
+    decoder.validate(&insert).unwrap().commit();
+    let release = record(Release, 3, 0);
+    decoder.validate(&release).unwrap().commit();
+    let again = NodeId::new(3, 1).unwrap();
+    assert!(decoder.create_nodes(&ids[1..]).is_err());
+    decoder.create_nodes(&[again]).unwrap().commit();
+}

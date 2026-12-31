@@ -10,7 +10,7 @@ import { inOrder } from "./fragment.js";
 
 const quirks = { "no-quirks": 0, "limited-quirks": 1, quirks: 2 };
 
-function parsed(node) {
+export function parsed(node) {
   switch (node.nodeName) {
     case "#text": return { kind: "text", value: node.value };
     case "#comment": return { kind: "comment", value: node.data };

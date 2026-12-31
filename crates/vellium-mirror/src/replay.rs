@@ -56,7 +56,7 @@ struct ChildListChanges {
 }
 
 /// The text in UTF-8. Names and most attributes are ASCII, which needs no decoding.
-fn utf8(units: &[u16]) -> String {
+pub(super) fn utf8(units: &[u16]) -> String {
     if units.iter().fold(0, |all, unit| all | unit) < 0x80 {
         let bytes = units.iter().map(|&unit| unit as u8).collect();
         String::from_utf8(bytes).expect("ASCII")
@@ -232,35 +232,7 @@ impl Document {
                             .or_else(|| self.atoms.get(&record.b));
                         let name =
                             atom.map_or_else(String::new, |a| String::from_utf16_lossy(&a.value));
-                        let name = name.strip_prefix("-vellium-").unwrap_or(&name);
-                        let local = matches!(
-                            name,
-                            "aria-label"
-                                | "aria-description"
-                                | "aria-checked"
-                                | "aria-pressed"
-                                | "aria-valuenow"
-                                | "aria-valuetext"
-                                | "aria-valuemin"
-                                | "aria-valuemax"
-                                | "aria-invalid"
-                                | "aria-required"
-                                | "aria-level"
-                                | "aria-expanded"
-                                | "alt"
-                                | "title"
-                                | "placeholder"
-                        );
-                        if matches!(name, "class" | "style" | "states") || name.starts_with("data-")
-                        {
-                            // Only styles read these.
-                        } else if local {
-                            ax.nodes.insert(NodeId::from_raw(record.a));
-                            ax.properties.insert(NodeId::from_raw(record.a));
-                        } else {
-                            ax.links.insert(NodeId::from_raw(record.a));
-                        }
-                        ax.pending = true;
+                        ax.attribute(NodeId::from_raw(record.a), &name);
                     }
                     Opcode::ScrollTo
                     | Opcode::SetStyle
@@ -693,24 +665,7 @@ impl Changes<'_> {
                 };
                 self.create(
                     id,
-                    NodeKind::Element(Box::new(Element {
-                        name,
-                        namespace,
-                        tag_atom: b,
-                        namespace_atom: c,
-                        attrs: Vec::new(),
-                        inline: Vec::new(),
-                        state: 0,
-                        state_mask: 0,
-                        top_layer: None,
-                        leaves_top_layer: false,
-                        invoker: None,
-                        value: None,
-                        text_edit: None,
-                        image_generation: 0,
-                        blob_image_unavailable: false,
-                        canvas_size: None,
-                    })),
+                    NodeKind::Element(Box::new(Element::new(name, namespace, b, c))),
                 )
             }
             Opcode::CreateText if c == 0 => self.create(id, NodeKind::Text(string(b)?)),

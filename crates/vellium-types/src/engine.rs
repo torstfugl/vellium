@@ -5,8 +5,10 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use rustc_hash::FxHashSet;
+
 use crate::fragment::{FragmentTree, MirrorRead};
-use crate::journal::Record;
+use crate::journal::{AtomKind, Record};
 use crate::render::{FrameTick, Viewport};
 use crate::{DocumentNode, NodeId, Point, Rect};
 
@@ -150,6 +152,30 @@ pub trait DocumentEngine {
         context: FragmentContext<'_>,
         html: &[u16],
     ) -> Result<Vec<ParsedNode>, EngineError>;
+
+    /// Parse a fragment, and keep the trees of plain nodes in it for
+    /// `create_kept`. The others come with a [`ParsedNode::Kept`] for each of
+    /// those trees. An engine that can't, or finds too few of them, keeps none.
+    fn parse_and_keep(
+        &mut self,
+        context: FragmentContext<'_>,
+        html: &[u16],
+        _plain: &PlainNames,
+    ) -> Result<KeptFragment, EngineError> {
+        Ok(KeptFragment {
+            nodes: self.parse_fragment(context, html)?,
+            kept: 0,
+            atoms: Vec::new(),
+            given: Vec::new(),
+        })
+    }
+
+    /// Make the nodes that `parse_and_keep` kept last, in no document yet, as
+    /// a batch with a record for each step would. `ids` are for all of them in
+    /// document order, and `atoms` for the names that it gave.
+    fn create_kept(&mut self, _ids: &[NodeId], _atoms: &[u32]) -> Result<(), EngineError> {
+        Err(EngineError::Unsupported("nodes without records"))
+    }
 
     /// Parse a whole HTML document with scripting disabled, for `DOMParser`.
     fn parse_html_document(&self, _html: &[u16]) -> Result<ParsedDocument, EngineError> {
@@ -815,10 +841,54 @@ pub enum ParsedNode {
         public_id: Vec<u16>,
         system_id: Vec<u16>,
     },
+    /// A tree of so many plain nodes that the engine kept.
+    Kept(usize),
+}
+
+/// What makes a parsed node a plain one, of which script needs no object until
+/// it asks for it: a text, a comment, or an element that does no more than
+/// exist, with only such nodes in it.
+#[derive(Clone, Debug, Default)]
+pub struct PlainNames {
+    /// The HTML elements that can be plain. All of other namespaces can.
+    pub elements: FxHashSet<Box<str>>,
+    /// The attributes that do more on some element.
+    pub special_attributes: FxHashSet<Box<str>>,
+    /// Keep none of a fragment with fewer plain nodes.
+    pub fewest: usize,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct KeptFragment {
+    pub nodes: Vec<ParsedNode>,
+    /// How many nodes the engine kept.
+    pub kept: usize,
+    /// The names in them, each once.
+    pub atoms: Vec<(AtomKind, SharedName)>,
+    /// What their `id` and `name` attributes say.
+    pub given: Vec<Vec<u16>>,
+}
+
+/// A plain node for the engine to make, before those below it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PlainNode {
+    pub kind: PlainKind,
+    /// How many children come after it, each with those below it.
+    pub children: usize,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PlainKind {
+    Element {
+        name: ParsedName,
+        attrs: Vec<(ParsedName, Vec<u16>)>,
+    },
+    Text(Vec<u16>),
+    Comment(Vec<u16>),
 }
 
 /// A name that all elements of a page with it can share.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct SharedName(Arc<str>);
 
 impl SharedName {
@@ -851,6 +921,14 @@ pub struct ParsedName {
     pub namespace: SharedName,
     pub local: SharedName,
     pub prefix: Option<String>,
+}
+
+/// The id that the journal gave to a name of parsed nodes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ParsedAtom {
+    pub kind: AtomKind,
+    pub name: SharedName,
+    pub id: u32,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

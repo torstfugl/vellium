@@ -7,9 +7,10 @@ use vellium_types::{
     engine::{
         AnimationEventType as Event, ColorScheme, CssLength, DecodedBatch, Direction,
         DocumentEngine, EngineError, FragmentContext, FrameInput, IntersectionOptions, LogicalSize,
-        MeasureText, ParsedNode, Pseudo, Query, QueryValue, ResizeBox, ScrollSync, ScrollbarTheme,
-        SelectMode,
+        MeasureText, ParsedName, ParsedNode, PlainNames, Pseudo, Query, QueryValue, ResizeBox,
+        ScrollSync, ScrollbarTheme, SelectMode,
     },
+    fragment::{AtomId, MirrorRead, NodeKind},
     journal::{FOCUS_PREVENT_SCROLL, Opcode, Record},
     render::{FrameTick, Viewport, resource_channel},
 };
@@ -983,6 +984,155 @@ fn parses_for_the_name_of_an_html_element_as_for_the_element() {
             String::from_utf16_lossy(&html)
         );
     }
+}
+
+/// A node of the engine as the parser would give it.
+fn parsed(mirror: &dyn MirrorRead, id: NodeId) -> ParsedNode {
+    let node = mirror.node(id).unwrap();
+    let name = |atom: Option<AtomId>| {
+        let text = atom.map_or_else(String::new, |atom| {
+            String::from_utf16(mirror.atom(atom).unwrap()).unwrap()
+        });
+        text.as_str().into()
+    };
+    let parsed_name = |namespace, local| ParsedName {
+        namespace: name(namespace),
+        local: name(Some(local)),
+        prefix: None,
+    };
+    let children = std::iter::successors(node.links.first, |&id| mirror.node(id)?.links.next);
+    match node.kind {
+        NodeKind::Text => ParsedNode::Text(node.text.unwrap().to_vec()),
+        NodeKind::Comment => ParsedNode::Comment(node.text.unwrap().to_vec()),
+        _ => ParsedNode::Element {
+            name: node
+                .name
+                .map(|name| parsed_name(name.namespace, name.local))
+                .unwrap(),
+            attrs: (node.attrs.iter())
+                .map(|attr| (parsed_name(None, attr.name), attr.value.to_vec()))
+                .collect(),
+            children: children.map(|id| parsed(mirror, id)).collect(),
+        },
+    }
+}
+
+/// The engine makes the plain nodes of a fragment itself. With the others that
+/// it gives, they are what the parser gives without that.
+#[test]
+fn keeps_the_plain_nodes_of_a_fragment() {
+    let pieces = [
+        "<p>",
+        "</p>",
+        "<p id=a>",
+        "text ",
+        "\n",
+        "<b class='c d' name=n>",
+        "</b>",
+        "<i>",
+        "</i>",
+        "<table>",
+        "<tr>",
+        "<td>",
+        "</table>",
+        "<input>",
+        "<template>",
+        "</template>",
+        "<svg viewBox='0 0 1 1'><path d=M0>",
+        "<svg><a xlink:href=x>",
+        "</svg>",
+        "<!--c-->",
+        "<x-late>",
+        "</x-late>",
+        "<p contenteditable>",
+        "\u{e9}\u{1f600}",
+    ];
+    let names = |names: &str| names.split(' ').map(Into::into).collect();
+    let plain = PlainNames {
+        elements: names("p b i table tbody tr td"),
+        special_attributes: names("contenteditable"),
+        fewest: 3,
+    };
+    let pack = Fixture::new("").pack();
+    let (send, _updates) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://app.test/index.html".parse().unwrap(), send)
+            .unwrap();
+    let context = FragmentContext::Html {
+        name: "div",
+        in_form: false,
+    };
+    let (mut state, mut next, mut atom) = (1u32, 100_000, 100_000);
+    let mut kept = 0;
+    for round in 0..2000 {
+        let mut html = Vec::new();
+        for _ in 0..1 + round % 14 {
+            state = state.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            html.extend(pieces[(state >> 16) as usize % pieces.len()].encode_utf16());
+        }
+        if round % 50 == 0 {
+            html.push(0xd800);
+        }
+        let all = engine.parse_fragment(context, &html).unwrap();
+        let fragment = engine.parse_and_keep(context, &html, &plain).unwrap();
+        if fragment.kept == 0 {
+            assert_eq!(fragment.nodes, all);
+            continue;
+        }
+        kept += fragment.kept;
+        let strings: Vec<Vec<u16>> = (fragment.atoms.iter())
+            .map(|(_, name)| name.encode_utf16().collect())
+            .collect();
+        // Every round defines its names again.
+        let atoms: Vec<u32> = (atom..).take(strings.len()).collect();
+        atom += strings.len() as u32;
+        let define: Vec<_> = (fragment.atoms.iter().zip(&atoms).zip(0..))
+            .map(|(((kind, _), &id), index)| record(Opcode::DefineAtom, id, index, *kind as u32))
+            .collect();
+        engine
+            .flush(DecodedBatch {
+                records: &define,
+                strings: &strings.iter().map(Vec::as_slice).collect::<Vec<_>>(),
+                staged_bytes: &[],
+            })
+            .unwrap();
+        let ids: Vec<_> = (next..).take(fragment.kept).map(id).collect();
+        next += fragment.kept as u32;
+        engine.create_kept(&ids, &atoms).unwrap();
+        let mut ids = ids.into_iter();
+        fn restored(
+            mirror: &dyn MirrorRead,
+            nodes: Vec<ParsedNode>,
+            ids: &mut std::vec::IntoIter<NodeId>,
+        ) -> Vec<ParsedNode> {
+            nodes
+                .into_iter()
+                .map(|node| match node {
+                    ParsedNode::Kept(size) => {
+                        let below = ids.as_slice()[..size].to_vec();
+                        ids.by_ref().take(size).for_each(drop);
+                        parsed(mirror, below[0])
+                    }
+                    ParsedNode::Element {
+                        name,
+                        attrs,
+                        children,
+                    } => ParsedNode::Element {
+                        name,
+                        attrs,
+                        children: restored(mirror, children, ids),
+                    },
+                    other => other,
+                })
+                .collect()
+        }
+        let nodes = restored(engine.snapshot().1, fragment.nodes, &mut ids);
+        assert_eq!(nodes, all, "{}", String::from_utf16_lossy(&html));
+        assert_eq!(ids.next(), None);
+        // They are made once.
+        assert!(engine.create_kept(&[], &[]).is_err());
+    }
+    assert!(kept > 2000);
 }
 
 #[test]

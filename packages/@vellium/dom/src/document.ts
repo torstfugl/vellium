@@ -145,6 +145,7 @@ type NodeState = {
   reacts: boolean;
   /** Where it last was among its parent's children, which can be out of date. */
   place: number;
+  /** Read it by `childList`, as the children can be `unbuilt`. */
   children?: Node[];
   value: string | null;
   templateContent?: true;
@@ -178,6 +179,14 @@ export function implementsNode<T>(value: unknown, type: Function & { prototype: 
 }
 
 const noChildren: readonly Node[] = [];
+/**
+ * Stands for the children of a node that only the engine has so far. It made
+ * them from HTML, and they get their objects when something first asks for them.
+ * Until then nothing can have changed them. They are plain elements, texts and
+ * comments, so what looks for a certain kind of element can leave them out.
+ */
+const unbuilt = shared("document.unbuilt", (): Node[] => []);
+const buildChildren: unique symbol = sharedSymbol("document.buildChildren") as typeof buildChildren;
 
 /**
  * What some page of these realms has made, so that others skip its bookkeeping.
@@ -199,13 +208,15 @@ type DormantTree = {
   ids: number[];
   /** How many nodes it had when it last was dormant. */
   size: number;
+  /** How many of those that it has have no object. */
+  unbuilt: number;
 };
 export type NodeTracker = {
   journal: Journal;
   /** The engine keeps this document until the isolate is torn down. */
   documentId: number;
-  /** By slot: a node in a document or in a tree that is awake, else its dormant tree. */
-  slots: (Node | DormantTree | undefined)[];
+  /** By slot: a node in a document or in a tree that is awake, or `unbuilt`, else its dormant tree. */
+  slots: (Node | DormantTree | typeof unbuilt | undefined)[];
   cleanup: FinalizationRegistry<DormantTree>;
   /** Trees that were collected, for the engine to release. */
   collected: DormantTree[];
@@ -214,6 +225,8 @@ export type NodeTracker = {
   /** Nodes that may be the root of a tree that is awake. Each such root is in here. */
   roots: Node[];
   settling: boolean;
+  /** Whether there ever were nodes without objects. */
+  deferred?: boolean;
   whenIdle?: WhenIdle;
   decodingImages?: Set<HTMLImageElement>;
 };
@@ -265,7 +278,8 @@ export function releaseNodesWhenIdle(document: Document, timing: { whenIdle: Whe
   documents.get(document)!.journal!.nodes!.whenIdle = timing.whenIdle;
 }
 
-function releaseCollected({ collected, journal, slots }: NodeTracker, limit: number): void {
+function releaseCollected(tracker: NodeTracker, limit: number): void {
+  const { collected, journal, slots } = tracker;
   for (let tree = collected.at(-1); tree !== undefined && limit > 0; tree = collected.at(-1)) {
     // The mirror detaches the children of a node that it releases, so parents go first.
     const { ids } = tree;
@@ -274,7 +288,9 @@ function releaseCollected({ collected, journal, slots }: NodeTracker, limit: num
       journal.release(id);
       slots[id & MAX_SLOT] = undefined;
     }
-    if (ids.length === 0) collected.pop();
+    if (ids.length !== 0) continue;
+    collected.pop();
+    if (tree.unbuilt !== 0) engineOf(tracker).parsedGone!(tree.unbuilt);
   }
 }
 
@@ -313,12 +329,12 @@ function settle(tracker: NodeTracker, whenIdle: WhenIdle | undefined): void {
     const { id, dormant } = state;
     if (state.parent !== null || state.host !== undefined || id === tracker.documentId || slots[id & MAX_SLOT] !== node) continue;
     const limit = dormant !== undefined && dormant.size > SETTLED_AGAIN_AT_ONCE && whenIdle !== undefined ? 0 : budget;
-    const tree = limit > 0 ? treeNodes(node, limit) : undefined;
+    const tree = limit > 0 ? treeNodes(tracker, node, limit) : undefined;
     if (tree === undefined) {
       later.push(node);
       continue;
     }
-    budget -= tree.length;
+    budget -= tree.built.length + tree.unbuilt.length;
     letGo(tracker, state, node, tree);
   }
   if (later.length === 0) return;
@@ -330,31 +346,34 @@ function settle(tracker: NodeTracker, whenIdle: WhenIdle | undefined): void {
   whenIdle!(() => settle(tracker, undefined), { timeout: 1000 });
 }
 
-/** The nodes that are kept as long as the root of their tree is, parents first, or undefined for more than `limit`. */
-function treeNodes(root: Node, limit: number): Node[] | undefined {
-  const found = [root];
-  for (let at = 0; at < found.length; at++) {
-    if (found.length > limit) return undefined;
-    const { children, shadow } = nodeState(found[at]);
-    if (shadow !== undefined) found.push(shadow);
-    if (children !== undefined) for (const child of children) found.push(child);
+/** The nodes of a tree: those with objects, parents first, and the ids of the others. */
+type TreeNodes = { built: Node[]; unbuilt: number[] };
+
+/** The nodes that are kept as long as the root of their tree is, or undefined for more than `limit`. */
+function treeNodes(tracker: NodeTracker, root: Node, limit: number): TreeNodes | undefined {
+  const built = [root], ids: number[] = [];
+  for (let at = 0; at < built.length; at++) {
+    if (built.length + ids.length > limit) return undefined;
+    const { children, shadow, id } = nodeState(built[at]);
+    if (shadow !== undefined) built.push(shadow);
+    if (children === unbuilt) for (const below of engineOf(tracker).parsedIds!(id)) ids.push(below);
+    else if (children !== undefined) for (const child of children) built.push(child);
   }
-  return found;
+  return { built, unbuilt: ids };
 }
 
-function letGo(tracker: NodeTracker, state: NodeState, root: Node, tree: readonly Node[]): void {
+function letGo(tracker: NodeTracker, state: NodeState, root: Node, tree: TreeNodes): void {
   let { dormant } = state;
   if (dormant?.tracker !== tracker) {
-    dormant = state.dormant = { tracker, root: new WeakRef(root), ids: [], size: 0 };
+    dormant = state.dormant = { tracker, root: new WeakRef(root), ids: [], size: 0, unbuilt: 0 };
     tracker.cleanup.register(root, dormant);
   }
   const { ids } = dormant;
-  dormant.size = tree.length;
-  for (const node of tree) {
-    const { id } = nodeState(node);
-    ids.push(id);
-    tracker.slots[id & MAX_SLOT] = dormant;
-  }
+  dormant.size = tree.built.length + tree.unbuilt.length;
+  dormant.unbuilt = tree.unbuilt.length;
+  for (const node of tree.built) ids.push(nodeState(node).id);
+  for (const id of tree.unbuilt) ids.push(id);
+  for (const id of ids) tracker.slots[id & MAX_SLOT] = dormant;
 }
 
 /** Must run before a node of the tree gets or loses a parent, a child or its id. */
@@ -367,8 +386,10 @@ function wake(tracker: NodeTracker, state: NodeState, node: Node): void {
 }
 
 function wakeTree(tracker: NodeTracker, tree: DormantTree, root: Node): void {
+  const { built, unbuilt: others } = treeNodes(tracker, root, Infinity)!;
   tree.ids = [];
-  for (const node of treeNodes(root, Infinity)!) tracker.slots[nodeState(node).id & MAX_SLOT] = node;
+  for (const node of built) tracker.slots[nodeState(node).id & MAX_SLOT] = node;
+  for (const id of others) tracker.slots[id & MAX_SLOT] = unbuilt;
   noteRoot(tracker, nodeState(root), root);
 }
 
@@ -379,14 +400,43 @@ export function nodeById(journal: Journal | null, id: number): Node | undefined 
   const slot = id & MAX_SLOT;
   let entry = tracker.slots[slot];
   if (entry === undefined) return undefined;
-  if (!nodes.has(entry)) {
+  if (entry !== unbuilt && !nodes.has(entry)) {
     const tree = entry as DormantTree;
     const root = tree.root.deref();
     if (root === undefined) return undefined;
     wakeTree(tracker, tree, root);
     entry = tracker.slots[slot];
   }
+  if (entry === unbuilt) {
+    buildAround(tracker, id);
+    entry = tracker.slots[slot];
+  }
   return nodes.find(entry)?.id === id ? entry as Node : undefined;
+}
+
+/** The engine that has the nodes of a tracker. */
+function engineOf(tracker: NodeTracker): DocumentBindings {
+  return documents.get(tracker.slots[tracker.documentId & MAX_SLOT] as Document)!.bindings!;
+}
+
+/** Makes the object of a node that only the engine has, with those around it. */
+function buildAround(tracker: NodeTracker, id: number): void {
+  const { slots } = tracker;
+  const above = engineOf(tracker).parsedAncestors!(id);
+  let at = above.findIndex(ancestor => nodes.has(slots[ancestor & MAX_SLOT]));
+  for (; at >= 0; at--) childrenOf(slots[above[at] & MAX_SLOT] as Node);
+}
+
+/** Makes the objects of all nodes, before the engine goes and leaves script with its tree. */
+function buildAll({ slots, deferred }: NodeTracker): void {
+  if (!deferred) return;
+  for (const entry of slots) {
+    if (entry === undefined || entry === unbuilt) continue;
+    const isNode = nodes.has(entry);
+    const root = isNode ? entry as Node : (entry as DormantTree).root.deref();
+    if (root === undefined || isNode && nodeState(root).children !== unbuilt) continue;
+    for (const node of shadowIncludingDescendants(root, childrenOf)) void node;
+  }
 }
 
 type DocumentState = {
@@ -467,7 +517,19 @@ let realmDocument: Document | undefined;
 
 const nodeState = nodes.get;
 
-export function childrenOf(node: Node): readonly Node[] { return nodeState(node).children ?? noChildren; }
+/** The children of a node by its state, with their objects. */
+function childList(node: Node, state: NodeState): Node[] | undefined {
+  const { children } = state;
+  return children === unbuilt ? ownerOf(node)[buildChildren](node) : children;
+}
+
+export function childrenOf(node: Node): readonly Node[] { return childList(node, nodeState(node)) ?? noChildren; }
+
+/** The children that can be of any kind: those that have objects. */
+function knownChildren(node: Node): readonly Node[] {
+  const { children = noChildren } = nodeState(node);
+  return children;
+}
 
 const NEAR = 32;
 /** A node's index among the children of its parent, which it must have. */
@@ -491,7 +553,7 @@ function childElements(node: Node): readonly Element[] {
   const state = nodeState(node);
   const views = viewsOf(node);
   if (views.childElements === undefined) {
-    const children = state.children ?? noChildren;
+    const children = childrenOf(node);
     const isElement = (child: Node): child is Element => nodeState(child).type === ELEMENT;
     views.childElements = children.every(isElement) ? children : children.filter(isElement);
   }
@@ -683,6 +745,9 @@ function equalNodes(one: Node, other: Node): boolean {
   return children.length === others.length && children.every((child, index) => equalNodes(child, others[index]!));
 }
 
+/** The parent that a node of the engine has when it gets its object. */
+let bornIn: Node | null = null;
+
 export class Node extends EventTarget {
   static readonly ELEMENT_NODE = 1;
   static readonly ATTRIBUTE_NODE = 2;
@@ -712,7 +777,7 @@ export class Node extends EventTarget {
     const node: Node = named === undefined ? this : withNamedProperties(this, named);
     // V8 keeps the properties an object starts with inside it, and puts later ones in a second one.
     const state: NodeState = {
-      id, type, name: undefined, owner, parent: null, place: 0, reacts: false, value, interfaces: nodeInterfaces, noted: false, attributes: undefined,
+      id, type, name: undefined, owner, parent: bornIn, place: 0, reacts: false, value, interfaces: nodeInterfaces, noted: false, attributes: undefined,
       children: undefined, views: undefined, dormant: undefined,
     };
     nodes.set(node, state);
@@ -779,7 +844,7 @@ export class Node extends EventTarget {
     const doc = ownerOf(this), state = documents.get(doc)!;
     const fallback = state.fallbackBase ?? doc.URL;
     if (state.baseElements) {
-      for (const node of descendants(doc)) {
+      for (const node of knownDescendants(doc)) {
         if (implementsNode(node, HTMLElement) && node.localName === "base" && node.hasAttribute("href"))
           return frameURL(node.getAttribute("href")!, fallback)?.href ?? fallback;
       }
@@ -852,7 +917,7 @@ export class Node extends EventTarget {
     else if (implementsNode(this, Element) || implementsNode(this, DocumentFragment)) {
       const text = value == null ? "" : String(value);
       const state = nodeState(this);
-      const { children } = state;
+      const children = childList(this, state);
       if (text !== "" && state.type === ELEMENT && !state.reacts && (children === undefined || children.length < 2)) {
         const added = new Text(text, ownerOf(this));
         if (!children?.length ? insertNew(this, added, null) : replaceWithNew(this, added, children[0])) return;
@@ -954,24 +1019,30 @@ function sibling(node: Node, direction: number): Node | null {
   return next;
 }
 
-export function* descendants(parent: Node): IterableIterator<Node> {
-  const roots = childrenOf(parent);
+export function* descendants(parent: Node, children = childrenOf): IterableIterator<Node> {
+  const roots = children(parent);
   if (roots.length === 0) return;
   const pending = roots.slice().reverse();
   while (pending.length !== 0) {
     const node = pending.pop()!;
     yield node;
-    const children = childrenOf(node);
-    for (let index = children.length - 1; index >= 0; index--) pending.push(children[index]);
+    const below = children(node);
+    for (let index = below.length - 1; index >= 0; index--) pending.push(below[index]);
   }
 }
 
-/** Shadow-including descendants in shadow-including tree order: a host's shadow root and its tree come before its children. */
-export function* shadowIncludingDescendants(parent: Node): IterableIterator<Node> {
+/** The descendants without plain ones that have no object yet, to look for elements that do more than exist. */
+export function knownDescendants(parent: Node): IterableIterator<Node> { return descendants(parent, knownChildren); }
+
+/**
+ * Shadow-including descendants in shadow-including tree order: a host's shadow root and its tree come before its children.
+ * It leaves out what `knownDescendants` does, but for those who ask for all.
+ */
+export function* shadowIncludingDescendants(parent: Node, children = knownChildren): IterableIterator<Node> {
   const pending: Node[] = [];
   const push = (node: Node) => {
-    const children = childrenOf(node);
-    for (let index = children.length - 1; index >= 0; index--) pending.push(children[index]);
+    const below = children(node);
+    for (let index = below.length - 1; index >= 0; index--) pending.push(below[index]);
     const shadow = nodeState(node).shadow;
     if (shadow !== undefined) pending.push(shadow);
   };
@@ -1062,12 +1133,14 @@ function mixParentNode(): void {
 
 const collections = new WeakMap<Node, Map<string, HTMLCollection<Element>>>();
 
-function collection(node: Node, key: string, filter: (element: Element) => boolean): HTMLCollection<Element> {
+/** The elements below a node that a filter takes. `names` are the only ones that it takes, if it says. */
+function collection(node: Node, key: string, filter: (element: Element) => boolean, names?: readonly string[]): HTMLCollection<Element> {
   let cache = collections.get(node);
   if (cache === undefined) collections.set(node, cache = new Map());
   let list = cache.get(key);
   if (list === undefined) {
-    list = new HTMLCollection(() => [...descendants(node)].filter(
+    const mayBeUnbuilt = () => names === undefined || names.some(name => name === "*" || deferredNames.tags.has(name));
+    list = new HTMLCollection(() => [...mayBeUnbuilt() ? descendants(node) : knownDescendants(node)].filter(
       (child): child is Element => implementsNode(child, Element) && filter(child),
     ));
     cache.set(key, list);
@@ -1081,13 +1154,13 @@ function byTag(node: Node, name: string): HTMLCollection<Element> {
     const { localName, prefix, namespaceURI } = nameOf(child);
     const qualified = prefix === null ? localName : prefix + ":" + localName;
     return name === "*" || qualified === (namespaceURI === HTML_NAMESPACE && documents.get(ownerOf(node))!.html ? lower : name);
-  });
+  }, [name, lower]);
 }
 
 function byTagNS(node: Node, namespace: string | null, name: string): HTMLCollection<Element> {
   const ns = namespace == null || namespace === "" ? null : String(namespace);
   return collection(node, "ns:" + JSON.stringify([ns, name]), child =>
-    (ns === "*" || child.namespaceURI === ns) && (name === "*" || child.localName === name));
+    (ns === "*" || child.namespaceURI === ns) && (name === "*" || child.localName === name), [name]);
 }
 
 function byClass(node: Node, names: string): HTMLCollection<Element> {
@@ -1250,7 +1323,16 @@ export class DocumentType extends Node {
 
 function byId(parent: Node, id: string): Element | null {
   if (id === "") return null;
-  for (const node of descendants(parent)) if (implementsNode(node, Element) && node.getAttributeNS(null, "id") === id) return node;
+  // Every id that an element ever had is in there.
+  if (!elementNames.has(id)) return null;
+  const deferred = deferredNames.ids.has(id);
+  if (deferred && implementsNode(parent, Document) && documents.get(parent)!.bindings !== undefined && !id.includes("\0")) {
+    const quoted = id.replace(/["\\\n\r\f]/g, char => `\\${char.charCodeAt(0).toString(16)} `);
+    return lookupElement(parent, select(parent, `[id="${quoted}"]`, "first") as number | null);
+  }
+  for (const node of deferred ? descendants(parent) : knownDescendants(parent)) {
+    if (implementsNode(node, Element) && node.getAttributeNS(null, "id") === id) return node;
+  }
   return null;
 }
 
@@ -1337,7 +1419,7 @@ export class ShadowRoot extends DocumentFragment {
     const state = shadowState(this);
     return state.styleSheets ??= styleSheetList(() => {
       const list: CSSStyleSheet[] = [];
-      for (const node of descendants(this)) if (isSheetOwner(node) && node.sheet !== null) list.push(node.sheet);
+      for (const node of knownDescendants(this)) if (isSheetOwner(node) && node.sheet !== null) list.push(node.sheet);
       return list;
     });
   }
@@ -2049,7 +2131,7 @@ function updateEditability(root: Node, inherited: boolean): void {
     if (editable === (state.editable ?? false)) continue;
     state.editable = editable;
     stateOn(element, ElementState.Editable, editable);
-    for (const child of state.children ?? noChildren) {
+    for (const child of childrenOf(element)) {
       if (nodeState(child).type === ELEMENT && (child as Element).namespaceURI === HTML_NAMESPACE) pending.push([child as Element, editable]);
     }
   }
@@ -3177,7 +3259,7 @@ export class HTMLInputElement extends HTMLElement {
   *radioGroup(): IterableIterator<HTMLInputElement> {
     if (this.type !== "radio" || this.name === "") return;
     const form = this.form;
-    for (const sibling of descendants(this.getRootNode())) {
+    for (const sibling of knownDescendants(this.getRootNode())) {
       if (sibling !== this && implementsNode(sibling, HTMLInputElement) && sibling.type === "radio" &&
           sibling.name === this.name && sibling.form === form) yield sibling;
     }
@@ -3348,7 +3430,7 @@ const selectOf = new WeakMap<object, HTMLSelectElement>();
 export class HTMLOptionsCollection extends HTMLCollection<HTMLOptionElement> {
   constructor(token: symbol, select: HTMLSelectElement) {
     if (token !== optionsToken) throw new TypeError("Illegal constructor");
-    super(() => [...descendants(select)].filter(
+    super(() => [...knownDescendants(select)].filter(
       (option): option is HTMLOptionElement => implementsNode(option, HTMLOptionElement) && selectFor(option) === select,
     ), undefined, (index, value) => {
       if (value === null || value === undefined) { this.remove(index); return; }
@@ -3536,7 +3618,7 @@ function listed(node: Node): node is HTMLElement {
 /** The controls of a form, or those inside a fieldset. */
 export function formControls(owner: HTMLElement): HTMLElement[] {
   const form = implementsNode(owner, HTMLFormElement);
-  return [...descendants(form ? owner.getRootNode() : owner)].filter((node): node is HTMLElement =>
+  return [...knownDescendants(form ? owner.getRootNode() : owner)].filter((node): node is HTMLElement =>
     listed(node) && (!form || formFor(node) === owner));
 }
 
@@ -3661,7 +3743,7 @@ export class HTMLLabelElement extends HTMLElement {
       const control = byId(root, explicit);
       return control !== null && labelable(control) ? control : null;
     }
-    for (const descendant of descendants(this)) {
+    for (const descendant of knownDescendants(this)) {
       if (implementsNode(descendant, Element) && labelable(descendant)) return descendant;
     }
     return null;
@@ -3787,7 +3869,7 @@ function keyClick(element: HTMLElement, time: number): void {
 function implicitSubmit(element: HTMLInputElement, time: number): void {
   const form = element.form;
   if (form === null) return;
-  const controls = [...descendants(form.getRootNode())];
+  const controls = [...knownDescendants(form.getRootNode())];
   const submitter = controls.find((node): node is HTMLButtonElement | HTMLInputElement =>
     isSubmitter(node) && node.form === form);
   if (submitter !== undefined) {
@@ -4520,7 +4602,7 @@ export function keyboardDefault(document: Document, target: Element, key: Keyboa
   } else if (!modifiers && key.type === "keydown" && arrowKeys.has(key.key) && implementsNode(target, HTMLInputElement) && target.type === "radio") {
     const forward = key.key === "ArrowRight" || key.key === "ArrowDown";
     const others = new Set<Node>(target.radioGroup());
-    const group = [...descendants(target.getRootNode())].filter((node): node is HTMLInputElement =>
+    const group = [...knownDescendants(target.getRootNode())].filter((node): node is HTMLInputElement =>
       node === target || others.has(node) && focusable(node as HTMLInputElement));
     const next = group.at((group.indexOf(target) + (forward ? 1 : -1)) % group.length)!;
     if (next === target) return false;
@@ -4862,6 +4944,8 @@ const windowNameTags = new Set(["embed", "form", "img", "object"]);
  * walking the document.
  */
 const elementNames = shared("document.elementNames", () => new Set<string>());
+/** What nodes without objects had: ids and names of those, and the names of elements. */
+const deferredNames = shared("document.deferredNames", () => ({ ids: new Set<string>(), tags: new Set<string>() }));
 
 function windowElements(document: Document): Map<string, Element[]> {
   const state = documents.get(document)!;
@@ -5461,7 +5545,7 @@ function isSlottable(node: Node): node is Element | Text {
 
 /** The slots of a tree in tree order. A shadow root keeps them until a slot moves. */
 function slotsIn(root: Node): HTMLSlotElement[] {
-  const collect = () => [root, ...descendants(root)].filter((node): node is HTMLSlotElement => implementsNode(node, HTMLSlotElement));
+  const collect = () => [root, ...knownDescendants(root)].filter((node): node is HTMLSlotElement => implementsNode(node, HTMLSlotElement));
   return implementsNode(root, ShadowRoot) ? shadowState(root).slots ??= collect() : collect();
 }
 
@@ -5545,7 +5629,7 @@ function assignASlot(slottable: Node): void {
 }
 
 function hasSlot(node: Node): boolean {
-  return implementsNode(node, HTMLSlotElement) || [...descendants(node)].some(child => implementsNode(child, HTMLSlotElement));
+  return implementsNode(node, HTMLSlotElement) || [...knownDescendants(node)].some(child => implementsNode(child, HTMLSlotElement));
 }
 
 /** DOM's insertion steps for slots: the node's own slot, an emptied slot's fallback, and moved slots. */
@@ -5871,7 +5955,7 @@ export class Document extends ParentNode {
     const state = documents.get(this)!;
     return state.styleSheets ??= styleSheetList(() => {
       const list: CSSStyleSheet[] = [];
-      for (const node of descendants(this)) if (isSheetOwner(node) && node.sheet !== null) list.push(node.sheet);
+      for (const node of knownDescendants(this)) if (isSheetOwner(node) && node.sheet !== null) list.push(node.sheet);
       return list;
     });
   }
@@ -5885,7 +5969,7 @@ export class Document extends ParentNode {
   }
 
   #titleElement(): Element | undefined {
-    for (const node of descendants(this)) {
+    for (const node of knownDescendants(this)) {
       if (implementsNode(node, Element) && node.namespaceURI === HTML_NAMESPACE && node.localName === "title") return node;
     }
   }
@@ -5938,6 +6022,16 @@ export class Document extends ParentNode {
       nodeState(contents).templateContent = true;
     }
     return element;
+  }
+
+  [buildChildren](parent: Node): Node[] {
+    const state = nodeState(parent);
+    const journal = journalFor(parent)!;
+    const { slots } = journal.nodes!;
+    const asleep = slots[state.id & MAX_SLOT];
+    const list = engineOf(journal.nodes!).parsedChildren!(state.id);
+    state.children = new FragmentReader(this, journal, list, asleep === parent ? undefined : asleep as DormantTree).nodes(parent);
+    return state.children;
   }
 
   createTextNode(data: string): Text {
@@ -6664,7 +6758,7 @@ function setOwnerSubtree(targetDoc: Document, root: Node): void {
     const current = pending.pop()!;
     const state = nodeState(current);
     state.owner = targetDoc;
-    for (const child of state.children ?? noChildren) pending.push(child);
+    for (const child of childrenOf(current)) pending.push(child);
     if (implementsNode(current, TemplateElement) && current.content !== undefined) pending.push(current.content);
     if (state.shadow !== undefined) pending.push(state.shadow);
   }
@@ -6676,7 +6770,7 @@ function demoteSubtree(sourceJournal: Journal, targetDoc: Document, root: Node):
     const state = nodeState(node);
     if (tracker !== undefined) wake(tracker, state, node);
     const id = state.id;
-    for (const child of [...(state.children ?? noChildren)]) {
+    for (const child of [...childrenOf(node)]) {
       const childId = nodeState(child).id;
       if (id !== 0 && childId !== 0) sourceJournal.record(Opcode.Remove, id, childId, 0);
       detachAndRelease(child);
@@ -6757,7 +6851,7 @@ function replaceWithNew(parent: Node, child: Node, old: Node): boolean {
   const { active } = documents.get(document)!;
   if (active !== null && shadowIncludingContains(old, active) || selectionAtControl(document)) return false;
   const parentState = nodeState(parent);
-  const siblings = parentState.children!;
+  const siblings = childList(parent, parentState)!;
   const index = childIndex(old);
   const previous = siblings[index - 1] ?? null;
   const after = siblings[index + 1] ?? null;
@@ -6800,7 +6894,7 @@ function insertNew(parent: Node, child: Node, before: Node | null): boolean {
   if (state === undefined) return false;
   const parentState = nodeState(parent);
   if (before !== null && nodes.find(before)?.parent !== parent) return false;
-  const siblings = parentState.children ?? noChildren;
+  const siblings = childrenOf(parent);
   const index = before === null ? siblings.length : childIndex(before);
   const journal = journalFor(parent);
   const tracker = journal?.nodes;
@@ -6849,7 +6943,7 @@ function insertFragment(parent: Node, fragment: Node, before: Node | null): bool
     wake(tracker, state, fragment);
   }
   const moved = state.children;
-  const siblings = parentState.children ??= [];
+  const siblings = childList(parent, parentState) ?? (parentState.children = []);
   const index = before === null ? siblings.length : childIndex(before);
   for (const child of moved) {
     rangesBeforeRemove(child, fragment, 0);
@@ -6944,8 +7038,8 @@ export function mutate(parent: Node, incoming: readonly Node[], before: Node | n
 
 function replaceParsedChildren(parent: ParentNode, added: Node[]): void {
   const state = nodeState(parent);
-  blurRemoved(state.children ?? noChildren);
-  const removed = (state.children ?? noChildren).slice();
+  blurRemoved(childrenOf(parent));
+  const removed = childrenOf(parent).slice();
   const journal = journalFor(parent);
   const id = nodeId(parent);
   for (const child of removed) unlink(parent, child, true, false);
@@ -6983,7 +7077,7 @@ function detach(parent: Node, child: Node): void {
     throw new Error("Cannot remove a node from a different parent");
   }
   const parentState = nodeState(parent);
-  const siblings = parentState.children!;
+  const siblings = childList(parent, parentState)!;
   const index = childIndex(child);
   rangesBeforeRemove(child, parent, index);
   const tracker = journalFor(parent)?.nodes;
@@ -7026,7 +7120,7 @@ function insert(parent: Node, child: Node, before: Node | null): void {
     wake(tracker, parentState, parent);
     wake(tracker, childState, child);
   }
-  const siblings = parentState.children ??= [];
+  const siblings = childList(parent, parentState) ?? (parentState.children = []);
   const index = before === null ? siblings.length : childIndex(before);
   if (before !== null) rangesAfterInsert(parent, index);
   siblings.splice(index, 0, child);
@@ -7040,9 +7134,11 @@ function insert(parent: Node, child: Node, before: Node | null): void {
   if (owner !== child.ownerDocument) {
     const pending = [child];
     while (pending.length !== 0) {
-      const state = nodeState(pending.pop()!);
+      const node = pending.pop()!;
+      const state = nodeState(node);
+      const children = childrenOf(node);
       state.owner = owner;
-      for (const descendant of state.children ?? noChildren) {
+      for (const descendant of children) {
         pending.push(descendant);
       }
       if (state.shadow !== undefined) pending.push(state.shadow);
@@ -7406,7 +7502,15 @@ type ParsedHtmlDocument = { quirksMode: QuirksMode; nodes: ParsedNode[] };
 type XmlParseError = { error: string; line: number; column: number };
 type DocumentBindings = {
   /** The nodes in the form that `readFragment` reads. The context is a node or the name of an HTML element. */
-  parseFragment(html: string, context: number | string, inForm?: boolean): readonly unknown[];
+  parseFragment(html: string, context: number | string, inForm?: boolean, defer?: boolean): readonly unknown[];
+  /** Says of which nodes `parseFragment` can leave the making to the engine. */
+  deferNodes?(elements: readonly string[], attributes: readonly string[]): void;
+  createParsed?(ids: Uint32Array, atoms: Uint32Array): readonly unknown[];
+  parsedChildren?(id: number): readonly unknown[];
+  parsedIds?(id: number): Uint32Array;
+  parsedAncestors?(id: number): readonly number[];
+  /** Tells that so many nodes were released that never had an object. */
+  parsedGone?(count: number): void;
   parseHtml?(html: string): ParsedHtmlDocument;
   parseXml?(xml: string): ParsedNode[] | XmlParseError;
   /** Builds an engine document for a tree with no journal and returns its handle. */
@@ -7454,7 +7558,10 @@ export function parseMarkup(context: Element, html: string): Node[] {
     // All that parsing depends on, so the engine need not know the element yet.
     let form: Element | null = context;
     while (form !== null && !(form.localName === "form" && form.namespaceURI === HTML_NAMESPACE)) form = form.parentElement;
-    return readFragment(document, journal, bindings.parseFragment(html, context.localName, form !== null));
+    const defer = html.length >= SHORT_HTML && journal?.nodes !== undefined && bindings.createParsed !== undefined &&
+      documents.get(document)!.bindings === bindings && !nodeState(context).editable;
+    const list = bindings.parseFragment(html, context.localName, form !== null, defer);
+    return readFragment(document, journal, list[0] === -1 ? createParsed(document, journal!, bindings, list) : list);
   }
   // The engine parses against a context element it mirrors. A context in a
   // document outside the realm's journal, such as one DOMParser or
@@ -7464,35 +7571,138 @@ export function parseMarkup(context: Element, html: string): Node[] {
   return readFragment(document, journal, bindings.parseFragment(html, id));
 }
 
+/** Too short for enough nodes to leave their making to the engine. */
+const SHORT_HTML = 512;
+
+/** HTML elements for which neither their class nor an insertion does more than for any other. */
+const plainElements = `a abbr address article aside b bdi bdo big blockquote br caption center cite code col colgroup dd del dfn
+  div dl dt em figcaption figure font footer h1 h2 h3 h4 h5 h6 header hgroup hr i ins kbd li main mark nav ol p pre q rb rp rt rtc
+  ruby s samp search section small span strike strong sub sup table tbody td tfoot th thead time tr tt u ul var wbr`.split(/\s+/);
+
+/** Has the engine make the plain nodes of a fragment, and returns the list of the others and what they hold. */
+function createParsed(document: Document, journal: Journal, bindings: DocumentBindings, list: readonly unknown[]): readonly unknown[] {
+  let at = 1;
+  const next = <T>() => list[at++] as T;
+  const ids = new Uint32Array(next<number>());
+  for (let index = 0; index < ids.length; index++) ids[index] = allocate(document);
+  const atoms = new Uint32Array(next<number>());
+  for (let index = 0; index < atoms.length; index++) {
+    const kind = next<JournalAtom["kind"]>(), name = next<string>();
+    atoms[index] = journal.intern(kind, name);
+    if (kind === AtomKind.Tag) deferredNames.tags.add(name);
+  }
+  for (let count = next<number>(); count > 0; count--) {
+    const name = next<string>();
+    elementNames.add(name);
+    deferredNames.ids.add(name);
+  }
+  // The engine needs the atoms, and to know that it gets the ids back.
+  journal.flush();
+  const nodes = bindings.createParsed!(ids, atoms);
+  const tracker = journal.nodes!;
+  tracker.deferred = true;
+  for (const id of ids) tracker.slots[id & MAX_SLOT] = unbuilt;
+  return nodes;
+}
+
 /** Makes the nodes of a list: a count and then, for each node, its type and
  * its text, or its name, attributes and children. */
 function readFragment(document: Document, journal: Journal | null, list: readonly unknown[]): Node[] {
-  let at = 0;
-  const next = <T>() => list[at++] as T;
-  const node = (): Node => {
-    const type = next<number>();
-    if (type === TEXT) return new Text(next(), document);
-    if (type === NodeType.Comment) return new Comment(next(), document);
+  return new FragmentReader(document, journal, list).nodes(null);
+}
+
+class FragmentReader {
+  #at = 0;
+  readonly #document: Document;
+  readonly #journal: Journal | null;
+  readonly #list: readonly unknown[];
+  readonly #asleep: DormantTree | undefined;
+
+  /** The nodes that the engine has made are `asleep` with the tree that they are in. */
+  constructor(document: Document, journal: Journal | null, list: readonly unknown[], asleep?: DormantTree) {
+    this.#document = document;
+    this.#journal = journal;
+    this.#list = list;
+    this.#asleep = asleep;
+  }
+
+  /** The nodes that come next. Those that the engine has made have a parent already, unless they are the topmost. */
+  nodes(parent: Node | null): Node[] {
+    const count = this.#next<number>();
+    const nodes = new Array<Node>(count);
+    for (let index = 0; index < count; index++) {
+      const node = this.#node(parent);
+      if (parent !== null) nodeState(node).place = index;
+      nodes[index] = node;
+    }
+    return nodes;
+  }
+
+  #next<T>(): T { return this.#list[this.#at++] as T; }
+
+  #node(parent: Node | null): Node {
+    const type = this.#next<number>();
+    if (type === 0) return this.#made(parent);
+    const document = this.#document, journal = this.#journal;
+    if (type === TEXT) return new Text(this.#next(), document);
+    if (type === NodeType.Comment) return new Comment(this.#next(), document);
     if (type === NodeType.DocumentType) {
-      return materialize(document, journal, { kind: "doctype", name: next(), publicId: next(), systemId: next() }, false);
+      return materialize(document, journal, { kind: "doctype", name: this.#next(), publicId: this.#next(), systemId: this.#next() }, false);
     }
     // An HTML element has only a local name, others have a full one.
-    const namespace = type === ELEMENT ? HTML_NAMESPACE : next<string | null>();
-    const element = document[createElementInternal](next(), namespace, type === ELEMENT ? null : next());
-    for (let count = next<number>(); count > 0; count--) {
-      const name = next<string | null>();
+    const namespace = type === ELEMENT ? HTML_NAMESPACE : this.#next<string | null>();
+    const element = document[createElementInternal](this.#next(), namespace, type === ELEMENT ? null : this.#next());
+    for (let count = this.#next<number>(); count > 0; count--) {
+      const name = this.#next<string | null>();
       if (name !== null) {
-        writeAttribute(element, new Attribute(plainName(name), next()), true);
+        writeAttribute(element, new Attribute(plainName(name), this.#next()), true);
         continue;
       }
-      const attribute = { namespace: next<string | null>(), localName: next<string>(), prefix: next<string | null>() };
-      writeParsedAttribute(element, attribute, next());
+      const attribute = { namespace: this.#next<string | null>(), localName: this.#next<string>(), prefix: this.#next<string | null>() };
+      writeParsedAttribute(element, attribute, this.#next());
     }
-    return fillParsed(document, journal, element, next(), node);
-  };
-  const nodes: Node[] = [];
-  for (let count = next<number>(); count > 0; count--) nodes.push(node());
-  return nodes;
+    return fillParsed(document, journal, element, this.#next(), () => this.#node(null));
+  }
+
+  /** The object of a node that the engine has made. */
+  #made(parent: Node | null): Node {
+    const document = this.#document;
+    const id = this.#next<number>();
+    const type = this.#next<number>();
+    bornIn = parent;
+    try {
+      if (type === TEXT) return this.#settled(id, new Text(this.#next(), document, id));
+      if (type === NodeType.Comment) return this.#settled(id, new Comment(this.#next(), document, id));
+      const namespace = type === ELEMENT ? HTML_NAMESPACE : this.#next<string | null>();
+      const element = createElementObject(this.#next(), namespace, id, document, type === ELEMENT ? null : this.#next());
+      const state = nodeState(element);
+      let count = this.#next<number>();
+      if (count > 0) {
+        // Nothing changes by it, so it takes no `storeAttribute`.
+        const attributes = state.attributes = new AttributeList();
+        for (; count > 0; count--) {
+          const name = plainName(this.#next());
+          attributes.set(name.key, new Attribute(name, this.#next()));
+        }
+      }
+      if (this.#list[this.#at] === -1) {
+        this.#at++;
+        state.children = unbuilt;
+      } else if (this.#list[this.#at] === 0) this.#at++;
+      else state.children = this.nodes(element);
+      return this.#settled(id, element);
+    } finally {
+      bornIn = null;
+    }
+  }
+
+  #settled(id: number, node: Node): Node {
+    if (this.#asleep !== undefined) {
+      this.#journal!.nodes!.slots[id & MAX_SLOT] = this.#asleep;
+      this.#asleep.unbuilt--;
+    }
+    return node;
+  }
 }
 
 function writeParsedAttribute(element: Element, name: ParsedName, value: string): void {
@@ -7544,6 +7754,12 @@ function materialize(document: Document, journal: Journal | null, node: ParsedNo
   let index = 0;
   return fillParsed(document, journal, element, node.children.length,
     () => materialize(document, journal, node.children[index++], markScripts));
+}
+
+/** Makes the objects that are missing in a tree of which the engine is about to go. */
+export function keepFrameTree(document: Document): void {
+  const tracker = journalFor(document)?.nodes;
+  if (tracker !== undefined) buildAll(tracker);
 }
 
 /** Disassociate a retired Document while keeping its JS tree readable. */
@@ -7790,6 +8006,7 @@ type VisibilityOptions = {
 /** Adds APIs that have a synchronous engine backing in the V8 realm. */
 export function installDocumentBindings(global: Record<PropertyKey, unknown>, document: Document, bindings: DocumentBindings): void {
   documents.get(document)!.bindings = bindings;
+  bindings.deferNodes?.(plainElements, ["popover", "popovertarget", "contenteditable"]);
   for (const node of shadowIncludingDescendants(document)) {
     if (implementsNode(node, HTMLInputElement) && node.type === "range") syncSlider(node, true);
     syncParts(node);

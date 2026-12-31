@@ -103,6 +103,26 @@ impl Slots {
         *self.entry(slot) = entry;
     }
 
+    fn create(&mut self, id: NodeId, template: bool) -> Result<(), RecordError> {
+        // A release in this batch has not been acknowledged yet.
+        let expected = match self.get(id.slot()) {
+            Slot::Free => Some(0),
+            Slot::Released(generation) => generation.checked_add(1),
+            Slot::Live { .. } | Slot::Releasing(_) => None,
+        };
+        if id.slot() == 0 || expected != Some(id.generation()) {
+            return Err(RecordError::Node(id));
+        }
+        self.set(
+            id.slot(),
+            Slot::Live {
+                generation: id.generation(),
+                template,
+            },
+        );
+        Ok(())
+    }
+
     fn commit(&mut self) {
         for (slot, _) in std::mem::take(&mut self.undo) {
             let entry = self.entry(slot);
@@ -413,25 +433,37 @@ impl BatchDecoder {
             op,
             CreateElement | CreateText | CreateNode | AttachShadow | CreateSheet
         ) {
-            let id = NodeId::from_raw(a);
-            // A release in this batch has not been acknowledged yet.
-            let expected = match self.slots.get(id.slot()) {
-                Slot::Free => Some(0),
-                Slot::Released(generation) => generation.checked_add(1),
-                Slot::Live { .. } | Slot::Releasing(_) => None,
-            };
-            if id.slot() == 0 || expected != Some(id.generation()) {
-                return Err(Node(id));
-            }
-            self.slots.set(
-                id.slot(),
-                Slot::Live {
-                    generation: id.generation(),
-                    template,
-                },
-            );
+            self.slots.create(NodeId::from_raw(a), template)?;
         }
         Ok(())
+    }
+
+    /// Takes the ids of nodes that the engine makes without records, as
+    /// records that create them would. Commit it once the engine has them.
+    pub fn create_nodes(&mut self, ids: &[NodeId]) -> Result<CreatedNodes<'_>, RecordError> {
+        let created = CreatedNodes(&mut self.slots);
+        for &id in ids {
+            created.0.create(id, false)?;
+        }
+        Ok(created)
+    }
+}
+
+/// The ids of nodes made without records. Dropping it gives them back.
+#[derive(Debug)]
+#[must_use = "make the nodes, then commit their ids"]
+pub struct CreatedNodes<'a>(&'a mut Slots);
+
+impl CreatedNodes<'_> {
+    pub fn commit(self) {
+        self.0.commit();
+    }
+}
+
+impl Drop for CreatedNodes<'_> {
+    fn drop(&mut self) {
+        // A commit leaves nothing to take back.
+        self.0.roll_back();
     }
 }
 

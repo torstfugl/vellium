@@ -54,7 +54,7 @@ A DOM written in JavaScript. It is the only thing React and libraries talk to.
 
 - **Does:** WHATWG DOM core, the HTML element interfaces apps use, UI Events and Pointer Events dispatch, `element.style`, `CSSStyleSheet.insertRule`, `getComputedStyle`, MutationObserver, ResizeObserver and IntersectionObserver (entries arrive from Rust after layout), timers, `requestAnimationFrame`, History API.
 
-- **Crosses:** Every mutation appends a journal record. Layout reads call `__vellium.query()`. `innerHTML` calls `__vellium.parseFragment()`.
+- **Crosses:** Every mutation appends a journal record. Layout reads call `__vellium.query()`. `innerHTML` calls `__vellium.parseFragment()`. Of long HTML the mirror makes the plain nodes itself, without records, and script gets their objects when it first asks for them.
 
 ### Journal
 
@@ -62,7 +62,7 @@ Document · JS → Rust
 
 @vellium/dom/journal → vellium-journal
 
-The only write path from JavaScript into Rust.
+The write path from JavaScript into Rust. The only other one is `innerHTML` with long HTML, see §4.
 
 - **Owns:** A growable `ArrayBuffer` of 16-byte records, a string table, and atom tables for tag, attribute and CSS property names.
 
@@ -285,6 +285,10 @@ react-dom makes thousands of DOM calls to mount a screen, and many of them are r
 When a Radix popover opens, Floating UI measures in a layout effect, right after React’s commit. The first read pays for the flush, restyle and relayout. The second is a cache hit. Writing `transform` costs one record and no layout, because transforms live in the property trees.
 
 **Three calls carry the document traffic from JavaScript to Rust:** `__vellium.flush(buffer, length)`, `__vellium.query(kind, nodeId, arg)` and `__vellium.parseFragment(html)`. Other `__vellium` functions back Web API facades such as Canvas 2D, fonts, crypto and the network. In the other direction, Rust queues tasks: DOM events with a target id, observer entries, scroll offsets, and resource events such as an image’s `load` with its natural size.
+
+### Nodes of long HTML
+
+Most nodes of long HTML are never read by script. So the parser keeps the plain ones: texts, comments, and elements that do no more than exist, with only such nodes in them (`plainElements` in `document.ts` names them). `createParsed` gives them ids and makes them in the mirror at once. In JavaScript, their parent has `unbuilt` in place of a child list, and so has each of their slots. The first read of that list, or of a node by its id, gets the nodes from the mirror with `parsedChildren` and makes their objects. Until then nothing can have changed them, so the mirror still has what the parser gave. A search for elements of other kinds, such as style sheets or form controls, leaves them out.
 
 ### Journal records
 
