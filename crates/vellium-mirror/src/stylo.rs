@@ -1265,6 +1265,7 @@ impl<'a> TElement for NodeRef<'a> {
         let language = override_lang.unwrap_or_else(|| {
             std::iter::successors(Some(*self), TNode::parent_element_or_host)
                 .find_map(|node| node.lang_attr())
+                .or_else(|| Some(self.doc().content_language.as_ref()?.0.clone()))
         });
         language.is_some_and(|value| {
             style::selector_parser::extended_filtering(value.as_ref(), lang.as_ref())
@@ -1291,7 +1292,9 @@ impl<'a> TElement for NodeRef<'a> {
             .hints
             .as_ref()
             .and_then(|hints| hints.own.as_ref());
-        for block in self.table_cell_hints().into_iter().chain(own) {
+        let page = self.doc().content_language.as_ref();
+        let page = page.filter(|_| self.is_root()).map(|(_, block)| block);
+        for block in page.into_iter().chain(self.table_cell_hints()).chain(own) {
             hints.push(ApplicableDeclarationBlock::from_declarations(
                 StyleSourceBorrow::from_declarations(Arc::borrow_arc(block)),
                 CascadeLevel::new(CascadeOrigin::PresHints),
@@ -2170,7 +2173,12 @@ impl Document {
         let relocated = std::mem::take(&mut self.relocated);
         self.selector_pending.take(&mut self.slots, |_| {});
         let slots = &mut self.slots;
+        let mut page_language = None;
         self.selector_dirty.take(slots, |node| {
+            let language = node.dom.element().and_then(super::hints::content_language);
+            if let Some(language) = language.filter(|_| node.dom.parent.is_some()) {
+                page_language = Some(language.to_owned());
+            }
             // A reset does it for all.
             if !reset {
                 refresh_selector_data(node, &lock, url, quirks);
@@ -2189,6 +2197,15 @@ impl Document {
                 node.selector_flags.set(0);
                 refresh_selector_data(node, &lock, url, quirks);
             }
+        }
+
+        // As in Chromium, it stays when the element goes.
+        let old = self.content_language.as_ref().map(|(old, _)| &***old);
+        let page_language = page_language.filter(|language| old != Some(language.as_str()));
+        let has_new_language = page_language.is_some();
+        if let Some(language) = page_language {
+            let hint = super::hints::language(&language, &lock, url);
+            self.content_language = Some((language.as_str().into(), hint));
         }
 
         self.examined_elements.set(0);
@@ -2229,6 +2246,9 @@ impl Document {
                 }
             }
             self.restyle_relocated(relocated);
+            if has_new_language {
+                NodeRef(root.0).add_hint(RestyleHint::restyle_subtree());
+            }
             if !reset {
                 self.invalidate_structure(stylist, structural_edits);
             }

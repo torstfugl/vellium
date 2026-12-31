@@ -17,7 +17,7 @@ use style::values::specified::XLang;
 
 use super::Element;
 
-type Block = Arc<Locked<PropertyDeclarationBlock>>;
+pub(super) type Block = Arc<Locked<PropertyDeclarationBlock>>;
 
 /// What the attributes of one element say about style.
 #[derive(Debug)]
@@ -243,6 +243,11 @@ struct Declarations<'a> {
 }
 
 impl Declarations<'_> {
+    fn language(&mut self, language: &str) {
+        let language = PropertyDeclaration::XLang(XLang(language.into()));
+        self.block.push(language, Importance::Normal);
+    }
+
     fn add(&mut self, property: &str, value: &str) {
         self.add_as(property, value, style_traits::ParsingMode::DEFAULT);
     }
@@ -551,6 +556,27 @@ fn cells(out: &mut Declarations<'_>, table: &Element) {
     }
 }
 
+/// The language that a `<meta http-equiv="content-language">` gives the page.
+pub(super) fn content_language(element: &Element) -> Option<&str> {
+    let is_meta = element.namespace == ns!(html) && &*element.name == "meta";
+    let names = |name: &&str| name.eq_ignore_ascii_case("content-language");
+    value(element, "http-equiv")
+        .filter(|_| is_meta)
+        .filter(names)?;
+    value(element, "content").filter(|language| !language.is_empty())
+}
+
+/// The hint for an element in a language.
+pub(super) fn language(language: &str, lock: &SharedRwLock, url: &UrlExtraData) -> Block {
+    let mut out = Declarations {
+        block: PropertyDeclarationBlock::default(),
+        lock,
+        url,
+    };
+    out.language(language);
+    out.finish().expect("a declaration")
+}
+
 pub(super) fn hints(
     element: &Element,
     lock: &SharedRwLock,
@@ -582,8 +608,7 @@ pub(super) fn hints(
                 html(out, element);
             }
             if let Some(language) = value(element, LANGUAGE) {
-                let language = PropertyDeclaration::XLang(XLang(language.into()));
-                out.block.push(language, Importance::Normal);
+                out.language(language);
             }
         }),
         cells: is_table(element).then(|| collect(cells)).flatten(),

@@ -13,7 +13,7 @@ use vellium_types::{
 };
 
 use super::{
-    BODY, Fixture,
+    BODY, Fixture, HTML,
     accessibility::{Client, engine},
     editor::Edits,
     incremental::Random,
@@ -219,6 +219,38 @@ fn another_width_shapes_no_hyphenated_text_again() {
     engine.update_layout(&input()).unwrap();
     assert_eq!(engine.layout_counts().paragraphs_shaped, 0);
     assert!(count(&mut engine) < narrow / 2);
+}
+
+/// A `<meta>` names the language of a page that has none of its own.
+#[test]
+fn a_page_can_have_its_language_from_a_meta_element() {
+    let pack = pack();
+    let mut engine = engine(&pack);
+    let mut edits = Edits::new();
+    let blocks = [None, Some(""), Some("fi")].map(|language| {
+        let block = edits.element(BODY, "p", &[]);
+        if let Some(language) = language {
+            edits.attribute(block, "lang", language);
+        }
+        edits.text(block, "an international association for us")
+    });
+    let mut lines = |edits: &mut Edits| {
+        edits.flush(&mut [&mut engine]);
+        engine.update_layout(&input()).unwrap();
+        blocks.map(|text| rects(&mut engine, text, 0, 35).len())
+    };
+    let whole = lines(&mut edits);
+    let meta = [("http-equiv", "Content-Language"), ("content", "en")];
+    let meta = edits.element(HTML, "meta", &meta);
+    // Each hyphen is a rect too.
+    let hyphenated = lines(&mut edits);
+    assert!(hyphenated[0] > whole[0] && hyphenated[1..] == whole[1..]);
+    edits.attribute(meta, "content", "en, nb");
+    assert_eq!(lines(&mut edits), whole);
+    edits.attribute(meta, "content", "en");
+    assert_eq!(lines(&mut edits), hyphenated);
+    edits.attribute(HTML, "lang", "fi");
+    assert_eq!(lines(&mut edits), whole);
 }
 
 /// Words that are too short to matter are not hyphenated to measure a text. Its least

@@ -48,6 +48,8 @@ pub struct Document {
     atoms: BTreeMap<u32, Atom>,
     sheets: BTreeMap<u32, Vec<Box<[u16]>>>,
     window_listeners: u8,
+    /// The language that a `<meta>` gives the page, and the hint that the root has of it.
+    content_language: Option<(style::values::AtomString, hints::Block)>,
     focused: Option<NodeId>,
     /// The next top-layer position to hand out.
     top_layer_clock: u32,
@@ -797,6 +799,7 @@ impl Document {
             atoms: BTreeMap::new(),
             sheets: BTreeMap::new(),
             window_listeners: 0,
+            content_language: None,
             focused: None,
             top_layer_clock: 0,
             leaving_top_layer: Vec::new(),
