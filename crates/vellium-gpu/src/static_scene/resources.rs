@@ -44,6 +44,9 @@ pub(super) struct Resource {
     pub levels: Vec<Placement>,
     pub bearing: [i32; 2],
     pub coverage: bool,
+    /// The size of the bitmap that was sent, which can be larger than the
+    /// first level.
+    pub sent: [u32; 2],
     /// The same SVG image at other sizes, the latest last.
     sized: Vec<ImageKey>,
     born: ResourceSeq,
@@ -518,9 +521,11 @@ impl Resources {
                 if self.fonts.contains_key(&(document, id)) {
                     return Err(format!("duplicate immutable canvas font {id:?}").into());
                 }
-                let font =
-                    vellium_canvas::Font::new(bytes, index, f32::from_bits(size_bits), coords)?;
-                self.fonts.insert((document, id), font);
+                // Text without a size, or in a broken font, draws nothing.
+                let size = f32::from_bits(size_bits);
+                if let Ok(font) = vellium_canvas::Font::new(bytes, index, size, coords) {
+                    self.fonts.insert((document, id), font);
+                }
                 self.watermark = seq;
                 return Ok(());
             }
@@ -590,7 +595,7 @@ impl Resources {
                 let seq = ResourceSeq(seq.0 + following.len() as u64);
                 let streams =
                     std::iter::once(stream.as_ref()).chain(following.iter().map(AsRef::as_ref));
-                self.submit_canvas(device, queue, effects, canvas, (document, id, seq), streams)?;
+                self.submit_canvas(device, queue, effects, canvas, (document, id, seq), streams);
                 self.watermark = seq;
                 return Ok(());
             }
@@ -613,7 +618,9 @@ impl Resources {
         if (!glyph && coverage) || (gradient && bitmap.size[1] != 1) {
             return Err(format!("invalid bitmap format or size for {key:?}").into());
         }
-        validate_bitmap(device, &bitmap, glyph)?;
+        validate_bitmap(&bitmap)?;
+        let sent = bitmap.size;
+        let bitmap = within_limit(device, bitmap);
         let mut levels = Vec::new();
         if !bitmap.size.contains(&0) {
             let encoder =
@@ -641,6 +648,7 @@ impl Resources {
                 levels,
                 bearing,
                 coverage,
+                sent,
                 sized: Vec::new(),
                 born: seq,
                 freed: None,
@@ -753,7 +761,7 @@ impl Resources {
         canvas: &mut vellium_canvas::Renderer,
         owner: (DocumentId, NodeId, ResourceSeq),
         streams: impl Iterator<Item = &'a [u8]>,
-    ) -> Result<(), Error> {
+    ) {
         let (document, id, seq) = owner;
         let inputs = CanvasInputs {
             document,
@@ -766,7 +774,7 @@ impl Resources {
             effects,
         };
         let Some(bitmap) = inputs.canvas(id) else {
-            return Ok(());
+            return;
         };
         let state = self.canvas_states.entry((document, id)).or_default();
         // wgpu otherwise panics on allocation failure. A failed texture
@@ -780,19 +788,19 @@ impl Resources {
             canvas.release_vello();
             self.lost_canvases.get_mut().insert(document.node(id));
             self.add_canvas_version(canvas, document, id, seq, None);
-        } else if let Some(error) = invalid {
-            return Err(error.into());
-        } else if let Some(texture) = result? {
-            self.add_canvas_version(
-                canvas,
-                document,
-                id,
-                seq,
-                Some(CanvasBitmap::Resident(texture)),
-            );
-            self.spill_canvases(device, queue, canvas);
+            return;
         }
-        Ok(())
+        let drawn = invalid.map_or(result, |error| Err(error.into()));
+        match drawn {
+            Ok(None) => {}
+            Ok(Some(texture)) => {
+                let bitmap = Some(CanvasBitmap::Resident(texture));
+                self.add_canvas_version(canvas, document, id, seq, bitmap);
+                self.spill_canvases(device, queue, canvas);
+            }
+            // The canvas stays as it was, and so does the rest of the window.
+            Err(error) => eprintln!("vellium-gpu: cannot draw on canvas {id:?}: {error}"),
+        }
     }
 
     fn upload(
@@ -1103,7 +1111,7 @@ impl vellium_canvas::Inputs for CanvasInputs<'_> {
     }
 
     fn image(&self, source: vellium_canvas::Source) -> Option<vellium_canvas::Image> {
-        let (placed, premultiplied) = match source {
+        let (placed, natural, premultiplied) = match source {
             vellium_canvas::Source::Canvas(id) => {
                 let CanvasBitmap::Resident(texture) = self.canvas(id)? else {
                     return None;
@@ -1112,6 +1120,7 @@ impl vellium_canvas::Inputs for CanvasInputs<'_> {
                     texture: texture.clone(),
                     origin: [0, 0],
                     size: [texture.width(), texture.height()],
+                    natural: [texture.width(), texture.height()],
                     premultiplied: false,
                 });
             }
@@ -1122,7 +1131,7 @@ impl vellium_canvas::Inputs for CanvasInputs<'_> {
                 if !self.live(entry) {
                     return None;
                 }
-                (entry.levels.first()?, true)
+                (entry.levels.first()?, entry.sent, true)
             }
         };
         let [x, y, width, height] = placed.rect;
@@ -1130,6 +1139,7 @@ impl vellium_canvas::Inputs for CanvasInputs<'_> {
             texture: placed.texture.clone(),
             origin: [x, y],
             size: [width, height],
+            natural,
             premultiplied,
         })
     }
@@ -1160,13 +1170,27 @@ fn bytes_per_pixel(format: BitmapFormat) -> u32 {
     }
 }
 
-fn validate_bitmap(device: &wgpu::Device, bitmap: &Bitmap, allow_empty: bool) -> Result<(), Error> {
+/// A smaller copy of a bitmap that is too large for a texture.
+fn within_limit(device: &wgpu::Device, bitmap: Bitmap) -> Bitmap {
+    let limits = device.limits();
+    let limit = limits.max_texture_dimension_2d;
+    let mut size = bitmap.size.map(|side| side.min(limit));
+    let bytes = |[width, height]: [u32; 2]| {
+        let row = u64::from(width * bytes_per_pixel(bitmap.format));
+        row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT.into()) * u64::from(height)
+    };
+    while bytes(size) > limits.max_buffer_size {
+        size = size.map(|side| (side / 2).max(1));
+    }
+    if size == bitmap.size {
+        return bitmap;
+    }
+    resized(&bitmap, size)
+}
+
+fn validate_bitmap(bitmap: &Bitmap) -> Result<(), Error> {
     let [width, height] = bitmap.size;
-    let limit = device.limits().max_texture_dimension_2d;
-    if width > limit
-        || height > limit
-        || (bitmap.size.contains(&0) && !(allow_empty && bitmap.pixels.is_empty()))
-    {
+    if bitmap.size.contains(&0) && !bitmap.pixels.is_empty() {
         return Err(format!("invalid bitmap dimensions {width}×{height}").into());
     }
     if bitmap.size.contains(&0) {
@@ -1200,17 +1224,36 @@ pub(super) fn texture(
 }
 
 fn half_size(bitmap: &Bitmap) -> Bitmap {
-    let [width, height] = bitmap.size;
-    let [w, h] = [(width / 2).max(1), (height / 2).max(1)];
-    let mut pixels = Vec::with_capacity((w * h * 4) as usize);
+    resized(bitmap, bitmap.size.map(|side| (side / 2).max(1)))
+}
+
+/// A bitmap of a smaller size, each pixel of which is the mean of those it
+/// stands for.
+fn resized(bitmap: &Bitmap, size: [u32; 2]) -> Bitmap {
+    let pixels = match bitmap.format {
+        BitmapFormat::R8Coverage => means::<1>(bitmap, size),
+        BitmapFormat::Rgba8SrgbPremultiplied => means::<4>(bitmap, size),
+    };
+    Bitmap {
+        size,
+        stride: size[0] * bytes_per_pixel(bitmap.format),
+        format: bitmap.format,
+        pixels: pixels.into(),
+    }
+}
+
+fn means<const CHANNELS: usize>(bitmap: &Bitmap, size: [u32; 2]) -> Vec<u8> {
+    let [width, height] = bitmap.size.map(|side| side as usize);
+    let [w, h] = size.map(|side| side as usize);
+    let mut pixels = Vec::with_capacity(w * h * CHANNELS);
     for y in 0..h {
         for x in 0..w {
-            let mut sum = [0u32; 4];
+            let mut sum = [0u32; CHANNELS];
             let mut count = 0;
             for sy in y * height / h..(y + 1) * height / h {
                 for sx in x * width / w..(x + 1) * width / w {
-                    let at = sy as usize * bitmap.stride as usize + sx as usize * 4;
-                    for (sum, value) in sum.iter_mut().zip(&bitmap.pixels[at..at + 4]) {
+                    let at = sy * bitmap.stride as usize + sx * CHANNELS;
+                    for (sum, value) in sum.iter_mut().zip(&bitmap.pixels[at..at + CHANNELS]) {
                         *sum += u32::from(*value);
                     }
                     count += 1;
@@ -1219,12 +1262,7 @@ fn half_size(bitmap: &Bitmap) -> Bitmap {
             pixels.extend(sum.map(|value| ((value + count / 2) / count) as u8));
         }
     }
-    Bitmap {
-        size: [w, h],
-        stride: w * 4,
-        format: bitmap.format,
-        pixels: pixels.into(),
-    }
+    pixels
 }
 
 #[cfg(test)]
@@ -1312,6 +1350,45 @@ mod tests {
         gpu.retire_resources(prefix).unwrap();
         assert_eq!(gpu.resources.texture_bytes(), 0);
         assert!(gpu.resources.pages.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn an_image_too_large_for_a_texture_is_smaller_in_one() {
+        if std::env::var("VELLIUM_GPU_TESTS").as_deref() != Ok("1") {
+            return;
+        }
+        let mut gpu = pollster::block_on(StaticRenderer::headless()).unwrap();
+        let limit = gpu.device().limits().max_texture_dimension_2d;
+        let (sender, receiver) = vellium_types::render::resource_channel();
+        let size = [limit * 2, 2];
+        let row = [[200u8, 0, 0, 200], [100, 0, 0, 100]].concat();
+        let update = ResourceUpdate::PutImage {
+            key: ImageKey(5),
+            bitmap: Bitmap {
+                size,
+                stride: size[0] * 4,
+                format: BitmapFormat::Rgba8SrgbPremultiplied,
+                pixels: row.repeat((limit * 2) as usize).into(),
+            },
+        };
+        let last = sender.send(update).unwrap();
+        gpu.drain_resources(&receiver).unwrap();
+        let key = ResourceKey::Image(ImageKey(5));
+        let image = gpu.resources.get(DocumentId::ROOT, key, last).unwrap();
+        assert_eq!(image.sent, size);
+        assert_eq!(image.levels[0].rect[2..], [limit, 2]);
+    }
+
+    #[test]
+    fn a_smaller_bitmap_has_the_mean_of_the_pixels() {
+        let bitmap = Bitmap {
+            size: [5, 1],
+            stride: 5,
+            format: BitmapFormat::R8Coverage,
+            pixels: [10, 20, 30, 50, 90].as_slice().into(),
+        };
+        let half = resized(&bitmap, [2, 1]);
+        assert_eq!((half.stride, &*half.pixels), (2, [15, 57].as_slice()));
     }
 
     #[test]

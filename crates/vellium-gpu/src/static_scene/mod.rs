@@ -1013,7 +1013,7 @@ impl StaticRenderer {
                 &self.queue,
                 (&mut self.canvas, &mut self.small_paths),
                 &self.placeholder,
-                &frame.frame,
+                (&frame.frame, &visible),
                 frame.viewport,
                 &matrices,
             )?

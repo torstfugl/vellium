@@ -77,10 +77,89 @@ pub fn reaches(bounds: Rect, world: Matrix, viewport: Viewport, area: [u32; 4]) 
     // Two device pixels cover antialiasing and the snap to whole pixels.
     let margin = 2.0 / viewport.scale as f32;
     let [x, y, width, height] = area.map(|side| side as f32 / viewport.scale as f32);
-    project_bounds(bounds, world).is_none_or(|seen| {
-        seen.max_x() >= x - margin
-            && seen.max_y() >= y - margin
-            && seen.origin.x <= x + width + margin
-            && seen.origin.y <= y + height + margin
+    let bounds = within_numbers(bounds);
+    let Some(seen) = project_bounds(bounds, world) else {
+        return !is_beyond(bounds, world);
+    };
+    seen.max_x() >= x - margin
+        && seen.max_y() >= y - margin
+        && seen.origin.x <= x + width + margin
+        && seen.origin.y <= y + height + margin
+}
+
+/// The rectangle with edges that are only very far away instead of endless ones,
+/// such as those of text with an endless letter spacing.
+fn within_numbers(rect: Rect) -> Rect {
+    const FAR: f32 = 1e30;
+    let near = |edge: f32| (-FAR..=FAR).contains(&edge);
+    let [right, bottom] = [rect.max_x(), rect.max_y()];
+    if [rect.origin.x, rect.origin.y, right, bottom]
+        .into_iter()
+        .all(near)
+    {
+        return rect;
+    }
+    // One that is no number could be anywhere.
+    let or = |edge: f32, far: f32| {
+        if edge.is_nan() {
+            far
+        } else {
+            edge.clamp(-FAR, FAR)
+        }
+    };
+    let [x, y] = [rect.origin.x, rect.origin.y].map(|edge| or(edge, -FAR));
+    Rect::new(x, y, or(right, FAR) - x, or(bottom, FAR) - y)
+}
+
+/// Whether no corner has a place that an `f32` can hold. As in Chromium, such a
+/// rectangle draws nothing.
+fn is_beyond(rect: Rect, world: Matrix) -> bool {
+    let across = [rect.origin.x, rect.max_x()];
+    let down = [rect.origin.y, rect.max_y()];
+    across.iter().all(|x| {
+        down.iter().all(|y| {
+            let at = |i: usize| world[0][i] * x + world[1][i] * y + world[3][i];
+            !at(0).is_finite() || !at(1).is_finite()
+        })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_scaled_beyond_all_numbers_reaches_nothing() {
+        let viewport = Viewport {
+            css: vellium_types::Size {
+                width: 400.0,
+                height: 300.0,
+            },
+            device: [400, 300],
+            scale: 1.0,
+            epoch: 0,
+        };
+        let seen = |scale: f32, x: f32| {
+            let mut world = crate::properties::IDENTITY;
+            (world[0][0], world[1][1]) = (scale, scale);
+            let rect = Rect::new(x, x, 20.0, 20.0);
+            reaches(rect, world, viewport, [0, 0, 400, 300])
+        };
+        assert!(seen(1e36, -10.0));
+        assert!(!seen(1e36, 10.0));
+        assert!(!seen(1e38, -10.0) && !seen(f32::INFINITY, -10.0));
+        // One corner stays where it is.
+        assert!(seen(1e38, 0.0));
+        let line = |x: f32, y: f32| {
+            let rect = Rect::new(x, y, f32::INFINITY, 20.0);
+            reaches(
+                rect,
+                crate::properties::IDENTITY,
+                viewport,
+                [0, 0, 400, 300],
+            )
+        };
+        assert!(line(0.0, 0.0) && line(f32::NEG_INFINITY, 0.0));
+        assert!(!line(0.0, 400.0) && !line(500.0, 0.0));
+    }
 }

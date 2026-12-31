@@ -5,6 +5,10 @@ mod batch;
 mod hairline;
 mod text;
 mod wire;
+mod within;
+
+pub use batch::{Batch, tiles};
+pub use within::within;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -24,7 +28,6 @@ use vello::{
     },
 };
 
-use batch::{Batch, tiles};
 use wire::{Command, Draw, Paint, Run};
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -62,6 +65,9 @@ pub struct Image {
     pub texture: wgpu::Texture,
     pub origin: [u32; 2],
     pub size: [u32; 2],
+    /// The size that the canvas knows the image by, which is larger where no
+    /// texture can have all of it.
+    pub natural: [u32; 2],
     pub premultiplied: bool,
 }
 
@@ -357,7 +363,8 @@ impl Renderer {
         self.vello.as_mut().expect("a submit builds Vello first")
     }
 
-    fn register(&mut self, image: &Image) -> ImageData {
+    /// Has the Vello renderer, which has to be there, draw from a texture.
+    pub fn register(&mut self, image: &Image) -> ImageData {
         let [width, height] = image.size;
         let image_data = ImageData {
             data: Blob::new(Arc::new([])),
@@ -386,7 +393,15 @@ impl Renderer {
         image_data
     }
 
-    fn render(&mut self, scene: &Scene, size: [u32; 2]) -> Result<wgpu::Texture, Error> {
+    /// Forgets what [`Self::register`] gave.
+    pub fn unregister(&mut self, image: ImageData) {
+        if let Some(vello) = &mut self.vello {
+            vello.unregister_texture(image);
+        }
+    }
+
+    /// Draws a scene on a new texture. The Vello renderer has to be there.
+    pub fn render(&mut self, scene: &Scene, size: [u32; 2]) -> Result<wgpu::Texture, Error> {
         let [width, height] = size;
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("vellium canvas bitmap"),
@@ -450,7 +465,8 @@ struct Playback<'a, I> {
     bitmap: Bitmap,
     scene: Scene,
     overrides: Vec<ImageData>,
-    images: HashMap<Source, ImageData>,
+    /// Each with how much smaller it is than its natural size.
+    images: HashMap<Source, (ImageData, [f64; 2])>,
     pending: bool,
     batch: Batch,
     changed: bool,
@@ -529,6 +545,8 @@ impl<I: Inputs> Playback<'_, I> {
                         } else {
                             state.matrix * path
                         };
+                        let clip =
+                            within(&clip, None, Affine::IDENTITY, self.bounds()).unwrap_or(clip);
                         state.clips.push((Arc::new(clip), rule));
                     } else if state.invertible() {
                         // The default path stores points at creation time. Strokes
@@ -590,6 +608,7 @@ impl<I: Inputs> Playback<'_, I> {
         self.batch.add_image(texture.width(), texture.height());
         let image = self.renderer.register(&Image {
             size: [texture.width(), texture.height()],
+            natural: [texture.width(), texture.height()],
             texture,
             origin: [0, 0],
             premultiplied: false,
@@ -701,6 +720,20 @@ impl<I: Inputs> Playback<'_, I> {
             &state.fill
         };
         let paint = self.resolve(paint, state)?;
+        let stroke = (draw == Draw::Stroke).then_some(&state.outline);
+        if let Some(path) = within(shape, stroke, state.matrix, self.bounds()) {
+            let rule = if stroke.is_some() {
+                Fill::NonZero
+            } else {
+                rule
+            };
+            let brush = paint.brush.clone().multiply_alpha(state.alpha);
+            let moved = paint.moved(state.matrix).unwrap_or_default();
+            return self.draw(state, path.bounding_box(), |scene| {
+                let brush_transform = Some(state.matrix * moved);
+                scene.fill(rule, Affine::IDENTITY, &brush, brush_transform, &path);
+            });
+        }
         if draw == Draw::Stroke
             && let Some((image, transform)) = hairline::rasterize(
                 shape,
@@ -749,7 +782,7 @@ impl<I: Inputs> Playback<'_, I> {
                 matrix,
             } => (canvas, repeats, matrix),
         };
-        let Found::Image(image) = self.find(Source::Canvas(canvas))? else {
+        let Found::Image(image, shrunk) = self.find(Source::Canvas(canvas))? else {
             return Ok(Resolved {
                 brush: Color::TRANSPARENT.into(),
                 turn: Affine::IDENTITY,
@@ -763,7 +796,7 @@ impl<I: Inputs> Playback<'_, I> {
         Ok(Resolved {
             brush: brush.into(),
             turn: Affine::IDENTITY,
-            pattern: Some(matrix),
+            pattern: Some(matrix * Affine::scale_non_uniform(1.0 / shrunk[0], 1.0 / shrunk[1])),
         })
     }
 
@@ -771,26 +804,30 @@ impl<I: Inputs> Playback<'_, I> {
     fn find(&mut self, source: Source) -> Result<Found, Error> {
         if source == Source::Canvas(self.id) {
             self.finish_batch()?;
-            return Ok(self.previous_image().map_or(Found::Nothing, Found::Image));
+            return Ok(self
+                .previous_image()
+                .map_or(Found::Nothing, |image| Found::Image(image, [1.0; 2])));
         }
-        if let Some(image) = self.images.get(&source) {
-            return Ok(Found::Image(image.clone()));
+        if let Some((image, shrunk)) = self.images.get(&source) {
+            return Ok(Found::Image(image.clone(), *shrunk));
         }
-        let image = if let Source::Canvas(id) = source
+        let (image, shrunk) = if let Source::Canvas(id) = source
             && let Some(bitmap) = self.inputs.canvas_bitmap(id)
             && !matches!(bitmap, Bitmap::Resident(_))
         {
             match bitmap {
-                Bitmap::Spilled(image) => image.clone(),
+                Bitmap::Spilled(image) => (image.clone(), [1.0; 2]),
                 blank => return Ok(Found::Blank(blank.size())),
             }
         } else if let Some(data) = self.inputs.image(source) {
-            self.renderer.cached_image(self.document, source, data)
+            let shrunk = [0, 1].map(|i| f64::from(data.size[i]) / f64::from(data.natural[i]));
+            let image = self.renderer.cached_image(self.document, source, data);
+            (image, shrunk)
         } else {
             return Ok(Found::Nothing);
         };
-        self.images.insert(source, image.clone());
-        Ok(Found::Image(image))
+        self.images.insert(source, (image.clone(), shrunk));
+        Ok(Found::Image(image, shrunk))
     }
 
     /// Empties the bitmap, whatever was to be drawn on it.
@@ -814,8 +851,11 @@ impl<I: Inputs> Playback<'_, I> {
         // and the current clip. Vello's Clear operator covers its whole layer.
         push_composite(&mut self.scene, Compose::DestOut, Affine::IDENTITY, &bounds);
         push_clips(&mut self.scene, state);
-        self.scene
-            .fill(Fill::NonZero, state.matrix, Color::WHITE, None, &rect);
+        let (scene, white) = (&mut self.scene, Color::WHITE);
+        match within(&rect, None, state.matrix, bounds) {
+            Some(path) => scene.fill(Fill::NonZero, Affine::IDENTITY, white, None, &path),
+            None => scene.fill(Fill::NonZero, state.matrix, white, None, &rect),
+        }
         pop_clips(&mut self.scene, state);
         self.scene.pop_layer();
         Ok(())
@@ -831,8 +871,8 @@ impl<I: Inputs> Playback<'_, I> {
         if src.is_zero_area() || dst.is_zero_area() {
             return Ok(());
         }
-        let image = match self.find(source)? {
-            Found::Image(image) => image,
+        let (image, shrunk) = match self.find(source)? {
+            Found::Image(image, shrunk) => (image, shrunk),
             Found::Blank(size) => {
                 // A transparent source can still clear destination pixels
                 // under copy, source-in and other compositing operations.
@@ -846,6 +886,12 @@ impl<I: Inputs> Playback<'_, I> {
             }
             Found::Nothing => return Ok(()),
         };
+        let src = Rect::new(
+            src.x0 * shrunk[0],
+            src.y0 * shrunk[1],
+            src.x1 * shrunk[0],
+            src.y1 * shrunk[1],
+        );
         let scale = (dst.width() / src.width(), dst.height() / src.height());
         let map = Affine::translate((dst.x0, dst.y0))
             * Affine::scale_non_uniform(scale.0, scale.1)
@@ -860,8 +906,13 @@ impl<I: Inputs> Playback<'_, I> {
             let geometry = map.transform_rect_bbox(viable);
             let brush = image_brush(&image, state.quality, state.alpha);
             let area = state.matrix.transform_rect_bbox(geometry);
-            self.draw(state, area, |scene| {
-                scene.fill(Fill::NonZero, state.matrix, brush, Some(map), &geometry)
+            let cut = within(&geometry, None, state.matrix, self.bounds());
+            self.draw(state, area, |scene| match &cut {
+                Some(path) => {
+                    let map = Some(state.matrix * map);
+                    scene.fill(Fill::NonZero, Affine::IDENTITY, brush, map, path);
+                }
+                None => scene.fill(Fill::NonZero, state.matrix, brush, Some(map), &geometry),
             })?;
         }
         Ok(())
@@ -912,12 +963,14 @@ impl<I: Inputs> Playback<'_, I> {
         let mut scene = Scene::new();
         for group in runs.chunk_by(|a, b| a.0.color == b.0.color) {
             if group[0].0.color {
-                text::draw(&mut scene, group, state.matrix, outline, brush, state.alpha);
+                let (matrix, alpha) = (state.matrix, state.alpha);
+                text::draw(&mut scene, group, matrix, outline, brush, alpha, bounds);
                 continue;
             }
             let mut coverage = Scene::new();
             let white = Brush::Solid(Color::WHITE);
-            text::draw(&mut coverage, group, matrix, outline, &white, 1.0);
+            let mask = Rect::from_origin_size((0.0, 0.0), area.size());
+            text::draw(&mut coverage, group, matrix, outline, &white, 1.0, mask);
             let mask = self.renderer.render(&coverage, size)?;
             let paint = match brush {
                 Brush::Solid(color) => {
@@ -1021,7 +1074,8 @@ fn pop_clips(scene: &mut Scene, state: &State) {
 
 /// What there is to draw of a source.
 enum Found {
-    Image(ImageData),
+    /// The image, and its size along x and y as a share of that of the source.
+    Image(ImageData, [f64; 2]),
     /// A canvas of this size that nothing was drawn on.
     Blank([u32; 2]),
     Nothing,

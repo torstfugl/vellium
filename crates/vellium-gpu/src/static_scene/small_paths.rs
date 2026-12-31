@@ -11,13 +11,13 @@ use std::{
 use rustc_hash::{FxHashMap, FxHasher};
 use vellium_paint::{FillRule, PathPaint};
 use vello::{
-    kurbo::{Affine, BezPath},
-    peniko::{Brush, Color, Fill},
+    kurbo::{Affine, BezPath, Rect},
+    peniko::{Brush, Fill},
 };
 use vello_cpu::{PaintType, Pixmap, RenderContext, Resources};
 use wgpu::util::DeviceExt;
 
-use super::paths::{Source, brush, fill};
+use super::paths::{Fills, Source};
 
 const ROW_ALIGNMENT: usize = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize;
 
@@ -84,6 +84,7 @@ struct Sprite {
 enum Shape {
     Clip(Arc<BezPath>, FillRule),
     Item(PathPaint),
+    Items(Box<[PathPaint]>),
 }
 
 impl Shape {
@@ -91,6 +92,7 @@ impl Shape {
         match source {
             Source::Clip(path, rule) => Self::Clip(Arc::clone(path), rule),
             Source::Item(item) => Self::Item(item.clone()),
+            Source::Items(items) => Self::Items(items.iter().copied().cloned().collect()),
         }
     }
 
@@ -103,44 +105,52 @@ impl Shape {
     /// Layout makes a path again when its element moves, so the same icon can
     /// come from another allocation.
     fn path_hash(&self) -> u64 {
-        let (Self::Clip(path, _) | Self::Item(PathPaint { path, .. })) = self;
         let mut hash = FxHasher::default();
-        for element in path.elements() {
-            std::mem::discriminant(element).hash(&mut hash);
-            if let Some(end) = element.end_point() {
-                [end.x, end.y].map(f64::to_bits).hash(&mut hash);
+        let mut add = |path: &BezPath| {
+            for element in path.elements() {
+                std::mem::discriminant(element).hash(&mut hash);
+                if let Some(end) = element.end_point() {
+                    [end.x, end.y].map(f64::to_bits).hash(&mut hash);
+                }
             }
+        };
+        match self {
+            Self::Clip(path, _) | Self::Item(PathPaint { path, .. }) => add(path),
+            Self::Items(items) => items.iter().for_each(|item| add(&item.path)),
         }
         hash.finish()
     }
 
-    fn draw(&self, context: &mut RenderContext) {
-        match self {
-            Self::Clip(path, rule) => {
-                context.set_fill_rule(fill(*rule));
-                context.set_paint(Color::WHITE);
-                context.reset_paint_transform();
-                context.fill_path(path);
+    fn draw(&self, context: &mut RenderContext, matrix: Affine, size: [u32; 2]) {
+        let items: Vec<_>;
+        let source = match self {
+            Self::Clip(path, rule) => Source::Clip(path, *rule),
+            Self::Item(item) => Source::Item(item),
+            Self::Items(all) => {
+                items = all.iter().collect();
+                Source::Items(&items)
             }
-            Self::Item(item) => {
-                if let Some((value, rule)) = &item.fill {
-                    set_brush(context, value);
-                    context.set_fill_rule(fill(*rule));
-                    context.fill_path(&item.path);
+        };
+        let sprite = Rect::from_origin_size((0.0, 0.0), (f64::from(size[0]), f64::from(size[1])));
+        source.parts(matrix, sprite, &mut |part| {
+            context.set_transform(part.matrix);
+            set_brush(context, part.brush, part.turn);
+            match part.draw {
+                Fills::Inside(rule) => {
+                    context.set_fill_rule(rule);
+                    context.fill_path(part.path);
                 }
-                if let Some((value, stroke)) = &item.stroke {
-                    set_brush(context, value);
+                Fills::Along(stroke) => {
                     context.set_fill_rule(Fill::NonZero);
                     context.set_stroke(stroke.clone());
-                    context.stroke_path(&item.path);
+                    context.stroke_path(part.path);
                 }
             }
-        }
+        });
     }
 }
 
-fn set_brush(context: &mut RenderContext, value: &vellium_paint::PathBrush) {
-    let (brush, transform) = brush(value);
+fn set_brush(context: &mut RenderContext, brush: Brush, transform: Option<Affine>) {
     let paint: PaintType = match brush {
         Brush::Solid(color) => color.into(),
         Brush::Gradient(gradient) => gradient.into(),
@@ -330,8 +340,7 @@ fn rasterize(
 ) -> Arc<[u8]> {
     let [width, height] = size.map(|side| side as u16);
     context.reset_and_resize(width, height);
-    context.set_transform(matrix);
-    shape.draw(context);
+    shape.draw(context, matrix, size);
     context.flush();
     let mut pixmap = Pixmap::new(width, height);
     context.render(&mut pixmap, resources);
@@ -341,7 +350,7 @@ fn rasterize(
 
 #[cfg(test)]
 mod tests {
-    use vello::kurbo::{Rect, Shape as _};
+    use vello::kurbo::Shape as _;
 
     use super::*;
 

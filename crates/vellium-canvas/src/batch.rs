@@ -11,28 +11,31 @@ const MAX_TILES: f64 = (1 << 19) as f64;
 /// A quarter of Vello's largest image atlas, because packing wastes room.
 const MAX_TEXELS: u64 = 1 << 24;
 
-#[derive(Default)]
-pub(crate) struct Batch {
+#[derive(Debug, Default)]
+pub struct Batch {
     tiles: f64,
     texels: u64,
 }
 
 impl Batch {
-    pub(crate) fn add_image(&mut self, width: u32, height: u32) {
+    /// Counts an image that the scene draws.
+    pub fn add_image(&mut self, width: u32, height: u32) {
         self.texels += u64::from(width) * u64::from(height);
     }
 
-    pub(crate) fn add_tiles(&mut self, tiles: f64) {
+    /// Counts [`tiles`] of a path.
+    pub fn add_tiles(&mut self, tiles: f64) {
         self.tiles += tiles;
     }
 
-    pub(crate) fn is_full(&self, next_tiles: f64) -> bool {
+    /// Whether so many more tiles can be too much.
+    pub fn is_full(&self, next_tiles: f64) -> bool {
         self.tiles + next_tiles > MAX_TILES || self.texels > MAX_TEXELS
     }
 }
 
 /// The 16 pixel tiles that a path with these bounds touches.
-pub(crate) fn tiles(bounds: Rect) -> f64 {
+pub fn tiles(bounds: Rect) -> f64 {
     let bounds = bounds.abs();
     (bounds.width() / 16.0 + 2.0) * (bounds.height() / 16.0 + 2.0)
 }

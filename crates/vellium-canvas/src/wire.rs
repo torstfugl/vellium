@@ -142,7 +142,9 @@ impl PathOp {
                     arc.center + (Affine::rotate(arc.x_rotation) * on_ellipse - Point::ORIGIN);
                 line_or_move(path, point(start));
                 if arc.sweep_angle != 0.0 && arc.radii.x > 0.0 && arc.radii.y > 0.0 {
-                    for elem in arc.append_iter(0.01) {
+                    // A huge one would take millions of curves to be as exact.
+                    let accuracy = (arc.radii.x.max(arc.radii.y) * 1e-12).max(0.01);
+                    for elem in arc.append_iter(accuracy) {
                         if let PathEl::CurveTo(a, b, c) = elem {
                             path.curve_to(point(a), point(b), point(c));
                         }
@@ -225,11 +227,12 @@ impl<'a> Reader<'a> {
         Ok(u32::from_le_bytes(self.array()?))
     }
 
+    /// A number of the page, within what an `f32` can be.
     fn number(&mut self) -> Result<f64> {
         let value = f64::from_le_bytes(self.array()?);
-        (value as f32)
+        value
             .is_finite()
-            .then_some(value)
+            .then(|| value.clamp(f32::MIN.into(), f32::MAX.into()))
             .ok_or("nonfinite JCV1 geometry")
     }
 

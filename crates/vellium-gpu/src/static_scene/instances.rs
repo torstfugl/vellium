@@ -54,6 +54,18 @@ pub(super) struct Instance {
     clip_stop: [u32; 4],
 }
 
+/// Whether an `f32` can tell quarter device pixels apart at a position, as
+/// [`GlyphKey::at_unsnapped`] needs.
+fn tells_quarters(position: Point, scale: f32) -> bool {
+    const LIMIT: f32 = (1 << 21) as f32;
+    [position.x, position.y]
+        .iter()
+        .all(|at| (at * scale).abs() < LIMIT)
+}
+
+/// The number of glyphs in a run from which on each is looked at.
+const LONG_RUN: usize = 256;
+
 impl Instance {
     fn new(bounds: Rect, props: PropertyRefs, kind: u32) -> Self {
         Self {
@@ -236,6 +248,9 @@ pub(super) struct Prepared {
     pub matrices: Vec<Matrix>,
     pub clips: Vec<Clip>,
     pub masks: Vec<Masks>,
+    /// How many instances a draw can have besides those of the masks. A page
+    /// with more loses the uppermost of them.
+    most: usize,
 }
 
 fn border_instance(
@@ -273,6 +288,12 @@ fn border_instance(
     draw.colors = colors.map(|[outer, _]| outer);
     draw.inner_half_colors(colors.map(|[_, inner]| inner));
     Some(draw)
+}
+
+/// How many instances the shaders can read in one draw.
+fn most_instances(device: &wgpu::Device) -> usize {
+    let bytes = device.limits().max_storage_buffer_binding_size;
+    usize::try_from(bytes).unwrap_or(usize::MAX) / size_of::<Instance>()
 }
 
 impl Prepared {
@@ -354,6 +375,7 @@ impl Prepared {
             matrices,
             clips,
             masks: Vec::new(),
+            most: most_instances(device).saturating_sub(2 * props.effects.len()),
         };
         let prefix = frame.frame.resource_updates;
         let full = [0, 0, viewport.device[0], viewport.device[1]];
@@ -488,7 +510,9 @@ impl Prepared {
                 } => {
                     let resource =
                         resources.get(item.document, ResourceKey::Gradient(*key), prefix)?;
-                    let place = &resource.levels[0];
+                    let Some(place) = resource.levels.first() else {
+                        continue;
+                    };
                     let shape =
                         snap_shape(*shape, scene.matrices[props.transform.0 as usize], scale);
                     draw.gradient(shape, *geometry, *stop_range, *repeating);
@@ -511,7 +535,7 @@ impl Prepared {
                             draw.gradient(shape, ramp.geometry, ramp.range, ramp.repeating);
                             draw.flags[3] |= UNBLENDED_RAMP;
                             draw.tile(ramp.tile.around(shape.rect));
-                            draw.texels = [0.0, ramp.row as f32, RAMP_WIDTH as f32, 1.0];
+                            draw.texels = ramp.texels();
                             scene.push(draw, props.effect, 2, scissor);
                         }
                     }
@@ -521,14 +545,17 @@ impl Prepared {
                         else {
                             continue;
                         };
-                        let [_, _, w, h] = resource.levels[0].rect;
+                        let [w, h] = resource.sent;
                         let intrinsic = Size {
                             width: w as f32,
                             height: h as f32,
                         };
                         if let Some(tile) = tile(layer, *origin, Some(intrinsic)) {
                             let levels = resources.image_levels(item.document, resource, prefix);
-                            let [_, _, w, h] = levels[0].rect.map(|side| side as f32);
+                            let Some(largest) = levels.first() else {
+                                continue;
+                            };
+                            let [_, _, w, h] = largest.rect.map(|side| side as f32);
                             let src = Rect::new(0.0, 0.0, w, h);
                             let world = scene.matrices[props.transform.0 as usize];
                             let tile = tile.snapped(*origin, snap_box(*origin, world, scale));
@@ -569,7 +596,7 @@ impl Prepared {
                             draw.gradient(edge, geometry, ramp.range, ramp.repeating);
                             draw.flags[3] |= UNBLENDED_RAMP;
                             draw.tile(tile);
-                            draw.texels = [0.0, ramp.row as f32, RAMP_WIDTH as f32, 1.0];
+                            draw.texels = ramp.texels();
                             scene.push(draw, props.effect, 2, scissor);
                         }
                         BackgroundImage::Image(key) => {
@@ -588,7 +615,10 @@ impl Prepared {
                                     rect[3] as f32 / piece.size.height,
                                 ]
                             };
-                            let [x, y] = sides(levels[0].rect);
+                            let Some(largest) = levels.first() else {
+                                continue;
+                            };
+                            let [x, y] = sides(largest.rect);
                             let src = Rect::new(
                                 0.0,
                                 0.0,
@@ -633,7 +663,7 @@ impl Prepared {
                             else {
                                 continue;
                             };
-                            original = resource.levels.first();
+                            original = Some(resource.sent);
                             resources.image_levels(item.document, resource, prefix)
                         }
                         ImageSource::Canvas { id, .. } => {
@@ -650,11 +680,11 @@ impl Prepared {
                     let Some(largest) = levels.first() else {
                         continue;
                     };
-                    let original = original.unwrap_or(largest);
+                    let original = original.unwrap_or([largest.rect[2], largest.rect[3]]);
                     let world = scene.matrices[props.transform.0 as usize];
                     let mut src = image.src;
-                    src.size.width *= largest.rect[2] as f32 / original.rect[2] as f32;
-                    src.size.height *= largest.rect[3] as f32 / original.rect[3] as f32;
+                    src.size.width *= largest.rect[2] as f32 / original[0] as f32;
+                    src.size.height *= largest.rect[3] as f32 / original[1] as f32;
                     let level = mip_level(src, image.dst, world, scale, image.sampling);
                     let placed = &levels[level.min(levels.len() - 1)];
                     draw.flags[2] = 4;
@@ -665,8 +695,8 @@ impl Prepared {
                     draw.bounds = rect(item.bounds);
                     draw.shape = rect(image.dst);
                     draw.texels = placed.rect.map(|p| p as f32);
-                    let sx = placed.rect[2] as f32 / original.rect[2] as f32;
-                    let sy = placed.rect[3] as f32 / original.rect[3] as f32;
+                    let sx = placed.rect[2] as f32 / original[0] as f32;
+                    let sy = placed.rect[3] as f32 / original[1] as f32;
                     draw.sample_rect = [
                         draw.texels[0] + image.src.origin.x * sx,
                         draw.texels[1] + image.src.origin.y * sy,
@@ -687,11 +717,28 @@ impl Prepared {
                         .and_then(|&(key, first)| {
                             PixelGrid::new(world, scale, key.raster_scale(), first)
                         });
+                    // Only what shows of a long line may take an instance.
+                    let long = run.glyphs.len() > LONG_RUN;
+                    let around = 16.0 * run.ink.size.height;
                     for &(key, position) in run.glyphs.iter() {
-                        let Some(resource) =
-                            resources.get_kept(item.document, ResourceKey::Glyph(key), prefix)?
-                        else {
-                            continue;
+                        if long {
+                            let near = Rect::new(
+                                position.x - around,
+                                position.y - around,
+                                2.0 * around,
+                                2.0 * around,
+                            );
+                            if !vellium_paint::reaches(near, world, viewport, scissor) {
+                                continue;
+                            }
+                        }
+                        let known = ResourceKey::Glyph(key);
+                        let resource = match resources.get_kept(item.document, known, prefix) {
+                            Ok(Some(resource)) => resource,
+                            Ok(None) => continue,
+                            // The bitmap can be for another part of a pixel.
+                            Err(_) if !tells_quarters(position, scale) => continue,
+                            Err(error) => return Err(error),
                         };
                         let Some(placed) = resource.levels.first() else {
                             continue;
@@ -732,6 +779,9 @@ impl Prepared {
                                 to_space(Rect::new(x, y, w, h))
                             }
                         };
+                        if long && !vellium_paint::reaches(dst, world, viewport, scissor) {
+                            continue;
+                        }
                         draw.flags[2] = if resource.coverage { 5 } else { 4 };
                         draw.bounds = rect(dst);
                         draw.shape = draw.bounds;
@@ -970,10 +1020,12 @@ impl Prepared {
             return self.push(instance, effect, 0, scissor);
         };
         let [x, y, width, height] = instance.bounds;
-        let left = hole[0].clamp(x, x + width);
-        let right = hole[2].clamp(x, x + width);
-        let top = hole[1].clamp(y, y + height);
-        let bottom = hole[3].clamp(y, y + height);
+        // Unlike `clamp`, this takes a box that ends nowhere.
+        let within = |edge: f32, from: f32, side: f32| edge.max(from).min(from + side);
+        let left = within(hole[0], x, width);
+        let right = within(hole[2], x, width);
+        let top = within(hole[1], y, height);
+        let bottom = within(hole[3], y, height);
         for bounds in [
             [x, y, width, top - y],
             [x, top, left - x, bottom - top],
@@ -987,6 +1039,9 @@ impl Prepared {
     }
 
     fn push(&mut self, instance: Instance, effect: EffectId, texture: usize, scissor: [u32; 4]) {
+        if self.instances.len() >= self.most {
+            return;
+        }
         let index = self.instances.len() as u32;
         self.instances.push(instance);
         if let Some(last) = self.batches.last_mut()
@@ -1418,7 +1473,8 @@ fn multiply(a: Matrix, b: Matrix) -> Matrix {
 }
 
 struct Ramp {
-    row: u32,
+    /// The first texel of its ramp.
+    place: [u32; 2],
     range: [f32; 2],
     geometry: GradientGeometry,
     repeating: bool,
@@ -1429,6 +1485,16 @@ struct Ramps {
     rows: HashMap<usize, Ramp>,
     view: wgpu::TextureView,
 }
+
+impl Ramp {
+    fn texels(&self) -> [f32; 4] {
+        let [x, y] = self.place.map(|side| side as f32);
+        [x, y, RAMP_WIDTH as f32, 1.0]
+    }
+}
+
+/// How many of the last ramps to look for the same gradient in.
+const KNOWN_RAMPS: usize = 256;
 
 impl Ramps {
     fn new(
@@ -1441,7 +1507,10 @@ impl Ramps {
         let mut rows = HashMap::new();
         let mut data = Vec::new();
         // Many boxes can have the same gradient, such as those in a list.
-        let mut known: Vec<(Gradient, u32, [f32; 2])> = Vec::new();
+        let mut known: Vec<(Gradient, [u32; 2], [f32; 2])> = Vec::new();
+        // The ramps are below each other, and then in more columns.
+        let limit = device.limits().max_texture_dimension_2d;
+        let most = (limit as usize).pow(2) / RAMP_WIDTH;
         for (index, item) in list.iter().enumerate().filter(|(index, _)| visible[*index]) {
             let world = matrices[item.properties.transform.0 as usize];
             let (image, tile) = match &item.primitive {
@@ -1472,28 +1541,29 @@ impl Ramps {
                 tile.rect.origin = snap_box(tile.rect, world, scale).origin;
             }
             let gradient = resolve_gradient(value, tile.rect);
-            let same = |(other, ..): &&(Gradient, u32, [f32; 2])| {
+            let same = |(other, ..): &&(Gradient, [u32; 2], [f32; 2])| {
                 other.stops == gradient.stops
-                    && *other
-                        == Gradient {
-                            geometry: other.geometry,
-                            ..gradient.clone()
-                        }
+                    && other.hints == gradient.hints
+                    && other.repeating == gradient.repeating
+                    && other.interpolation == gradient.interpolation
+                    && other.hue == gradient.hue
             };
-            let (row, range) = match known.iter().find(same) {
-                Some(&(_, row, range)) => (row, range),
+            let (place, range) = match known.iter().rev().take(KNOWN_RAMPS).find(same) {
+                Some(&(_, place, range)) => (place, range),
+                None if known.len() == most => continue,
                 None => {
-                    let row = (data.len() / (RAMP_WIDTH * 4)) as u32;
+                    let index = known.len() as u32;
+                    let place = [index / limit * RAMP_WIDTH as u32, index % limit];
                     let (range, bytes) = gradient_ramp(&gradient);
                     data.extend(bytes);
-                    known.push((gradient.clone(), row, range));
-                    (row, range)
+                    known.push((gradient.clone(), place, range));
+                    (place, range)
                 }
             };
             rows.insert(
                 index,
                 Ramp {
-                    row,
+                    place,
                     range,
                     geometry: gradient.geometry,
                     repeating: gradient.repeating,
@@ -1508,22 +1578,26 @@ impl Ramps {
                 view: placeholder.clone(),
             });
         }
-        let height = (data.len() / (RAMP_WIDTH * 4)) as u32;
-        if height > device.limits().max_texture_dimension_2d {
-            return Err("frame gradient ramps exceed the atlas extent".into());
-        }
+        let count = known.len() as u32;
         let width = RAMP_WIDTH as u32;
-        let texture = texture(device, [width, height], SCENE_FORMAT);
-        queue.write_texture(
-            texture.as_image_copy(),
-            &data,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(width * 4),
-                rows_per_image: Some(height),
-            },
-            extent(width, height),
-        );
+        let size = [width * count.div_ceil(limit), count.min(limit)];
+        let texture = texture(device, size, SCENE_FORMAT);
+        let column = limit as usize * RAMP_WIDTH * 4;
+        for (index, ramps) in data.chunks(column).enumerate() {
+            let height = (ramps.len() / (RAMP_WIDTH * 4)) as u32;
+            let mut place = texture.as_image_copy();
+            place.origin.x = index as u32 * width;
+            queue.write_texture(
+                place,
+                ramps,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(width * 4),
+                    rows_per_image: Some(height),
+                },
+                extent(width, height),
+            );
+        }
         Ok(Self {
             rows,
             view: texture.create_view(&Default::default()),
