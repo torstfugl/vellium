@@ -8,7 +8,7 @@ pub(crate) mod tree;
 
 pub(crate) use range::RangedStyleBuilder;
 
-use alloc::{vec, vec::Vec};
+use alloc::{sync::Arc, vec, vec::Vec};
 
 use super::style::{
     Brush, FontFamily, FontFamilyName, FontFeature, FontFeatures, FontStyle, FontVariation,
@@ -225,6 +225,8 @@ impl ResolveContext {
             collapsed_space: raw_style.collapsed_space,
             tab_size: raw_style.tab_size.scale(scale),
             caps: raw_style.caps,
+            hyphen: raw_style.hyphen.clone(),
+            hyphenates: raw_style.hyphenates,
         }
     }
 
@@ -484,6 +486,10 @@ pub(crate) struct ResolvedStyle<B: Brush> {
     pub(crate) tab_size: TabSize,
     /// Vellium: the small capitals to make if a font has none.
     pub(crate) caps: crate::Caps,
+    /// Vellium: the text of hyphens, if not what the font has for one.
+    pub(crate) hyphen: Option<Arc<str>>,
+    /// Vellium: whether lines can wrap in words without soft hyphens.
+    pub(crate) hyphenates: bool,
 }
 
 impl<B: Brush> ResolvedStyle<B> {

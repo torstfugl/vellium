@@ -177,6 +177,7 @@ impl Paragraph<'_> {
                     }
                     x += width;
                 }
+                x += shaped.hyphen_advance().unwrap_or(0.0);
                 units.sort_by_key(|(_, unit)| unit.bytes.start);
                 let mut pending = Vec::new();
                 for (owner, unit) in units {

@@ -7,7 +7,7 @@ mod brush;
 mod font;
 mod styleset;
 
-use alloc::borrow::Cow;
+use alloc::{borrow::Cow, sync::Arc};
 
 #[cfg(feature = "libm")]
 #[allow(unused_imports)]
@@ -376,6 +376,11 @@ pub struct TextStyle<'family, 'settings, B: Brush> {
     /// Vellium: whether lines can wrap at soft hyphens. Whoever overrides the opportunities
     /// for line breaks has to see to it.
     pub soft_hyphens: bool,
+    /// Vellium: the text of hyphens, if not what the font has for one.
+    pub hyphen: Option<Arc<str>>,
+    /// Vellium: whether lines can wrap where the [`Hyphenator`](crate::Hyphenator) of the layout
+    /// says.
+    pub hyphenates: bool,
 }
 
 /// Vellium: where justified lines get wider, corresponding to CSS `text-justify`.
@@ -450,6 +455,8 @@ impl<B: Brush> Default for TextStyle<'static, 'static, B> {
             tab_size: TabSize::default(),
             caps: Caps::default(),
             soft_hyphens: true,
+            hyphen: None,
+            hyphenates: false,
         }
     }
 }

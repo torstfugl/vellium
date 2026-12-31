@@ -5,7 +5,7 @@
 
 use core::ops::Range;
 
-use alloc::{sync::Arc, vec::Vec};
+use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use parlance::{BidiLevel, FontFeature, Language, NormalizedCoord, Script};
 use skrifa::MetadataProvider;
 
@@ -387,13 +387,13 @@ impl ShapedText {
         }
     }
 
-    /// Show the soft hyphen whose shaped cluster is at `cluster_index` with the glyph and advance of
+    /// Show the soft hyphen whose shaped cluster is at `cluster_index` with the glyphs of a
     /// [`ShapedRun::hyphen`], or hide it.
     ///
     /// # Panics
     ///
     /// Panics if the shaped cluster is not a soft hyphen.
-    pub fn set_soft_hyphen(&mut self, cluster_index: u32, shown: Option<(u32, f32)>) {
+    pub fn set_soft_hyphen(&mut self, cluster_index: u32, shown: Option<&Hyphen>) {
         let cluster = &self.parts.shaped_clusters[cluster_index as usize];
         assert!(
             cluster.is_soft_hyphen(),
@@ -402,10 +402,20 @@ impl ShapedText {
         if shown.is_some() || cluster.glyph_len() != 0 {
             let parts = Arc::make_mut(&mut self.parts);
             let cluster = &mut parts.shaped_clusters[cluster_index as usize];
-            let (glyph, advance) = shown.unwrap_or_default();
-            cluster.flags = cluster.flags.with_own_glyph(shown.is_some());
-            cluster.glyph_offset = glyph;
-            cluster.advance = advance;
+            let glyphs = shown.map_or(&[][..], |hyphen| &hyphen.glyphs);
+            cluster.advance = shown.map_or(0., |hyphen| hyphen.advance);
+            cluster.flags = cluster.flags.with_own_glyph(glyphs.len() == 1);
+            cluster.glyph_offset = glyphs.first().map_or(0, |glyph| glyph.id);
+            if glyphs.len() > 1 {
+                cluster.flags = cluster.flags.with_glyphs(glyphs.len() as u8);
+                // Lines that are broken again show the same glyphs.
+                let known = parts.glyphs.windows(glyphs.len()).rposition(|own| own == glyphs);
+                let start = known.unwrap_or_else(|| {
+                    parts.glyphs.extend_from_slice(glyphs);
+                    parts.glyphs.len() - glyphs.len()
+                });
+                cluster.glyph_offset = start as u32;
+            }
         }
     }
 
@@ -574,17 +584,21 @@ impl ShapedText {
             first.flags = first.flags.with_grapheme_start(true);
         }
 
-        let hyphen = (!soft_hyphens.is_empty()).then(|| {
-            let font_ref =
-                skrifa::FontRef::from_index(font.font.data.as_ref(), font.font.index).ok()?;
-            let charmap = font_ref.charmap();
-            let glyph = charmap.map('\u{2010}').or_else(|| charmap.map('-'))?;
-            let metrics = skrifa::metrics::GlyphMetrics::new(
-                &font_ref,
-                skrifa::prelude::Size::new(options.font_size),
-                normalized_coords,
-            );
-            Some((glyph.to_u32(), metrics.advance_width(glyph)?))
+        let hyphen = (options.hyphenates || !soft_hyphens.is_empty()).then(|| {
+            // The runs of a text mostly have the same one.
+            let last = parts.runs.last().filter(|last| {
+                let coords = |range: &Range<u32>| {
+                    &parts.normalized_coords[range.start as usize..range.end as usize]
+                };
+                last.font_index == font_index as u32
+                    && last.font_size == options.font_size
+                    && coords(&last.normalized_coords_range) == coords(&normalized_coords_range)
+            });
+            let last = last.and_then(|last| last.hyphen.as_ref());
+            if let Some(last) = last.filter(|last| last.text.as_deref() == options.hyphen) {
+                return Some(Arc::clone(last));
+            }
+            Hyphen::new(font, options, normalized_coords).map(Arc::new)
         });
 
         let glyphs_start = parts.glyphs.len();
@@ -747,8 +761,54 @@ pub struct ShapedRun {
     pub language: Option<Language>,
     /// The font metrics of this run.
     pub font_metrics: Arc<FontMetrics>,
-    /// The glyph and advance of a hyphen, for a run with soft hyphens.
-    pub hyphen: Option<(u32, f32)>,
+    /// The hyphen of the run, if lines can wrap in its words.
+    pub hyphen: Option<Arc<Hyphen>>,
+}
+
+/// Vellium: what a line shows where it wraps in a word.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hyphen {
+    /// The text it was asked for as.
+    text: Option<Box<str>>,
+    /// Its glyphs, each from where the one before it ends.
+    pub glyphs: Box<[Glyph]>,
+    /// The advance of all of them.
+    pub advance: f32,
+}
+
+impl Hyphen {
+    fn new(
+        font: &FontInstance,
+        options: &ShapeOptions<'_>,
+        coords: &[harfrust::font::NormalizedCoord],
+    ) -> Option<Self> {
+        let file = skrifa::FontRef::from_index(font.font.data.as_ref(), font.font.index).ok()?;
+        let charmap = file.charmap();
+        let size = skrifa::prelude::Size::new(options.font_size);
+        let metrics = skrifa::metrics::GlyphMetrics::new(&file, size, coords);
+        let glyph = |id: skrifa::GlyphId| Glyph {
+            id: id.to_u32(),
+            advance: metrics.advance_width(id).unwrap_or(0.),
+            ..Glyph::default()
+        };
+        let glyphs: Box<[Glyph]> = match options.hyphen {
+            // A cluster has no more glyphs than this.
+            Some(text) => text
+                .chars()
+                .take(255)
+                .map(|char| glyph(charmap.map(char).unwrap_or_default()))
+                .collect(),
+            None => {
+                let id = charmap.map('\u{2010}').or_else(|| charmap.map('-'))?;
+                Box::new([glyph(id)])
+            }
+        };
+        Some(Self {
+            text: options.hyphen.map(Box::from),
+            advance: glyphs.iter().map(|glyph| glyph.advance).sum(),
+            glyphs,
+        })
+    }
 }
 
 /// Processes shaped glyphs from `HarfRust` and converts them into `ShapedCluster` and `Glyph`.
@@ -1042,6 +1102,8 @@ mod tests {
                 features: &[],
                 variations: &[],
                 caps: Default::default(),
+                hyphen: None,
+                hyphenates: false,
             },
         }];
         shaper.shape_text(
@@ -1225,6 +1287,8 @@ mod tests {
                     features: &[],
                     variations: &[],
                     caps: Default::default(),
+                    hyphen: None,
+                    hyphenates: false,
                 },
             },
             Item {
@@ -1236,6 +1300,8 @@ mod tests {
                     features: &[],
                     variations: &[],
                     caps: Default::default(),
+                    hyphen: None,
+                    hyphenates: false,
                 },
             },
         ];

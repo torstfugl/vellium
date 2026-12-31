@@ -3,6 +3,7 @@
 //! breaks that leave the least space, by the sum of the squares of what each
 //! line has left, and avoid a word alone on the last line.
 use parley::{BreakReason, Brush, Layout, YieldData};
+use style::{properties::ComputedValues, values::specified::TextAlignKeyword};
 
 /// How to choose between the places where lines can wrap.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -47,15 +48,25 @@ impl LineWidths {
 const MOST_BALANCED: usize = 6;
 /// The lines at the end that `pretty` breaks again.
 const PRETTY_LINES: usize = 4;
-/// What a word alone on the last line costs. No other cost comes near it.
-const LONE_WORD: f64 = 1e12;
+/// What a hyphen costs in balanced lines, for each pixel of the font size and of the width
+/// of the lines, and that in justified text.
+const HYPHEN: f64 = 2.0;
+const JUSTIFIED_HYPHEN: f64 = 0.5;
+/// What hyphens and lines cost in `pretty` ones, in hyphens of balanced lines.
+const PRETTY_HYPHEN: f64 = 3.0;
+const PRETTY_LINE: f64 = 8.0;
 /// Widths are sums that each round.
 const ROUNDING: f32 = 0.01;
 
 /// Text that lines cannot wrap in, or a line of such pieces.
 #[derive(Clone, Copy, Debug)]
 struct Piece {
+    /// How wide it is without a hyphen.
     advance: f32,
+    /// How wide the hyphen is that it has at the end of a line.
+    hyphen: Option<f32>,
+    /// Whether that is a soft hyphen, which is in the text.
+    is_soft: bool,
     /// The part of it that is no longer there at the end of a line.
     hanging: f32,
     /// What the line that starts with it is indented by.
@@ -63,16 +74,34 @@ struct Piece {
     reason: BreakReason,
 }
 
+impl Piece {
+    /// How wide it is as a line.
+    fn width(&self) -> f32 {
+        self.advance - self.hanging + self.hyphen.unwrap_or(0.0)
+    }
+}
+
+/// What a hyphen costs in lines of `style`, for each pixel of their width.
+pub fn hyphen_cost(style: &ComputedValues) -> f64 {
+    let cost = match style.get_inherited_text().text_align {
+        TextAlignKeyword::Justify => JUSTIFIED_HYPHEN,
+        _ => HYPHEN,
+    };
+    cost * f64::from(style.get_font().font_size.used_size.0.px())
+}
+
 /// Breaks the lines of a text. Without a limit they end only at forced breaks.
 pub fn break_lines<B: Brush>(
     layout: &mut Layout<B>,
     limit: Option<f32>,
     style: WrapStyle,
+    hyphen_cost: f64,
     shown: usize,
 ) {
     layout.break_all_lines(limit);
     if let Some(limit) = limit
-        && let Some(widths) = choose_widths(layout, LineWidths::all(limit), style, shown)
+        && let Some(widths) =
+            choose_widths(layout, LineWidths::all(limit), style, hyphen_cost, shown)
     {
         break_at(layout, &widths, limit);
     }
@@ -87,6 +116,7 @@ pub fn choose_widths<B: Brush>(
     layout: &mut Layout<B>,
     limits: LineWidths,
     style: WrapStyle,
+    hyphen_cost: f64,
     shown: usize,
 ) -> Option<Vec<f32>> {
     if style == WrapStyle::Fill || !(2..=shown).contains(&layout.len()) {
@@ -106,14 +136,14 @@ pub fn choose_widths<B: Brush>(
     }) {
         return None;
     }
-    layout.break_all_lines(Some(0.0));
+    layout.break_at_all_opportunities();
     let words = words(pieces(layout));
     let paragraphs = lines.split_inclusive(is_forced);
     let mut widths = Vec::with_capacity(lines.len());
     let mut start = 0;
     for (lines, words) in paragraphs.zip(words.split_inclusive(is_forced)) {
         let chosen = improves(start, lines)
-            .then(|| choose(words, lines, start, limits, style))
+            .then(|| choose(words, lines, start, limits, (style, hyphen_cost)))
             .flatten();
         start += lines.len();
         match chosen {
@@ -127,7 +157,7 @@ pub fn choose_widths<B: Brush>(
 /// How wide the words are that start at the byte `from` or after it, but for the
 /// last one. Breaks the lines at all of them.
 pub fn widest_word<B: Brush>(layout: &mut Layout<B>, from: usize) -> f32 {
-    layout.break_all_lines(Some(0.0));
+    layout.break_at_all_opportunities();
     let mut widest: f32 = 0.0;
     let mut width = 0.0;
     for line in layout.lines().take(layout.len().saturating_sub(1)) {
@@ -151,8 +181,11 @@ fn pieces<B: Brush>(layout: &Layout<B>) -> Vec<Piece> {
         .lines()
         .map(|line| {
             let metrics = line.metrics();
+            let hyphen = line.hyphen_advance();
             Piece {
-                advance: metrics.advance,
+                advance: metrics.advance - hyphen.unwrap_or(0.0),
+                hyphen,
+                is_soft: hyphen.is_some() && line.runs().all(|run| run.hyphen_advance().is_none()),
                 hanging: metrics.hanging_advance,
                 indent: metrics.indent,
                 reason: line.break_reason(),
@@ -169,6 +202,8 @@ fn words(pieces: Vec<Piece>) -> Vec<Piece> {
             Some(last) if last.reason == BreakReason::Emergency => {
                 last.advance += piece.advance;
                 last.hanging = piece.hanging;
+                last.hyphen = piece.hyphen;
+                last.is_soft = piece.is_soft;
                 last.reason = piece.reason;
             }
             _ => words.push(piece),
@@ -183,7 +218,7 @@ fn can_improve(lines: &[Piece], start: usize, limits: LineWidths, style: WrapSty
     // With a word that is too long all stay as they are.
     let fits = |(index, line): (usize, &Piece)| {
         line.reason != BreakReason::Emergency
-            && line.indent + line.advance - line.hanging <= limits.of(start + index) + ROUNDING
+            && line.indent + line.width() <= limits.of(start + index) + ROUNDING
     };
     let mut places = lines.iter().enumerate();
     match style {
@@ -191,8 +226,17 @@ fn can_improve(lines: &[Piece], start: usize, limits: LineWidths, style: WrapSty
         WrapStyle::Pretty if lines.len() > 1 => {
             let last = lines[lines.len() - 1];
             let before_end = lines.len().saturating_sub(PRETTY_LINES);
-            last.advance - last.hanging < limits.rest / 3.0 && places.skip(before_end).all(fits)
+            let is_short = last.advance - last.hanging < limits.rest / 3.0;
+            (is_short || hyphenates_twice(lines)) && places.skip(before_end).all(fits)
         }
+        _ => false,
+    }
+}
+
+/// Whether the two lines before the last one both end with a hyphen.
+fn hyphenates_twice(lines: &[Piece]) -> bool {
+    match lines {
+        [.., a, b, _] => a.hyphen.is_some() && b.hyphen.is_some(),
         _ => false,
     }
 }
@@ -205,13 +249,18 @@ fn choose(
     lines: &[Piece],
     at: usize,
     limits: LineWidths,
-    style: WrapStyle,
+    (style, hyphen_cost): (WrapStyle, f64),
 ) -> Option<Vec<f32>> {
+    let hyphenates = words.iter().any(|word| word.hyphen.is_some());
     let mut widths = Vec::with_capacity(lines.len() + 1);
     let mut first = 0;
     if style == WrapStyle::Pretty {
         let last = lines.last()?;
-        if (last.advance - words.last()?.advance).abs() > ROUNDING {
+        // A soft hyphen parts words here.
+        let before = words[..words.len() - 1].iter().rev();
+        let joined = before.take_while(|word| word.hyphen.is_some() && !word.is_soft);
+        let word = words.last()?.advance + joined.map(|word| word.advance).sum::<f32>();
+        if !hyphenates_twice(lines) && last.advance > word + ROUNDING {
             return None;
         }
         for line in &lines[..lines.len().saturating_sub(PRETTY_LINES)] {
@@ -220,7 +269,14 @@ fn choose(
                 advance += words.get(first)?.advance;
                 first += 1;
             }
-            widths.push(limits.of(at + widths.len()));
+            // The other places of the rest of a word are none of the whole one.
+            if hyphenates && advance > line.advance + ROUNDING {
+                return None;
+            }
+            widths.push(match hyphenates {
+                true => line.indent + line.width() + ROUNDING,
+                false => limits.of(at + widths.len()),
+            });
         }
     }
     let words = &words[first..];
@@ -229,8 +285,10 @@ fn choose(
     for word in words {
         starts.push(starts[starts.len() - 1] + f64::from(word.advance));
     }
-    let width =
-        |from: usize, to: usize| starts[to] - starts[from] - f64::from(words[to - 1].hanging);
+    let width = |from: usize, to: usize| {
+        let last = &words[to - 1];
+        starts[to] - starts[from] + f64::from(last.width() - last.advance)
+    };
     // The indent of the first line, and that of the others.
     let indents = [0, 1].map(|line| lines.get(line).map_or(0.0, |line| f64::from(line.indent)));
     let is_first = |start: usize| start + first == 0;
@@ -239,6 +297,13 @@ fn choose(
     // starts and how many there are.
     let mut best = vec![(f64::INFINITY, 0, 0); words.len() + 1];
     best[0] = (0.0, 0, kept);
+    let hyphen_cost = hyphen_cost * f64::from(limits.of(at));
+    let (hyphen_cost, line_cost) = match style {
+        WrapStyle::Pretty if hyphenates => (PRETTY_HYPHEN * hyphen_cost, PRETTY_LINE * hyphen_cost),
+        _ => (hyphen_cost, 0.0),
+    };
+    // A word alone on the last line, if there are other places.
+    let mut lone = None;
     for end in 1..=words.len() {
         for start in (0..end).rev() {
             let (mut cost, _, line) = best[start];
@@ -257,8 +322,19 @@ fn choose(
                 let left = room - if is_first(start) { indents[0] } else { 0.0 };
                 cost += left * left;
             }
-            if is_last && end - start == 1 {
-                cost += LONE_WORD;
+            if !is_last && words[end - 1].hyphen.is_some() {
+                cost += hyphen_cost;
+            }
+            cost += line_cost;
+            if is_last
+                && words[start..end - 1]
+                    .iter()
+                    .all(|word| word.hyphen.is_some())
+            {
+                if lone.is_none_or(|(least, _, _)| cost < least) {
+                    lone = Some((cost, start, line + 1));
+                }
+                continue;
             }
             // Of two that cost the same, the one with the longer last line.
             if cost <= best[end].0 * (1.0 + 1e-6) {
@@ -267,7 +343,7 @@ fn choose(
         }
     }
     if !best[words.len()].0.is_finite() {
-        return None;
+        best[words.len()] = lone?;
     }
     let mut end = words.len();
     while end > 0 {
@@ -286,6 +362,7 @@ fn choose(
 /// Breaks lines of at most these widths, and gives all of them the whole space.
 fn break_at<B: Brush>(layout: &mut Layout<B>, widths: &[f32], limit: f32) {
     let mut lines = layout.break_lines();
+    lines.hyphenate_whole_words();
     lines.state_mut().set_layout_max_advance(limit);
     for width in widths.iter().copied().chain(std::iter::repeat(limit)) {
         lines.state_mut().set_line_max_advance(width.min(limit));

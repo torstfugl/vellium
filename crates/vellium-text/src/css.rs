@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 //! Conversion functions from Stylo types to Parley types
-use std::borrow::Cow;
+use std::{borrow::Cow, sync::Arc};
 use vellium_types::NodeId;
 
 use style::values::computed::Length;
 
-use crate::TextBrush;
+use crate::{HyphenLanguage, Hyphenation, TextBrush};
 
 // Module of type aliases so we can refer to stylo types with nicer names
 pub(crate) mod stylo {
@@ -21,6 +21,7 @@ pub(crate) mod stylo {
     pub(crate) use style::values::computed::AlignmentBaseline;
     pub(crate) use style::values::computed::BaselineShift;
     pub(crate) use style::values::computed::FontKerning;
+    pub(crate) use style::values::computed::HyphenateCharacter;
     pub(crate) use style::values::computed::Hyphens;
     pub(crate) use style::values::computed::LineBreak;
     pub(crate) use style::values::computed::OverflowWrap;
@@ -40,6 +41,7 @@ pub(crate) mod stylo {
     pub(crate) use style::values::computed::font::GenericFontFamily;
     pub(crate) use style::values::computed::font::LineHeight;
     pub(crate) use style::values::computed::font::SingleFontFamily;
+    pub(crate) use style::values::generics::NumberOrAuto;
     pub(crate) use style::values::generics::box_::BaselineShiftKeyword;
     pub(crate) use style::values::generics::length::LengthOrNumber;
     pub(crate) use style::values::specified::TextAlignKeyword;
@@ -488,6 +490,28 @@ pub fn spacing(style: &stylo::ComputedValues) -> [f32; 2] {
     ]
 }
 
+/// How lines hyphenate the words of a text, unless only at soft hyphens.
+pub fn hyphenation(style: &stylo::ComputedValues) -> Option<Hyphenation> {
+    let text = style.get_inherited_text();
+    if text.hyphens != stylo::Hyphens::Auto {
+        return None;
+    }
+    let language = HyphenLanguage::of(&style.get_font()._x_lang.0)?;
+    let limits = &text.hyphenate_limit_chars;
+    let limits = [
+        &limits.total_word_length,
+        &limits.pre_hyphen_length,
+        &limits.post_hyphen_length,
+    ];
+    Some(Hyphenation::new(
+        language,
+        limits.map(|limit| match limit {
+            stylo::NumberOrAuto::Auto => None,
+            stylo::NumberOrAuto::Number(count) => Some(u16::try_from(*count).unwrap_or(u16::MAX)),
+        }),
+    ))
+}
+
 /// The size that text is shaped at. On Linux Chromium cuts it off to whole
 /// 64ths of a pixel, the unit of FreeType, which adds up over a line.
 fn shaped_size(font_size: f32) -> f32 {
@@ -585,6 +609,11 @@ pub fn style(
         tab_size,
         caps: caps(font_styles),
         soft_hyphens: itext_styles.hyphens != stylo::Hyphens::None,
+        hyphen: match &itext_styles.hyphenate_character {
+            stylo::HyphenateCharacter::Auto => None,
+            stylo::HyphenateCharacter::String(text) => Some(Arc::from(&**text)),
+        },
+        hyphenates: hyphenation(style).is_some(),
         overflow_wrap,
         word_break,
         line_break,
@@ -649,6 +678,8 @@ pub fn borrowed<'a>(
         tab_size: style.tab_size,
         caps: style.caps,
         soft_hyphens: style.soft_hyphens,
+        hyphen: style.hyphen.clone(),
+        hyphenates: style.hyphenates,
         collapsed_space: style.collapsed_space,
         has_underline: style.has_underline,
         underline_offset: style.underline_offset,

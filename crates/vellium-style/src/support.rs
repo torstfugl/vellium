@@ -275,8 +275,6 @@ pub const GAPS: &[Gap] = &[
         Values::Containing(&["url(", "gradient(", "image-set("]),
         Consumer::Layout,
     ),
-    // There are no dictionaries, so only soft hyphens show.
-    gap(&["hyphens"], Values::Keywords(&["auto"]), Consumer::Layout),
     gap(
         &["display"],
         Values::Containing(&["ruby"]),

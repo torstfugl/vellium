@@ -17,6 +17,7 @@ use crate::layout::spacing::{
 };
 use crate::layout::aligned::{in_group, place_groups};
 use crate::layout::style_metrics::{BoxMetrics, StyleMetrics, inline_box_placement};
+use crate::layout::hyphens::{Hyphens, WordPlace};
 use crate::layout::whitespace::{atom_hanging_advance, whitespace_hangs};
 use crate::layout::{
     BreakReason, Layout, LayoutData, LayoutItem, LayoutItemKind, LineData, LineItemData,
@@ -88,9 +89,8 @@ struct LineState {
     /// the line's hanging whitespace.
     num_word_separators: u32,
 
-    /// Vellium: the shaped cluster of the soft hyphen that the line ends with, with the glyph and
-    /// advance of the hyphen that shows if it wraps there.
-    hyphen: Option<(u32, (u32, f32))>,
+    /// Vellium: the hyphen that shows if the line wraps where it ends now.
+    hyphen: Option<LineHyphen>,
 
     /// Vellium: whether the line can wrap before the boxes right before the next text.
     opened: bool,
@@ -105,6 +105,14 @@ impl LineState {
         self.hyphen = None;
         self.opened = false;
     }
+}
+
+/// Vellium: the hyphen of a line that wraps in a word.
+#[derive(Clone, Copy, Debug)]
+struct LineHyphen {
+    /// The shaped cluster of the soft hyphen, if it is one.
+    soft: Option<u32>,
+    advance: f32,
 }
 
 /// The metrics of a line box.
@@ -799,9 +807,11 @@ impl BreakerState {
         self.line.num_word_separators += u32::from(is_word_separator);
         let first_cluster = atom.shaped_clusters()[0];
         if SPECIAL && first_cluster.is_soft_hyphen() {
-            let hyphen = data.shaped_text.runs()[self.run_idx].hyphen;
-            let start = atom.shaped_clusters_range().start;
-            self.line.hyphen = hyphen.map(|hyphen| (start, hyphen));
+            let hyphen = data.shaped_text.runs()[self.run_idx].hyphen.as_ref();
+            self.line.hyphen = hyphen.map(|hyphen| LineHyphen {
+                soft: Some(atom.shaped_clusters_range().start),
+                advance: hyphen.advance,
+            });
         } else if SPECIAL
             // An inline object without an opportunity before it is no more than an edge of a box.
             && (!first_cluster.is_inline_object()
@@ -857,27 +867,60 @@ impl BreakerState {
     /// Store the current iteration state so that we can revert to it if we later want to take
     /// the line breaking opportunity at this point.
     fn mark_line_break_opportunity(&mut self) {
-        self.prev_boundary = Some(PrevBoundaryState {
-            item_idx: self.item_idx,
-            run_idx: self.run_idx,
-            cluster_idx: self.cluster_idx,
-            state: self.line.clone(),
-            contributed_len: self.contributed.len(),
-            subtrees_len: self.subtrees.save(),
-        });
+        self.prev_boundary = Some(self.boundary());
     }
 
     /// Store the current iteration state so that we can revert to it if we later want to take
     /// an *emergency* line breaking opportunity at this point.
     fn mark_emergency_break_opportunity(&mut self) {
-        self.emergency_boundary = Some(PrevBoundaryState {
+        self.emergency_boundary = Some(self.boundary());
+    }
+
+    fn boundary(&mut self) -> PrevBoundaryState {
+        PrevBoundaryState {
             item_idx: self.item_idx,
             run_idx: self.run_idx,
             cluster_idx: self.cluster_idx,
             state: self.line.clone(),
             contributed_len: self.contributed.len(),
             subtrees_len: self.subtrees.save(),
-        });
+        }
+    }
+
+    /// Vellium: finds where the word can be hyphenated that has no room from the shaped cluster
+    /// `at` on. If there are places, this goes back to the start of the word, or to `start` if
+    /// that is later, to go through the word again with these.
+    fn hyphenate<B: Brush>(
+        &mut self,
+        data: &LayoutData<B>,
+        hyphens: &mut Hyphens,
+        start: Option<&PrevBoundaryState>,
+        at: u32,
+        whole_words: bool,
+    ) -> bool {
+        let before = self.prev_boundary.as_ref();
+        if before.is_some_and(|before| before.cluster_idx == at) {
+            return false;
+        }
+        let is_later = |start: &&PrevBoundaryState| {
+            before.is_none_or(|before| before.item_idx < start.item_idx)
+        };
+        let Some(from) = start.filter(is_later).or(before).cloned() else {
+            return false;
+        };
+        let word = match from.state.x == 0. {
+            _ if whole_words => WordPlace::Measured,
+            true => WordPlace::LineStart,
+            false => WordPlace::Line,
+        };
+        hyphens.find(data, from.cluster_idx, at, word);
+        if hyphens.places.is_empty() {
+            return false;
+        }
+        self.emergency_boundary
+            .take_if(|emergency| emergency.cluster_idx >= from.cluster_idx);
+        self.reset_to(from);
+        true
     }
 
     /// Revert boundary state to prev state
@@ -970,6 +1013,10 @@ pub struct BreakLines<'a, B: Brush> {
     tabs: Vec<(u32, f32)>,
     /// Vellium: the shaped clusters of the soft hyphens met on the current line.
     soft_hyphens: Vec<u32>,
+    /// Vellium: where the word can be hyphenated that a line has no room for.
+    hyphens: Hyphens,
+    /// Vellium: whether to hyphenate words as if they were on no line.
+    whole_words: bool,
 }
 
 impl<'a, B: Brush> BreakLines<'a, B> {
@@ -989,6 +1036,8 @@ impl<'a, B: Brush> BreakLines<'a, B> {
             done: false,
             tabs: Vec::new(),
             soft_hyphens: Vec::new(),
+            hyphens: Hyphens::default(),
+            whole_words: false,
         };
         this.reset_line();
         this
@@ -1028,14 +1077,17 @@ impl<'a, B: Brush> BreakLines<'a, B> {
         for cluster in self.soft_hyphens.drain(..) {
             self.layout.data.shaped_text.set_soft_hyphen(cluster, None);
         }
-        if reason == BreakReason::Regular
-            && let Some((cluster, hyphen)) = self.state.line.hyphen
-        {
-            self.layout
-                .data
-                .shaped_text
-                .set_soft_hyphen(cluster, Some(hyphen));
-            self.state.line.x += hyphen.1;
+        let hyphen = self.state.line.hyphen.filter(|_| reason == BreakReason::Regular);
+        if let Some(LineHyphen { soft, advance }) = hyphen {
+            if let Some(cluster) = soft {
+                let text = &mut self.layout.data.shaped_text;
+                let within = |run: &&parley_engine::ShapedRun| {
+                    run.shaped_clusters_range.contains(&cluster)
+                };
+                let shown = text.runs().iter().find(within).and_then(|run| run.hyphen.clone());
+                text.set_soft_hyphen(cluster, shown.as_deref());
+            }
+            self.state.line.x += advance;
         }
         commit_line(
             self.layout,
@@ -1123,6 +1175,12 @@ impl<'a, B: Brush> BreakLines<'a, B> {
         }
     }
 
+    /// Vellium: hyphenates words in the places that they have as a whole, and also the last one.
+    /// Lines of chosen widths can so break in all of these places.
+    pub fn hyphenate_whole_words(&mut self) {
+        self.whole_words = true;
+    }
+
     /// Reverts the to an externally saved state.
     pub fn revert_to(&mut self, state: BreakerState) {
         self.state = state;
@@ -1161,6 +1219,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
         let data = &self.layout.data;
         if data.shaped_text.is_special()
             || data.breaks_words
+            || data.hyphenator.is_some()
             || data.justify != TextJustify::Auto {
             self.break_next_of::<true>()
         } else {
@@ -1204,10 +1263,19 @@ impl<'a, B: Brush> BreakLines<'a, B> {
         // Vellium: Chromium has the room in whole 1/64 of a pixel, and what is no more
         // than another one too wide fits.
         let room = ((max_advance * 64.).floor() + 1.) / 64.;
+        let whole_words = self.whole_words;
+
+        // Vellium: words are hyphenated from here on, as the rest of one on the next line is a
+        // word of its own in Chromium.
+        if !self.whole_words {
+            self.hyphens.reset();
+        }
+        let hyphenates = SPECIAL && self.layout.data.hyphenator.is_some();
+        let start = hyphenates.then(|| self.state.boundary());
 
         // Iterate over remaining runs in the Layout
         let item_count = self.layout.data.items.len();
-        while self.state.item_idx < item_count {
+        'items: while self.state.item_idx < item_count {
             let item = &self.layout.data.items[self.state.item_idx];
 
             match item.kind {
@@ -1313,6 +1381,28 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                             OverflowWrap::Normal
                         };
 
+                        // Vellium: whether a hyphen has room here. One that has none leaves the line
+                        // to the opportunity before it, or to one between any letters.
+                        let hyphen_fits = |state: &BreakerState, hyphen: f32| {
+                            state.line.x + hyphen <= max_advance + 1. / 128.
+                                || state.prev_boundary.is_none()
+                                    && (whole_words || overflow_wrap == OverflowWrap::Normal)
+                        };
+                        let at = atom.shaped_clusters_range().start;
+                        // The hyphen is that of the text before it.
+                        // One at the start of the line is where the last one ended.
+                        let hyphen = if hyphenates
+                            && at > self.state.line.clusters.start
+                            && self.hyphens.is_at(at)
+                        {
+                            self.layout.data.hyphen_before(run_idx, at)
+                        } else {
+                            None
+                        };
+                        let hyphen = hyphen.filter(|&hyphen| {
+                            text_wrap_mode == TextWrapMode::Wrap && hyphen_fits(&self.state, hyphen)
+                        });
+
                         // Take mandatory line breaks before checking for line wrapping.
                         if is_newline {
                             if max_height_exceeded {
@@ -1332,16 +1422,20 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                                 max_advance,
                                 line_indent,
                             );
-                        } else if is_soft_wrap_opportunity && text_wrap_mode == TextWrapMode::Wrap {
+                        } else if let Some(advance) = hyphen {
+                            let soft = None;
+                            self.state.line.hyphen = Some(LineHyphen { soft, advance });
+                            self.state.mark_line_break_opportunity();
+                            self.state.line.hyphen = None;
+                        } else if is_soft_wrap_opportunity
+                            && text_wrap_mode == TextWrapMode::Wrap
+                            && (!SPECIAL
+                                || self.state.line.hyphen.is_none_or(|hyphen| {
+                                    hyphen_fits(&self.state, hyphen.advance)
+                                }))
+                        {
                             // We don't record boundaries when the advance is 0. As we do not want overflowing content to cause extra consecutive
                             // line breaks. We should accept the overflowing fragment in that scenario.
-                            //
-                            // Vellium: a hyphen that does not fit leaves the line to the opportunity
-                            // before it.
-                            let hyphen_fits = !SPECIAL || self.state.line.hyphen.is_none_or(|(_, hyphen)| {
-                                self.state.line.x + hyphen.1 <= room
-                                    || self.state.prev_boundary.is_none()
-                            });
                             //
                             // Vellium: a box before it can have taken the opportunity.
                             let opened = std::mem::take(&mut self.state.line.opened);
@@ -1354,7 +1448,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                                         .is_inline_object()
                             };
                             let has_before = self.state.line.x != 0.0 || is_after_box();
-                            if has_before && hyphen_fits && !opened {
+                            if has_before && !opened {
                                 self.state.mark_line_break_opportunity();
                                 // break_opportunity = true;
                             }
@@ -1364,6 +1458,9 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                         && text_wrap_mode == TextWrapMode::Wrap
                         // If we're at the start of the line, this particular atom will never fit, so it's not a valid emergency break opportunity.
                         && self.state.line.x != 0.0
+                        // Vellium: a soft hyphen without room stays between the letters around it.
+                        && !(SPECIAL
+                            && (first_cluster.is_soft_hyphen() || self.state.line.hyphen.is_some()))
                         {
                             self.state.mark_emergency_break_opportunity();
                         }
@@ -1435,6 +1532,19 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                                     &self.layout.data,
                                     is_separator,
                                 );
+                            }
+                            // Vellium: go through the word again if it can be hyphenated.
+                            else if hyphenates
+                                && at >= self.hyphens.end
+                                && self.state.hyphenate(
+                                    &self.layout.data,
+                                    &mut self.hyphens,
+                                    start.as_ref(),
+                                    at,
+                                    whole_words,
+                                )
+                            {
+                                continue 'items;
                             }
                             // Case: we have previously encountered a REGULAR line-breaking opportunity in the current line
                             //
@@ -1688,6 +1798,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                     bidi_level: run.bidi_level,
                     shaped_cluster_range: cluster..cluster,
                     text_range: text..text,
+                    is_hyphenated: false,
                 });
                 line.item_range = run_index..run_index + 1;
             }
@@ -1867,6 +1978,10 @@ fn commit_line<B: Brush>(
 
     let items_to_commit = &layout.data.items[state.items.clone()];
 
+    // Vellium: a soft hyphen is in the text itself.
+    let is_hyphenated = break_reason == BreakReason::Regular
+        && state.hyphen.is_some_and(|hyphen| hyphen.soft.is_none());
+
     // Compute first and last run index
     let is_text_run = |item: &LayoutItem| item.kind == LayoutItemKind::TextRun;
     let first_run_pos = items_to_commit.iter().position(is_text_run).unwrap_or(0);
@@ -1892,6 +2007,7 @@ fn commit_line<B: Brush>(
                     // These properties are ignored for inline boxes. So we just put a dummy value.
                     shaped_cluster_range: 0..0,
                     text_range: 0..0,
+                    is_hyphenated: false,
                 });
 
                 last_item_kind = item.kind;
@@ -1946,6 +2062,7 @@ fn commit_line<B: Brush>(
                     bidi_level: shaped_run.bidi_level,
                     shaped_cluster_range: cluster_range,
                     text_range: item_text_range,
+                    is_hyphenated: is_hyphenated && i == last_run_pos,
                 });
             }
         }
@@ -1984,7 +2101,9 @@ fn commit_line<B: Brush>(
         reorder_line_items(&mut lines.line_items[start_item_idx..end_item_idx]);
     }
 
+    let hyphen = state.hyphen.filter(|_| break_reason == BreakReason::Regular);
     lines.lines.push(LineData {
+        hyphen_advance: hyphen.map(|hyphen| hyphen.advance),
         item_range: start_item_idx..end_item_idx,
         text_range: text_start..text_end,
         max_advance,

@@ -39,7 +39,7 @@ const CSS: &str = "
     .mark::before { content: '\\2022  ' } .none { display: none }
     .row { display: flex; gap: 6px } .row > * { flex: 1 1 auto }
     .fit { width: fit-content } .grid { display: grid; grid-template-columns: auto 1fr }";
-const BLOCKS: [&str; 24] = [
+const BLOCKS: [&str; 28] = [
     "",
     "white-space: pre-wrap",
     "white-space: break-spaces",
@@ -61,6 +61,10 @@ const BLOCKS: [&str; 24] = [
     "overflow-wrap: anywhere; width: 40px",
     "overflow-wrap: normal; width: 70px",
     "width: min-content",
+    "hyphens: auto; width: 90px",
+    "hyphens: auto; width: min-content",
+    "hyphens: auto; text-align: justify; width: 50%",
+    "hyphens: auto; text-wrap: balance",
     "width: max-content",
     "float: left; padding: 3px 5%",
     "font: italic 300 12.5px/1.65 Inter; letter-spacing: .01em",
@@ -135,7 +139,7 @@ const WORDS: [&str; 44] = [
     "\n",
     "  ",
 ];
-const LANGUAGES: [&str; 5] = ["en", "ja", "ar", "tr", "zh-Hant"];
+const LANGUAGES: [&str; 6] = ["en", "ja", "ar", "tr", "zh-Hant", "nb"];
 
 fn words(random: &mut Random, most: usize) -> String {
     let mut text = String::new();
@@ -192,7 +196,7 @@ fn block(random: &mut Random, edits: &mut Edits, parent: u32) -> u32 {
         ""
     };
     let mut attributes = vec![("style", style)];
-    if random.below(12) == 0 {
+    if style.starts_with("hyphens") || random.below(12) == 0 {
         attributes.push(("lang", random.pick(&LANGUAGES)));
     }
     let node = edits.element(parent, "div", &attributes);

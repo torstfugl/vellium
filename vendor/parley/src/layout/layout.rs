@@ -5,6 +5,7 @@ use crate::IndentOptions;
 use crate::InlineBox;
 use crate::layout::AlignedGroup;
 use crate::layout::data::LayoutData;
+use crate::layout::hyphens::{Hyphenator, SharedHyphenator};
 use crate::layout::style_metrics::StyleMetrics;
 use crate::layout::{
     ContentWidths, SpanMetrics, Style, alignment::Alignment, alignment::AlignmentOptions,
@@ -287,6 +288,20 @@ impl<B: Brush> Layout<B> {
     /// must be set before breaking lines.
     pub fn set_aligned_groups(&mut self, groups: Arc<[AlignedGroup]>) {
         self.data.aligned_groups = groups;
+    }
+
+    /// Vellium: breaks the lines wherever they can wrap.
+    pub fn break_at_all_opportunities(&mut self) {
+        let mut lines = self.break_lines();
+        lines.hyphenate_whole_words();
+        lines.break_remaining(0.);
+    }
+
+    /// Vellium: sets what finds the places to hyphenate words at in the text that has a style with
+    /// [`TextStyle::hyphenates`](crate::TextStyle::hyphenates). Like the text-indent it must be set
+    /// before breaking lines.
+    pub fn set_hyphenator(&mut self, hyphenator: Option<Arc<dyn Hyphenator>>) {
+        self.data.hyphenator = hyphenator.map(SharedHyphenator);
     }
 
     /// Vellium: sets where justified lines get wider. Like the text-indent it must be set before

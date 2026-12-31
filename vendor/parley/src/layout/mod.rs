@@ -6,6 +6,7 @@
 mod aligned;
 mod alignment;
 mod cluster;
+mod hyphens;
 mod line;
 mod line_break;
 mod run;
@@ -29,6 +30,7 @@ pub use aligned::AlignedGroup;
 pub use alignment::{Alignment, AlignmentOptions};
 pub use cluster::{Affinity, Cluster, ClusterPath, ClusterSide};
 pub use data::BreakReason;
+pub use hyphens::{Hyphenator, WordPlace};
 pub use layout::Layout;
 pub use line::{GlyphRun, GlyphRunPlace, Line, LineMetrics, PositionedInlineBox, PositionedLayoutItem};
 pub use line_break::{

@@ -158,6 +158,9 @@ function cssSection(css, chromium) {
     "`saturate` or `hueRotate` in sRGB, and an even `feComponentTransfer` in sRGB. A box with any other filter",
     "stays as it is without one, and `CSS.supports()` cannot tell the two apart.",
     "",
+    "`hyphens: auto` hyphenates text in English and Norwegian (`en`, `nb`, `nn` and `no`, with any region), and no",
+    "other language. The characters of `hyphenate-character` come from the font of the text only.",
+    "",
   );
 
   for (const key of ["layout", "paint"]) {

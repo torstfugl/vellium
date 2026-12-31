@@ -23,6 +23,16 @@ The source is from the crates.io release at Parley commit
 - `line_break.rs`: a line that wraps at a soft hyphen shows a hyphen and has the
   room for it, and `data.rs` counts it in the content widths. Whoever overrides
   the opportunities reads `TextStyle::soft_hyphens`.
+- `layout/hyphens.rs` is new. A line that has no room for a word asks the `Hyphenator` of the
+  layout for the places in it, goes back to the start of the word and wraps at the last place
+  whose hyphen has room. The rest of a word is a word of its own on the next line, as in
+  Chromium. The content widths take the places of whole words, and
+  `BreakLines::hyphenate_whole_words` has lines take them too. No cluster has the hyphen: the
+  last item of the line says so, the glyph run ends with it, and `Run::hyphen_advance` and
+  `Line::hyphen_advance` give its width. A hyphen without room leaves a line to a break
+  between any letters where the text has those.
+- `TextStyle::hyphen` is the text of hyphens, and `TextStyle::hyphenates` says whether the
+  hyphenator of the layout has a say in the text.
 - `spacing.rs`: justified lines also get wider beside ideographs, kana and symbols,
   and `Layout::set_text_justify` changes where.
 - `shape/mod.rs`: an emoji takes the emoji font before the generic families, and

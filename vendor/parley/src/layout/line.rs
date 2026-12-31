@@ -136,6 +136,11 @@ impl<'a, B: Brush> Line<'a, B> {
         }
     }
 
+    /// Vellium: the advance of the hyphen of a line that wraps in a word.
+    pub fn hyphen_advance(&self) -> Option<f32> {
+        self.data.hyphen_advance
+    }
+
     /// Returns an iterator over the runs for the line.
     pub fn runs(&self) -> impl Iterator<Item = Run<'a, B>> + 'a + Clone + use<'a, B> {
         self.items_nonpositioned().filter_map(|item| item.run())
@@ -187,6 +192,7 @@ pub struct GlyphRunPlace {
     offset: f32,
     baseline: f32,
     advance: f32,
+    is_hyphenated: bool,
 }
 
 impl<'a, B: Brush> Line<'a, B> {
@@ -199,6 +205,7 @@ impl<'a, B: Brush> Line<'a, B> {
             offset: place.offset,
             baseline: place.baseline,
             advance: place.advance,
+            is_hyphenated: place.is_hyphenated,
         })
     }
 }
@@ -345,6 +352,8 @@ pub struct GlyphRun<'a, B: Brush> {
     offset: f32,
     baseline: f32,
     advance: f32,
+    /// Vellium: whether the hyphen of the run comes after its glyphs.
+    is_hyphenated: bool,
 }
 
 impl<'a, B: Brush> GlyphRun<'a, B> {
@@ -362,7 +371,14 @@ impl<'a, B: Brush> GlyphRun<'a, B> {
             offset: self.offset,
             baseline: self.baseline,
             advance: self.advance,
+            is_hyphenated: self.is_hyphenated,
         }
+    }
+
+    /// Vellium: the glyphs of the hyphen at the end of the run.
+    fn hyphen(&self) -> &'a [Glyph] {
+        let hyphen = self.run.shaped.hyphen.as_ref();
+        hyphen.filter(|_| self.is_hyphenated).map_or(&[], |hyphen| &hyphen.glyphs)
     }
 
     /// Returns the associated style.
@@ -405,13 +421,14 @@ impl<'a, B: Brush> GlyphRun<'a, B> {
 
     /// Vellium: gives `visit` each glyph as [`Self::positioned_glyphs`] does, with the range of
     /// the text that the cluster it belongs to has in [`Cluster::text_range`](crate::Cluster).
-    /// One walk finds both.
+    /// One walk finds both. The hyphen where a line wraps in a word goes with the letter before it.
     pub fn visit_glyphs(&self, mut visit: impl FnMut(Glyph, Range<usize>)) {
         let slice = self.run.full_slice().narrow(self.shaped_clusters.clone());
         let is_rtl = self.run.is_rtl();
         let spacing = self.run.line_spacing();
         let spacing = (!spacing.is_zero()).then_some(spacing);
         let mut offset = self.offset;
+        let mut last = 0..0;
         let mut atoms = if is_rtl { slice.atoms_end() } else { slice.atoms_start() };
         while let Some(atom) = if is_rtl { atoms.prev() } else { atoms.next() } {
             let clusters = atom.shaped_clusters();
@@ -442,12 +459,20 @@ impl<'a, B: Brush> GlyphRun<'a, B> {
                     visit(glyph, source.clone());
                 }
             }
+            last = source;
+        }
+        for &(mut glyph) in self.hyphen() {
+            glyph.x += offset;
+            glyph.y += self.baseline;
+            offset += glyph.advance;
+            visit(glyph, last.clone());
         }
     }
 
     /// Returns an iterator over the glyphs in the run.
     pub fn glyphs(&self) -> impl Iterator<Item = Glyph> + 'a + Clone + use<'a, B> {
-        self.run.glyphs_in(self.shaped_clusters.clone())
+        let glyphs = self.run.glyphs_in(self.shaped_clusters.clone());
+        glyphs.chain(self.hyphen().iter().copied())
     }
 
     /// Returns an iterator over the fully positioned glyphs in the run.
@@ -627,6 +652,14 @@ impl<'a, B: Brush> Iterator for GlyphRunIter<'a, B> {
                             glyph_count,
                             "The calculated shaped cluster range of this glyph run must hold exactly the number of glyphs we counted above."
                         );
+                        // Vellium: the hyphen comes after the last text of the item.
+                        let hyphen = run.shaped.hyphen.as_ref().filter(|_| {
+                            run.line_data.is_some_and(|item| {
+                                item.is_hyphenated
+                                    && item.shaped_cluster_range.end == shaped_clusters.end
+                            })
+                        });
+                        advance += hyphen.map_or(0., |hyphen| hyphen.advance);
                         let offset = self.offset;
                         self.offset += advance;
                         return Some(PositionedLayoutItem::GlyphRun(GlyphRun {
@@ -638,6 +671,7 @@ impl<'a, B: Brush> Iterator for GlyphRunIter<'a, B> {
                                 + self.line.data.metrics.offset,
                             baseline: self.line.style_baseline(style_index),
                             advance,
+                            is_hyphenated: hyphen.is_some(),
                         }));
                     }
                     // Any atoms left have no glyphs and thus nothing to yield.

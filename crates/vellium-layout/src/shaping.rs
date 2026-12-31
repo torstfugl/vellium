@@ -15,7 +15,7 @@ use parley::{
 };
 use rustc_hash::FxHashMap;
 use style::properties::ComputedValues;
-use vellium_text::{Fonts, Shapers, TextBrush};
+use vellium_text::{Fonts, Shapers, TextBrush, WordHyphens};
 use vellium_types::NodeId;
 
 use crate::{
@@ -111,6 +111,8 @@ pub(crate) struct ShapingStyle {
     pub direction: BaseDirection,
     /// Whether spaces and breaks are as in a field with a single line.
     pub single_line: bool,
+    /// Where words can be hyphenated, if they can.
+    pub hyphens: Option<Arc<WordHyphens>>,
 }
 
 /// What a paragraph is shaped from.
@@ -134,6 +136,7 @@ impl Paragraph {
             spans,
             direction,
             single_line,
+            hyphens,
         } = &self.style;
         let text = self.text.as_str();
         let styles = spans.iter().map(|span| (span.range.clone(), &*span.style));
@@ -162,7 +165,11 @@ impl Paragraph {
         for object in &self.boxes {
             builder.push_inline_box(object.clone());
         }
-        builder.build(text)
+        let mut layout = builder.build(text);
+        if let Some(hyphens) = hyphens {
+            layout.set_hyphenator(Some(Arc::clone(hyphens) as _));
+        }
+        layout
     }
 }
 

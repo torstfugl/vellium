@@ -144,7 +144,15 @@ impl<'a, B: Brush> Run<'a, B> {
     /// justification.
     pub fn advance(&self) -> f32 {
         let spacing = self.line_spacing();
-        spacing.slice_advance(self.line_slice())
+        // Vellium: the hyphen at its end counts too.
+        spacing.slice_advance(self.line_slice()) + self.hyphen_advance().unwrap_or(0.)
+    }
+
+    /// Vellium: the advance of the hyphen after the run, where its line wraps in a word without a
+    /// soft hyphen. No cluster has it.
+    pub fn hyphen_advance(&self) -> Option<f32> {
+        self.line_data.filter(|item| item.is_hyphenated)?;
+        Some(self.shaped.hyphen.as_ref()?.advance)
     }
 
     /// Returns the original text range for the run.

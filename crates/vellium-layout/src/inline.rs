@@ -12,7 +12,9 @@ use taffy::{
     LayoutBlockContainer, LayoutInput, LayoutOutput, LayoutPartialTree, OofCandidates, Rect,
     ResolveOrZero, RunMode, Size,
 };
-use vellium_text::{EditText, Fonts, TextBrush, TextPositions, WrapStyle};
+use vellium_text::{
+    EditText, Fonts, HyphenatedPart, TextBrush, TextPositions, WordHyphens, WrapStyle,
+};
 use vellium_types::{NodeId, fragment::TextRange};
 
 use rustc_hash::FxHashMap;
@@ -258,6 +260,8 @@ pub(crate) struct Inline {
     lookup: Option<Box<Lookup>>,
     single_line: bool,
     is_control: bool,
+    /// Whether some of the text hyphenates words.
+    hyphenates: bool,
     /// Whether other content of its block comes before it, so that its first
     /// line is not the block's.
     pub(crate) continues: bool,
@@ -373,7 +377,7 @@ pub(crate) fn break_text(
     layout: &mut TextLayout<TextBrush>,
     space: AvailableSpace,
     (open, end): (bool, Option<(usize, f32)>),
-    (wrap, most): (WrapStyle, usize),
+    (wrap, hyphen_cost, most): (WrapStyle, f64, usize),
     content: &mut Option<parley::ContentWidths>,
 ) -> f32 {
     let mut room_for_edges = f32::NEG_INFINITY;
@@ -409,7 +413,7 @@ pub(crate) fn break_text(
         }
         AvailableSpace::MaxContent => None,
     };
-    vellium_text::break_lines(layout, limit, wrap, most);
+    vellium_text::break_lines(layout, limit, wrap, hyphen_cost, most);
     room_for_edges
 }
 
@@ -612,6 +616,8 @@ struct LineVariant {
     text: Arc<String>,
     css: Css,
     segments: Rc<Vec<Segment>>,
+    /// The parts of the text that hyphenate words, which can be of other text nodes.
+    hyphenated: Box<[HyphenatedPart]>,
     single_line: bool,
     continues: bool,
     space: LineSpace,
@@ -678,6 +684,7 @@ impl LineCache {
             text: Arc::clone(&inline.text),
             css: css.clone(),
             segments: Rc::clone(&inline.segments),
+            hyphenated: inline.hyphenated_parts(),
             single_line: inline.single_line,
             continues: inline.continues,
             space,
@@ -718,6 +725,7 @@ impl LineVariant {
                     && a.letter == b.letter
                     && style::servo_arc::Arc::ptr_eq(&a.css, &b.css)
             })
+            && (!inline.hyphenates || self.hyphenated == inline.hyphenated_parts())
     }
 }
 
@@ -761,6 +769,7 @@ impl Inline {
             lookup: None,
             single_line,
             is_control,
+            hyphenates: false,
             continues: false,
             goes_on: false,
             wraps_after: Vec::new(),
@@ -1235,6 +1244,7 @@ impl Inline {
             return;
         }
         self.starts_segment = false;
+        self.hyphenates |= vellium_text::hyphenation(css).is_some();
         let segment = Segment {
             range: start..end,
             owner,
@@ -1253,11 +1263,38 @@ impl Inline {
                 segment.css = css;
             }
         }
+        let mut styles = self.segments.iter().map(|segment| &segment.css);
+        self.hyphenates = styles.any(|css| vellium_text::hyphenation(css).is_some());
         for Relative { mover, .. } in &mut self.relatives {
             if let Some(css) = style(mover.owner, false) {
                 mover.css = css;
             }
         }
+    }
+
+    /// The parts of the text that hyphenate words. Each is of one text node.
+    fn hyphenated_parts(&self) -> Box<[HyphenatedPart]> {
+        if !self.hyphenates {
+            return Box::default();
+        }
+        let nodes = self.sources.nodes().map(|(_, sources)| sources.start);
+        let starts = nodes.filter_map(|first| self.sources.get(first as usize));
+        let mut starts = starts.map(|source| source.byte as usize).peekable();
+        let mut parts = Vec::new();
+        for segment in &*self.segments {
+            let Range { mut start, end } = segment.range;
+            let hyphenation = vellium_text::hyphenation(&segment.css);
+            while start < end {
+                while starts.next_if(|&next| next <= start).is_some() {}
+                let next = starts.peek().map_or(end, |&next| next.min(end));
+                parts.extend(hyphenation.map(|hyphenation| HyphenatedPart {
+                    range: start..next,
+                    hyphenation,
+                }));
+                start = next;
+            }
+        }
+        parts.into()
     }
 
     /// The element whose style the first part of the text has.
@@ -1450,6 +1487,16 @@ impl Inline {
         };
         self.set_wraps_around(&mut spans, &root, css);
         let edges = self.objects.iter();
+        let edges: Vec<_> = edges
+            .filter_map(|object| Some((object.index, object.edge?)))
+            .collect();
+        let hyphens = self.hyphenates.then(|| {
+            Arc::new(WordHyphens {
+                text: Arc::clone(&self.text),
+                parts: self.hyphenated_parts(),
+                edges: edges.iter().map(|&(index, _)| index).collect(),
+            })
+        });
         Paragraph {
             text: Arc::clone(&self.text),
             style: ShapingStyle {
@@ -1460,10 +1507,9 @@ impl Inline {
                     *css.get_unicode_bidi(),
                 ),
                 single_line: self.single_line,
+                hyphens,
             },
-            edges: edges
-                .filter_map(|object| Some((object.index, object.edge?)))
-                .collect(),
+            edges,
             boxes,
         }
     }
@@ -2308,6 +2354,7 @@ impl BoxTree<'_> {
             AvailableSpace::Definite(_) if !inline.single_line => vellium_text::wrap_style(&css),
             _ => WrapStyle::Fill,
         };
+        let hyphen_cost = vellium_text::hyphen_cost(&css);
         // The lines that a box with a clamp shows of the text.
         let most = clamp
             .filter(|_| wrap != WrapStyle::Fill)
@@ -2453,8 +2500,13 @@ impl BoxTree<'_> {
                         && !inline.has_atomic()
                         && inline.starts_with_floats()
                         && let Some(limits) = beside::line_widths(&layout, around)
-                        && let Some(widths) =
-                            vellium_text::choose_widths(&mut layout, limits, wrap, most)
+                        && let Some(widths) = vellium_text::choose_widths(
+                            &mut layout,
+                            limits,
+                            wrap,
+                            hyphen_cost,
+                            most,
+                        )
                     {
                         around.undo_floats(&before);
                         let widths = &widths;
@@ -2469,7 +2521,7 @@ impl BoxTree<'_> {
                     &mut layout,
                     available.width,
                     (open, end),
-                    (wrap, most),
+                    (wrap, hyphen_cost, most),
                     &mut content,
                 );
                 Arc::new(layout)
@@ -2809,6 +2861,26 @@ impl BoxTree<'_> {
         if matches!(available.width, AvailableSpace::Definite(width) if measured_width > width) {
             // How far a box scrolls to text that sticks out of it.
             measured_width = in_64ths(measured_width);
+        }
+        if inline.hyphenates && open {
+            // The rest of a word can be too wide for its line, as it is hyphenated in
+            // other places than the whole word, and a word can be narrower than its start
+            // with a hyphen. The box goes by the measured widths.
+            let content = *content.get_or_insert_with(|| layout.calculate_content_widths());
+            let least = in_64ths(content.min).max(room_for_edges);
+            let most = match available.width {
+                AvailableSpace::Definite(width) => width.max(least),
+                AvailableSpace::MinContent => least,
+                AvailableSpace::MaxContent => f32::INFINITY,
+            };
+            if available.width == AvailableSpace::MinContent && least - measured_width > 1.0 / 32.0
+            {
+                measured_width = least;
+            } else if measured_width > most
+                && layout.lines().any(|line| line.hyphen_advance().is_some())
+            {
+                measured_width = most;
+            }
         }
         if let Some(width) = float_width {
             measured_width = width;

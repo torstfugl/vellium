@@ -114,6 +114,13 @@ impl ShapedClusterFlags {
         self
     }
 
+    /// With this many glyphs in the glyph array.
+    pub(crate) const fn with_glyphs(self, count: u8) -> Self {
+        let mut flags = self.with_own_glyph(false);
+        flags.0 |= count as u32;
+        flags
+    }
+
     /// With one glyph in the cluster itself, or none.
     #[inline(always)]
     pub(crate) const fn with_own_glyph(mut self, set: bool) -> Self {

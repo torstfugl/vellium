@@ -62,6 +62,8 @@ mod float_tests;
 mod grip_tests;
 #[path = "static_layout/highlights.rs"]
 mod highlight_tests;
+#[path = "static_layout/hyphens.rs"]
+mod hyphen_tests;
 #[path = "static_layout/images.rs"]
 mod image_tests;
 #[path = "static_layout/incremental.rs"]

@@ -399,7 +399,8 @@ in Gecko builds. The embedding layout engine does the rest.
 ## Hyphens in Servo builds
 
 In `properties/longhands.toml`, `hyphens` no longer needs a preference, which
-`hyphenate-character` and `hyphenate-limit-chars` have too.
+`hyphenate-character` and `hyphenate-limit-chars` have too. The embedding turns that,
+`layout.css.hyphens.enabled`, on.
 
 ## Parse the values of masks that Chromium takes in Servo builds
 

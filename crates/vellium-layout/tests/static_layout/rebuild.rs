@@ -843,7 +843,7 @@ const GRIDS: [Declaration; 69] = [
     ("font-size", "22px"),
 ];
 /// How lines break and where they go.
-const TEXTS: [Declaration; 51] = [
+const TEXTS: [Declaration; 58] = [
     ("text-wrap", "balance"),
     ("text-wrap", "pretty"),
     ("display", "-webkit-box"),
@@ -879,6 +879,13 @@ const TEXTS: [Declaration; 51] = [
     ("word-break", "break-all"),
     ("hyphens", "none"),
     ("hyphens", "manual"),
+    ("hyphens", "auto"),
+    ("hyphens", "auto"),
+    ("hyphens", "auto"),
+    ("hyphens", "auto"),
+    ("hyphenate-character", "'=='"),
+    ("hyphenate-limit-chars", "8 3 4"),
+    ("width", "min-content"),
     ("line-break", "loose"),
     ("text-justify", "inter-character"),
     ("text-justify", "none"),
@@ -956,6 +963,18 @@ const LINES: [Declaration; 57] = [
     ("text-indent", "12px"),
     ("position", "absolute"),
     ("float", "left"),
+];
+
+/// Words that are hyphenated in some languages.
+const LONG_WORDS: [&str; 8] = [
+    "international",
+    "(considerations)",
+    "typographical representation",
+    "Understanding",
+    "menneskerettigheter",
+    "kjøleskapsdør,",
+    "Østlandssendingen",
+    "“justification”",
 ];
 
 const LINE_TAGS: [&str; 12] = [
@@ -3015,6 +3034,10 @@ impl Author<'_> {
                 if self.texts && self.random.below(4) == 0 {
                     text = text.replace('o', "漢");
                 }
+                for _ in 0..if self.texts { self.random.below(4) } else { 0 } {
+                    let space = self.random.pick(&[" ", " ", ""]);
+                    text = format!("{text}{space}{}", self.random.pick(&LONG_WORDS));
+                }
                 text
             }
         }
@@ -3147,6 +3170,10 @@ impl Author<'_> {
         if self.random.below(3) != 0 {
             let classes = self.classes();
             self.push(Op::Attribute(name, "class", Some(classes)));
+        }
+        if self.texts && self.random.below(3) == 0 {
+            let language = self.random.pick(&["en", "en", "en-GB", "nb", "nn", "fi"]);
+            self.push(Op::Attribute(name, "lang", Some(language.into())));
         }
         let text = match tag {
             "style" => {
@@ -4133,6 +4160,8 @@ impl Author<'_> {
                     ("placeholder", "hint"),
                     ("dir", "rtl"),
                     ("lang", "ja"),
+                    ("lang", "en"),
+                    ("lang", "nb"),
                     ("dir", "auto"),
                     ("aria-label", "name"),
                     ("aria-labelledby", "i1"),
@@ -5667,4 +5696,30 @@ fn a_fieldset_has_its_new_width_when_its_legend_follows_that() {
         Op::Attribute(118, "class", Some("d".into())),
         Op::Frame(true, true),
     ]);
+}
+
+/// Lines that were kept give a box with hyphens the width that new lines do, also where
+/// an indent makes its text narrower than its letters.
+#[test]
+fn kept_lines_of_hyphenated_text_give_the_same_width() {
+    let boxes = vec![("hyphens", "auto"), ("display", "-webkit-box")];
+    let mut edits = vec![
+        Op::Rule(0, 4, "", ":has(> .c)".into(), vec![("text-indent", "-9px")]),
+        Op::Rule(1, 4, "", "p".into(), boxes),
+        Op::Element(101, "div"),
+        Op::Insert(5, 101, 0),
+        Op::Element(104, "p"),
+        Op::Attribute(104, "lang", Some("nn".into())),
+        Op::Insert(101, 104, 0),
+    ];
+    edits.extend(block(107, "p", 104, "a"));
+    edits.extend([
+        Op::Element(112, "div"),
+        Op::Attribute(112, "class", Some("c".into())),
+        Op::Insert(107, 112, 0),
+        Op::Frame(true, true),
+    ]);
+    edits.extend(block(128, "div", 112, "a\t\t漢rder\t\tkeeps"));
+    edits.push(Op::Frame(true, true));
+    check_edits(&edits);
 }

@@ -3,6 +3,7 @@
 
 use crate::inline_box::LayoutInlineBox;
 use crate::layout::AlignedGroup;
+use crate::layout::hyphens::{Hyphens, SharedHyphenator, WordPlace};
 use crate::layout::spacing::{Justification, Spacing};
 use crate::layout::style_metrics::{BoxMetrics, StyleMetrics, inline_box_placement};
 use crate::layout::whitespace::whitespace_hangs;
@@ -87,6 +88,8 @@ pub(crate) struct LineData {
     pub(crate) metrics: LineMetrics,
     /// The cause of the line break.
     pub(crate) break_reason: BreakReason,
+    /// Vellium: the advance of the hyphen that the line ends with.
+    pub(crate) hyphen_advance: Option<f32>,
     /// Maximum advance for the line.
     pub(crate) max_advance: f32,
     /// The number of justification opportunities on the line.
@@ -161,6 +164,8 @@ pub(crate) struct LineItemData {
     ///
     /// The bounds are atom-aligned.
     pub(crate) shaped_cluster_range: Range<u32>,
+    /// Vellium: whether the hyphen of the run follows its text.
+    pub(crate) is_hyphenated: bool,
 }
 
 impl LineItemData {
@@ -222,6 +227,8 @@ pub(crate) struct LayoutData<B: Brush> {
     pub(crate) justify: TextJustify,
     /// Vellium: whether some text can break between any letters.
     pub(crate) breaks_words: bool,
+    /// Vellium: finds where words can be hyphenated.
+    pub(crate) hyphenator: Option<SharedHyphenator>,
     /// Vellium: by id.
     pub(crate) aligned_groups: Arc<[AlignedGroup]>,
 
@@ -277,6 +284,7 @@ impl<B: Brush> Default for LayoutData<B> {
             tab_stops: TabStops::default(),
             justify: TextJustify::default(),
             breaks_words: false,
+            hyphenator: None,
             aligned_groups: Arc::default(),
         }
     }
@@ -297,6 +305,7 @@ impl<B: Brush> LayoutData<B> {
         self.tab_stops = TabStops::default();
         self.justify = TextJustify::default();
         self.breaks_words = false;
+        self.hyphenator = None;
         self.aligned_groups = Arc::default();
         self.styles = Arc::default();
         self.style_metrics = Arc::default();
@@ -472,6 +481,12 @@ struct ContentWidthsMeasurer {
 
     /// Vellium: the advance of the hyphen that a line shows if it wraps here.
     hyphen: f32,
+    /// Vellium: where the word that is measured can be hyphenated.
+    hyphens: Hyphens,
+    /// Vellium: the width before the piece of that word that is measured, and that of the widest
+    /// piece with a hyphen.
+    piece_start: f32,
+    widest_piece: f32,
 
     /// Indents for lines following a soft/hard wrap.
     soft_indent: f32,
@@ -496,6 +511,9 @@ impl ContentWidthsMeasurer {
             hard_indent: indent_options.indent_following_forced_line_break(indent_amount),
             line_has_content: false,
             hyphen: 0.,
+            hyphens: Hyphens::default(),
+            piece_start: 0.,
+            widest_piece: 0.,
         }
     }
 
@@ -545,29 +563,14 @@ impl ContentWidthsMeasurer {
                 LayoutItemKind::TextRun => {
                     let slice = layout_data.shaped_text.run_slice(item.index as u32);
                     let run_spacing = layout_data.runs[item.index].spacing;
-                    let hyphen = layout_data.shaped_text.runs()[item.index].hyphen;
-                    let hyphen = hyphen.map_or(0., |(_, advance)| advance);
                     let is_rtl = item.bidi_level.is_rtl();
-
-                    if run_spacing.is_zero() {
-                        self.measure_text_run::<B, false>(
-                            &layout_data.styles,
-                            slice,
-                            run_spacing,
-                            is_rtl,
-                            layout_data.tab_stops,
-                            hyphen,
-                        );
-                    } else {
-                        self.measure_text_run::<B, true>(
-                            &layout_data.styles,
-                            slice,
-                            run_spacing,
-                            is_rtl,
-                            layout_data.tab_stops,
-                            hyphen,
-                        );
-                    }
+                    let measure = match (run_spacing.is_zero(), layout_data.hyphenator.is_some()) {
+                        (true, false) => Self::measure_text_run::<B, false, false>,
+                        (false, false) => Self::measure_text_run::<B, true, false>,
+                        (true, true) => Self::measure_text_run::<B, false, true>,
+                        (false, true) => Self::measure_text_run::<B, true, true>,
+                    };
+                    measure(&mut self, layout_data, item.index, slice, run_spacing, is_rtl);
                 }
                 // Out-of-flow boxes take up no space.
                 LayoutItemKind::OutOfFlowBox => {}
@@ -603,17 +606,22 @@ impl ContentWidthsMeasurer {
     /// With `SPACED`, each atom's spacing gap is added to the cluster on its visual end, i.e., its
     /// logically last cluster for LTR and its logically first cluster for RTL. The gap then hangs
     /// with that cluster, as in `atom_hanging_advance`. Without `SPACED`, `spacing` is ignored.
+    ///
+    /// Vellium: `HYPHENATED` is whether to look for places to hyphenate words at.
     #[inline(always)]
-    fn measure_text_run<B: Brush, const SPACED: bool>(
+    fn measure_text_run<B: Brush, const SPACED: bool, const HYPHENATED: bool>(
         &mut self,
-        styles: &[Style<B>],
+        data: &LayoutData<B>,
+        run_idx: usize,
         slice: ShapedSlice<'_>,
         spacing: Spacing,
         is_rtl: bool,
-        tab_stops: TabStops,
-        hyphen: f32,
     ) {
+        let (styles, tab_stops) = (&data.styles, data.tab_stops);
+        let hyphen = data.shaped_text.runs()[run_idx].hyphen.as_ref();
+        let hyphen = hyphen.map_or(0., |hyphen| hyphen.advance);
         let clusters = slice.shaped_clusters();
+        let first = slice.shaped_clusters_range().start;
         // The cluster index at which nothing has been placed on the current line yet, if any.
         let mut empty_at = if self.line_has_content { usize::MAX } else { 0 };
 
@@ -636,6 +644,37 @@ impl ContentWidthsMeasurer {
                     && (cluster.is_soft_wrap_opportunity_before() || is_anywhere)
                 {
                     self.soft_break(i != empty_at);
+                }
+                if HYPHENATED && whitespace != Whitespace::Newline {
+                    let index = first + i as u32;
+                    if index >= self.hyphens.end {
+                        // A word that goes on in another part goes on after its widest piece in
+                        // Chromium.
+                        if !cluster.is_soft_wrap_opportunity_before() {
+                            self.running_min_width = self.running_min_width.max(self.widest_piece);
+                        }
+                        self.widest_piece = 0.;
+                        self.piece_start = self.running_min_width;
+                        // A word can only matter if it is wider than the widest one so far.
+                        let known = if SPACED {
+                            f32::NEG_INFINITY
+                        } else {
+                            let start = self.running_min_width.max(self.soft_indent).max(0.);
+                            self.min_width - start - hyphen - 1. / 64.
+                        };
+                        let word = WordPlace::Measured;
+                        self.hyphens.find_wider(data, index, index, word, known);
+                    }
+                    if prev_text_wrap_mode == TextWrapMode::Wrap
+                        && self.hyphens.is_at(index)
+                        && let Some(hyphen) = data.hyphen_before(run_idx, index)
+                    {
+                        self.hyphen = hyphen;
+                        let piece = self.running_min_width - self.piece_start + hyphen;
+                        self.widest_piece = self.widest_piece.max(piece);
+                        self.soft_break(i != empty_at);
+                        self.piece_start = self.running_min_width;
+                    }
                 }
                 self.hyphen = 0.;
                 // `Whitespace::Newline` are forced breaks. Note newlines have no advance.

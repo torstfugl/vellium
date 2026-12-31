@@ -1029,6 +1029,8 @@ mod tests {
                 features: &[],
                 variations: &[],
                 caps: Default::default(),
+                hyphen: None,
+                hyphenates: false,
             },
         }];
         shaper.shape_text(

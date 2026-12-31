@@ -36,8 +36,10 @@ A tab takes the glyph of a space, and `ShapedText::set_tab_advance` sets how far
 it reaches. `FontMetrics::space_advance` gives the advance of a space, which tab
 stops are placed by.
 
-A soft hyphen has no glyph until `ShapedText::set_soft_hyphen` shows the one in
-`ShapedRun::hyphen`. The rules for Chinese and Japanese in `analysis.rs` go to the
+A soft hyphen has no glyph until `ShapedText::set_soft_hyphen` shows those in
+`ShapedRun::hyphen`, which a run also has if `ShapeOptions::hyphenates` says that its words
+can be hyphenated. `ShapeOptions::hyphen` is the text of the hyphen. Its characters are not
+kerned, and come from the font of the run. The rules for Chinese and Japanese in `analysis.rs` go to the
 languages that Chromium has them for with `line-break: auto` and `loose`.
 
 `expandable.rs` has the characters that Chromium widens justified lines beside,

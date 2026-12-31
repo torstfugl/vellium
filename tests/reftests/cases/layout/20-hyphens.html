@@ -1,0 +1,35 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!-- reftest: {"width":480,"height":400,"dpr":1,"maxChannelDelta":32,"maxDiffRatio":0.004} -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Hyphens: where lines show them, their font, color and decoration</title>
+  <style>
+    html, body { margin: 0; overflow: hidden; background: #ffffff; }
+    body { font: 15px/20px "Liberation Sans"; color: #1e293b; }
+    p { float: left; box-sizing: border-box; width: 112px; height: 124px; margin: 4px; padding: 2px 4px; background: #e2e8f0; hyphens: auto; }
+    .justify { text-align: justify; }
+    .right { text-align: right; }
+    .rtl { direction: rtl; }
+    .styled span { color: #b91c1c; text-decoration: underline; font-size: 18px; background: #fde68a; }
+    .spaced { letter-spacing: 1.5px; }
+    .double { hyphenate-character: "=="; }
+    .mono { font-family: "Liberation Mono"; font-size: 13px; }
+    .wide { width: 232px; height: 64px; text-wrap: balance; }
+  </style>
+</head>
+<body>
+  <p>The international association considers representation again</p>
+  <p lang="nb">Menneskerettigheter og arbeidsgiveravgift i Østlandssendingen nå</p>
+  <p class="justify">An understanding of the international typographical associations of it</p>
+  <p class="right">An understanding of the international typographical associations of it</p>
+  <p class="rtl">An understanding of the international typographical associations of it</p>
+  <p class="styled">The <span>international association</span> of <span>considerations</span> and it</p>
+  <p class="spaced">An international association considers it</p>
+  <p class="double">An international asso&shy;ciation of representation in it</p>
+  <p class="mono">An international association of representation in it</p>
+  <p class="wide">An international association considers a representation again</p>
+  <p lang="fi">An international association of representation in it</p>
+</body>
+</html>

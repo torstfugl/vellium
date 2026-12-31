@@ -139,6 +139,9 @@ pub(crate) fn break_lines(
     let mut places = vec![None; floats.len()];
     let mut lines = layout.break_lines();
     lines.state_mut().set_layout_max_advance(f32::INFINITY);
+    if !text.widths.is_empty() {
+        lines.hyphenate_whole_words();
+    }
     let mut last = None;
     let mut ends = Vec::new();
     let mut breaks = 0;

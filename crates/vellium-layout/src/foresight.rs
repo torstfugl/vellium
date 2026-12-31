@@ -55,7 +55,8 @@ fn break_ahead(part: Vec<Paragraph>) -> Vec<Foreseen> {
         let Shaped { boxes, layout } = paragraph.shaped;
         let mut layout = Arc::unwrap_or_clone(layout);
         paragraph.setting.apply(&mut layout, &css, Some(width));
-        let wrap = (vellium_text::wrap_style(&css), usize::MAX);
+        let hyphen_cost = vellium_text::hyphen_cost(&css);
+        let wrap = (vellium_text::wrap_style(&css), hyphen_cost, usize::MAX);
         let space = AvailableSpace::Definite(width);
         break_text(&mut layout, space, (false, None), wrap, &mut None);
         Foreseen {

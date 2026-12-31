@@ -47,6 +47,10 @@ pub struct ShapeOptions<'a> {
     pub variations: &'a [FontVariation],
     /// Vellium: the small capitals to shape an item with.
     pub caps: Caps,
+    /// Vellium: the text of the hyphens in an item, if not what the font has for one.
+    pub hyphen: Option<&'a str>,
+    /// Vellium: whether lines can wrap at other places in words than soft hyphens.
+    pub hyphenates: bool,
 }
 
 /// The font instance to shape an item with.

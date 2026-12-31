@@ -9,14 +9,17 @@
 //! last one, and 18 bits for the list after it and 14 for the levels of the pattern
 //! that ends there.
 
-use std::{cell::RefCell, hash::BuildHasher};
+use std::{cell::RefCell, hash::BuildHasher, ops::Range, sync::Arc};
 
 use icu_properties::{
     CodePointMapData,
     props::{GeneralCategory, GeneralCategoryGroup},
 };
 
+use parley::{Hyphenator, WordPlace};
 use rustc_hash::FxBuildHasher;
+
+use crate::line_breaks::OBJECT;
 
 /// The longest word that Chromium hyphenates, in UTF-16 code units.
 const LONGEST: usize = 62;
@@ -266,6 +269,88 @@ impl Hyphenation {
                 places.push(start + offset);
             }
         }
+    }
+}
+
+/// A part of a paragraph that comes from one text node, with a style that hyphenates.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HyphenatedPart {
+    pub range: Range<usize>,
+    pub hyphenation: Hyphenation,
+}
+
+/// Where the words of a paragraph can be hyphenated.
+#[derive(Debug, PartialEq)]
+pub struct WordHyphens {
+    pub text: Arc<String>,
+    pub parts: Box<[HyphenatedPart]>,
+    /// Where the text has the character of an inline box that starts or ends.
+    pub edges: Box<[usize]>,
+}
+
+impl Hyphenator for WordHyphens {
+    /// Chromium hyphenates the text of each node by itself. On a line it takes the word
+    /// there to go on to its end, and where it measures words, to the end of the node. The
+    /// last word of a paragraph stays whole after other text of its node on a line.
+    fn hyphenate(&self, bytes: Range<usize>, word: WordPlace, places: &mut Vec<usize>) {
+        let on_line = word != WordPlace::Measured;
+        let is_last = || {
+            let rest = &self.text[bytes.end..];
+            let rest = rest.strip_prefix('\n').unwrap_or(rest);
+            rest.chars().all(|char| char == OBJECT)
+                && self.edges.partition_point(|&edge| edge < bytes.end)
+                    + rest.len() / OBJECT.len_utf8()
+                    == self.edges.len()
+        };
+        let first = self
+            .parts
+            .partition_point(|part| part.range.end <= bytes.start);
+        let parts = self.parts[first..].iter();
+        for HyphenatedPart { range, hyphenation } in
+            parts.take_while(|part| part.range.start < bytes.end)
+        {
+            let start = range.start.max(bytes.start);
+            if word == WordPlace::Line && start > range.start && is_last() {
+                continue;
+            }
+            let end = if on_line {
+                bytes.end
+            } else {
+                bytes.end.min(range.end)
+            };
+            let text = &self.text[start..end];
+            let before = places.len();
+            if text.contains(OBJECT) {
+                // An edge is not in the text of Chromium, and any other box ends a word.
+                let is_edge = |at: usize| self.edges.binary_search(&(start + at)).is_ok();
+                let chars = text.char_indices();
+                let chars = chars.filter(|&(at, char)| char != OBJECT || !is_edge(at));
+                let text: String = chars.map(|(_, char)| char).collect();
+                hyphenation.find(&text, places);
+            } else {
+                hyphenation.find(text, places);
+            }
+            // The node itself has no edges, so its places are those of the text.
+            let mut kept = before;
+            for index in before..places.len() {
+                let place = start + places[index];
+                if place < range.end {
+                    places[kept] = place;
+                    kept += 1;
+                }
+            }
+            places.truncate(kept);
+        }
+    }
+
+    fn part_end(&self, byte: usize) -> usize {
+        let after = self.parts.partition_point(|part| part.range.end <= byte);
+        self.parts
+            .get(after)
+            .map_or(self.text.len(), |part| match part.range.start {
+                start if start > byte => start,
+                _ => part.range.end,
+            })
     }
 }
 

@@ -1312,6 +1312,7 @@ pub(crate) fn enable_preferences() {
     stylo_static_prefs::set_pref!("layout.css.background-clip.text.enabled", true);
     // Paint draws masks over the group of the box.
     stylo_static_prefs::set_pref!("layout.css.masking.enabled", true);
+    stylo_static_prefs::set_pref!("layout.css.hyphens.enabled", true);
     // Paint clips to any path.
     stylo_static_prefs::set_pref!("layout.css.basic-shape-shape.enabled", true);
     // Text is painted in its fill color.

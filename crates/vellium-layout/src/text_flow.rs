@@ -446,6 +446,8 @@ struct Stop {
     rtl: bool,
     style: u16,
     kind: StopKind,
+    /// How wide the hyphen is that the line has after it.
+    hyphen: Option<f32>,
 }
 
 /// The stops of a paragraph's lines, each line worked out when it is first asked
@@ -545,8 +547,15 @@ impl Flow {
                     rtl: cluster.is_rtl(),
                     style: cluster.style_index(),
                     kind,
+                    hyphen: None,
                 });
                 x += advance;
+            }
+            if let Some(hyphen) = run.hyphen_advance() {
+                x += hyphen;
+                if let Some(last) = stops.last_mut() {
+                    last.hyphen = Some(hyphen);
+                }
             }
         }
         stops
@@ -581,7 +590,11 @@ impl Flow {
             let (mut top, mut bottom) = (metrics.block_min_coord, metrics.block_max_coord);
             let mut x = start;
             if let Some(stop) = last {
-                x = if rtl { stop.x.start } else { stop.x.end };
+                x = if rtl {
+                    stop.x.start
+                } else {
+                    stop.x.end + stop.hyphen.unwrap_or(0.0)
+                };
                 let (text, height) = vertical.of(stop);
                 (top, bottom) = (top.min(text), bottom.max(text + height));
             }
@@ -652,6 +665,13 @@ impl Flow {
                             stop.inside,
                         ));
                     }
+                }
+                // The hyphen has a box of its own, which goes with the letter before it.
+                if let Some(hyphen) = stop.hyphen
+                    && let Some((rect, _, _, inside)) = piece.take()
+                {
+                    push(inside, rect);
+                    push(inside, Rect::new(stop.x.end, top, hyphen, height));
                 }
             }
             if let Some((rect, _, _, inside)) = piece {

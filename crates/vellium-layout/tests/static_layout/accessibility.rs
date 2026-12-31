@@ -234,7 +234,7 @@ impl Page {
 /// A client's tree, and the nodes it was last given.
 pub(super) struct Client {
     pub ids: A11yNodeIds,
-    nodes: BTreeMap<ax::NodeId, ax::Node>,
+    pub nodes: BTreeMap<ax::NodeId, ax::Node>,
     root: ax::NodeId,
     focus: ax::NodeId,
     tree: Option<Tree>,

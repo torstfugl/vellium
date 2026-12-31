@@ -154,6 +154,8 @@ pub(crate) fn shape_text<'a, B: Brush>(
                         || style.font_variations != item_style.font_variations
                         || style.font_features != item_style.font_features
                         || style.caps != item_style.caps
+                        || style.hyphen != item_style.hyphen
+                        || style.hyphenates != item_style.hyphenates
                         || !nearly_eq(style.letter_spacing, item_style.letter_spacing)
                         || !nearly_eq(style.word_spacing, item_style.word_spacing);
                 }
@@ -177,6 +179,8 @@ pub(crate) fn shape_text<'a, B: Brush>(
                     features: &style_features[item_style_index as usize],
                     variations: rcx.variations(item_style.font_variations).unwrap_or(&[]),
                     caps: item_style.caps,
+                    hyphen: item_style.hyphen.as_deref(),
+                    hyphenates: item_style.hyphenates,
                 },
             })
         })

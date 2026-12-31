@@ -60,6 +60,8 @@
 //!             features: &[],
 //!             variations: &[],
 //!             caps: Default::default(),
+//!             hyphen: None,
+//!             hyphenates: false,
 //!         },
 //!      }],
 //!      select_font, // Selects fonts covering each cluster.
@@ -147,5 +149,5 @@ pub use analyzer::{AnalysisOptions, Analyzer, InlineObject, LineBreakConfig};
 pub use glyph::Glyph;
 pub use shape::caps::{Caps, CapsKind};
 pub use shape::atom::{Atom, Atoms, Grapheme, Graphemes, ShapedClusterGlyphs, ShapedSlice};
-pub use shape::shaped_text::{FontMetrics, ShapedRun, ShapedText};
+pub use shape::shaped_text::{FontMetrics, Hyphen, ShapedRun, ShapedText};
 pub use shape::shaper::{FontInstance, FontInstanceRef, FontSelector, ShapeOptions, Shaper};
