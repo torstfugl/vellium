@@ -634,7 +634,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
         if let Some(stack) = &self.tree[id].stack {
             // The segments' items keep their places in their groups, so only
             // the segments that changed are gone into.
-            for segment in stack.top.clone() {
+            let top = stack.top.clone();
+            for child in self.tree.split_children(id).0.to_vec() {
+                children.push(self.visit(child, around));
+            }
+            for segment in top {
                 children.push(self.visit_group(segment, around, fragment));
             }
             if *self.fragments.nodes[&fragment].children != *children {

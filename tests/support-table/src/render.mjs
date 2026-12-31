@@ -207,6 +207,7 @@ function cssSection(css, chromium) {
       [code(rule.name), rule.kept ? "kept" : "dropped", code(rule.example)])),
     "",
     "`@counter-style` styles the markers of lists only, as there are no other counters.",
+    "The `content` of `::marker` can be strings, quotes and `counter(list-item)`, but no images.",
     "",
     "`::first-letter` styles a letter right in its block or in the inline boxes there, and not one in a",
     "block inside. The background, border and shadow of a letter only show when it floats or has an",

@@ -21,15 +21,6 @@ use vellium_types::NodeId;
 
 use super::Document;
 
-/// The text of a list marker.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MarkerText {
-    pub text: String,
-    /// Whether the text ends where the content of the item begins. After others
-    /// comes the usual gap.
-    pub exact: bool,
-}
-
 /// What one counter style says, after `extends` is resolved.
 #[derive(Clone)]
 struct Style<'a> {
@@ -775,7 +766,7 @@ impl<'a> Styles<'a> {
         }
     }
 
-    fn marker(&self, style: &Style<'_>, value: i64) -> MarkerText {
+    fn write(&self, style: &Style<'_>, value: i64) -> String {
         let mut written = style.write(value);
         let mut fallback = style.fallback.clone();
         for _ in 0..DEEPEST {
@@ -786,18 +777,7 @@ impl<'a> Styles<'a> {
             written = next.write(value);
             fallback = next.fallback.map(|name| Cow::Owned(name.into_owned()));
         }
-        let written = written.unwrap_or_else(|| value.to_string());
-        let usual = style
-            .suffix
-            .strip_suffix(' ')
-            .filter(|_| style.suffix == ". ");
-        MarkerText {
-            text: [&*style.prefix, &written, usual.unwrap_or(&style.suffix)]
-                .concat()
-                // The spaces of a marker keep their width.
-                .replace(' ', "\u{a0}"),
-            exact: usual.is_none(),
-        }
+        written.unwrap_or_else(|| value.to_string())
     }
 }
 
@@ -805,9 +785,15 @@ impl<'a> Styles<'a> {
 pub(crate) type Rules = Vec<(Atom, Arc<Locked<CounterStyleRule>>)>;
 
 impl Document {
-    /// The text of a marker with a counter style that is not a bullet or a
-    /// string.
-    pub fn counter_text(&self, owner: NodeId, style: &CounterStyle, value: i32) -> MarkerText {
+    /// A number in a counter style that is not a bullet or a string, with the prefix and
+    /// the suffix that a marker has if `is_marker` is set.
+    pub fn counter_text(
+        &self,
+        owner: NodeId,
+        style: &CounterStyle,
+        value: i32,
+        is_marker: bool,
+    ) -> String {
         let guard = self.style_lock.read();
         let find = |name: &str| {
             let name = Atom::from(name);
@@ -841,7 +827,11 @@ impl Document {
             }
             CounterStyle::None | CounterStyle::String(_) => defined("decimal"),
         };
-        styles.marker(&style, value.into())
+        let written = styles.write(&style, value.into());
+        match is_marker {
+            true => [&*style.prefix, &written, &*style.suffix].concat(),
+            false => written,
+        }
     }
 
     /// Takes the counter styles of the document's style sheets. When they or

@@ -460,7 +460,8 @@ impl BoxTree<'_> {
     /// `known` is the last answer, if the same boxes still make a difference.
     fn reach_with_transforms(&self, id: Id, known: Option<Box<Reach>>) -> Option<Box<Reach>> {
         let node = &self[id];
-        let on_level = self.layout_children(id).iter().copied();
+        let marker = self.split_children(id).0.iter().filter(|_| node.has_marker);
+        let on_level = marker.chain(self.layout_children(id)).copied();
         let all = || {
             let in_flow = on_level.clone().filter(|&child| self.in_flow(child));
             in_flow.chain(self.placed_in(id))
@@ -548,8 +549,7 @@ impl BoxTree<'_> {
         if matches!(
             node.content,
             Content::InlineEdge(_) | Content::InlineMark(_)
-        ) || node.marker_outside
-        {
+        ) {
             return;
         }
         let shown = node.shown.filter(|_| sum.transforms);

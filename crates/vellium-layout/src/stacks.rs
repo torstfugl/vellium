@@ -14,7 +14,7 @@ use vellium_types::fragment::FragmentKind;
 
 use crate::{
     Id,
-    boxes::counts_items,
+    markers::has_number,
     reach::{FlowEnd, scrolls},
     splice,
     tree::{BoxTree, Content},
@@ -436,7 +436,7 @@ impl BoxTree<'_> {
         while let Some(parent) = self[id].parent {
             let new = self[id].escapes;
             if !fresh.contains(&parent) {
-                let counts = self[id].css.as_ref().is_some_and(counts_items);
+                let counts = has_number(&self[id]);
                 if let Some(stack) = &mut self[parent].stack {
                     stack.numbered |= counts;
                     stack.floats |= new.floats;
@@ -492,7 +492,8 @@ impl BoxTree<'_> {
             }
             return;
         }
-        if node.children.len() < ENTER || !enabled {
+        let items = self.split_children(id).1.len();
+        if items < ENTER || !enabled {
             if stacked {
                 self.flatten(id, StackFallback::FewChildren);
             }
@@ -511,10 +512,8 @@ impl BoxTree<'_> {
                 (!self.starts_solid(id)).then_some(StackFallback::CollapseCase)
             })
             .or_else(|| {
-                self[id]
-                    .children
-                    .iter()
-                    .find_map(|&child| child_fallback(self, child))
+                let mut items = self.split_children(id).1.iter();
+                items.find_map(|&child| child_fallback(self, child))
             });
         if let Some(reason) = reason {
             if stacked {
@@ -551,7 +550,7 @@ impl BoxTree<'_> {
         }
         // Segments built here may take the slots of removed items.
         let mut built = FxHashSet::default();
-        let mut items = self[id].children.clone();
+        let mut items = self.split_children(id).1.to_vec();
         let numbered = items
             .iter()
             .any(|&item| splice::holds_number(&self.boxes, item));
@@ -624,7 +623,7 @@ impl BoxTree<'_> {
 
     /// Whether the first item after floats at the start of a stack is solid.
     fn starts_solid(&self, stack: Id) -> bool {
-        let mut items = self[stack].children.iter().map(|&item| &self[item].escapes);
+        let mut items = (self.split_children(stack).1.iter()).map(|&item| &self[item].escapes);
         items
             .find(|item| !item.only_floats())
             .is_some_and(|item| item.solid)

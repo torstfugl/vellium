@@ -1,0 +1,46 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!-- reftest: {"width":480,"height":330,"dpr":1,"maxChannelDelta":32,"maxDiffRatio":0.002} -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Markers of lists: bullets, triangles, numbers and images</title>
+  <style>
+    html, body { margin: 0; overflow: hidden; background: #ffffff; }
+    body { font: 16px/22px "Liberation Sans"; }
+    ul { float: left; margin: 4px 0; padding: 0 0 0 34px; width: 26px; }
+    li { background: #e2e8f0; color: #1e3a8a; height: 22px; }
+    li:nth-child(1) { list-style-type: disc; }
+    li:nth-child(2) { list-style-type: circle; }
+    li:nth-child(3) { list-style-type: square; }
+    li:nth-child(4) { list-style-type: disclosure-open; }
+    li:nth-child(5) { list-style-type: disclosure-closed; }
+    li:nth-child(6) { list-style-image: linear-gradient(red, blue); }
+    .in { list-style-position: inside; }
+    .rtl { direction: rtl; padding: 0 34px 0 0; }
+    .small { font-size: 9px; }
+    .large { font-size: 33px; line-height: 40px; padding-left: 50px; }
+    .large li { height: 40px; }
+    .half { line-height: 22.5px; }
+    .half li { height: 22.5px; }
+    .styled li::marker { color: #f59e0b; font-size: 24px; }
+    .padded li { padding-left: 9px; }
+    .padded div { margin-left: 5px; background: #93c5fd; height: 22px; }
+    .numbers { list-style-type: decimal; width: 40px; }
+    .numbers li { list-style: inherit; }
+    .numbers li:nth-child(2)::marker { content: counter(list-item) ")"; color: #b91c1c; }
+  </style>
+</head>
+<body>
+  <ul><li></li><li></li><li></li><li></li><li></li><li></li></ul>
+  <ul class="in"><li></li><li></li><li></li><li></li><li></li><li></li></ul>
+  <ul class="rtl"><li></li><li></li><li></li><li></li><li></li><li></li></ul>
+  <ul class="rtl in"><li></li><li></li><li></li><li></li><li></li><li></li></ul>
+  <ul class="small"><li></li><li></li><li></li><li></li><li></li><li></li></ul>
+  <ul class="styled"><li></li><li></li><li></li><li></li><li></li><li></li></ul>
+  <ul class="half"><li></li><li></li><li></li><li></li><li></li><li></li></ul>
+  <ul class="large" style="clear:left"><li></li><li></li><li></li><li></li></ul>
+  <ul class="padded"><li><div></div></li><li><div></div></li><li><div style="display:flex"></div></li></ul>
+  <ul class="numbers"><li></li><li></li><li value="12"></li></ul>
+</body>
+</html>

@@ -115,8 +115,7 @@ pub(crate) fn texts_in<'a>(
         let fragment = &*paint.fragment;
         let style = &fragment.style;
         let placed = matches!(style.position, Position::Absolute | Position::Fixed)
-            || style.top_layer.is_some()
-            || style.symbol;
+            || style.top_layer.is_some();
         if placed
             || !fragment
                 .parent

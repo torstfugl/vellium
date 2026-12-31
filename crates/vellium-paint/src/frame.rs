@@ -942,7 +942,10 @@ fn build_hit_region(
         document: properties.document,
         target,
         props: paint.decoration,
-        shape: RoundedRect::new(fragment.border_box, fragment.style.radii),
+        shape: match &fragment.content {
+            FragmentContent::Marker(marker) => RoundedRect::new(marker.area, Default::default()),
+            _ => RoundedRect::new(fragment.border_box, fragment.style.radii),
+        },
         cursor: fragment.style.cursor,
         pointer_events: fragment.style.pointer_events,
         listeners: mirror.path_listeners(target),
@@ -1461,6 +1464,15 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
                         color: *color,
                     },
                 );
+            }
+            FragmentContent::Marker(marker) => {
+                if let Some((shape, rect)) = marker.bullet {
+                    let color = fragment.style.text_color;
+                    self.push(
+                        fragment.border_box,
+                        crate::bullet::primitive(shape, rect, color),
+                    );
+                }
             }
             FragmentContent::Text(runs) => {
                 for &shadow in fragment.style.text_shadows.iter().rev() {

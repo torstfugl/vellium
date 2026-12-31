@@ -129,7 +129,6 @@ pub(crate) struct BoxNode {
     pub claims: ContainingBlockClaims,
     /// A fixed box in the top layer, which only the viewport can contain.
     pub in_top_layer: bool,
-    pub marker_outside: bool,
     /// How far a table cell's layout moved its in-flow children down for
     /// `vertical-align` since they were last laid out.
     pub content_offset: f32,
@@ -140,8 +139,8 @@ pub(crate) struct BoxNode {
     pub in_inline: bool,
     /// Built again with a style that the box around it lays it out by.
     pub restyled: bool,
-    /// Whether the marker of a list item around it went to a line in here.
-    pub hangs_marker: bool,
+    /// Whether its first child is the marker of a list item, outside of the lines.
+    pub has_marker: bool,
     pub footing: Footing,
     /// The update that built this box or last kept it in a rebuilt parent.
     pub epoch: u32,
@@ -199,8 +198,8 @@ pub(crate) struct RareParts {
     /// The child with the last line shown, if there is more after that line or
     /// it is in a box where there is.
     pub last_shown: Option<Id>,
-    /// The text of a list item's marker.
-    pub label: Option<vellium_mirror::MarkerText>,
+    /// What the marker of a list item shows.
+    pub label: Option<crate::markers::Label>,
     /// The sizes it takes from its content or its container as limits.
     pub limits: Option<Limits>,
     /// The height that percentages in it go by while it is laid out, where its
@@ -330,6 +329,8 @@ pub(crate) enum Replacement {
     BrokenImage,
     EmptyImage,
     Svg,
+    /// The marker of a list item, and how far down its baseline is.
+    Marker(vellium_types::fragment::ListMarker, f32),
 }
 
 impl Boxes {
@@ -588,13 +589,18 @@ impl<'a> BoxTree<'a> {
     }
 
     /// The boxes Taffy lays out in `id`: its segments, or else its children
-    /// but the legend of a fieldset.
+    /// but the legend of a fieldset and the marker of a list item.
     pub fn layout_children(&self, id: Id) -> &[Id] {
+        let stack = self[id].stack.as_ref();
+        stack.map_or_else(|| self.split_children(id).1, |stack| &stack.top)
+    }
+
+    /// The legend of a fieldset or the marker of a list item, if `id` has one, and its other
+    /// children.
+    pub fn split_children(&self, id: Id) -> (&[Id], &[Id]) {
         let node = &self[id];
-        node.stack.as_ref().map_or(
-            &node.children[usize::from(node.legend.is_some())..],
-            |stack| &stack.top,
-        )
+        let apart = node.legend.is_some() || node.has_marker;
+        node.children.split_at(usize::from(apart))
     }
 
     /// The table around a cell, a row or a row group.
@@ -790,12 +796,11 @@ impl<'a> BoxTree<'a> {
             without_ratio: false,
             claims,
             in_top_layer: false,
-            marker_outside: false,
             content_offset: 0.0,
             anonymous: false,
             in_inline: false,
             restyled: false,
-            hangs_marker: false,
+            has_marker: false,
             footing: Footing::default(),
             epoch,
             built: epoch,

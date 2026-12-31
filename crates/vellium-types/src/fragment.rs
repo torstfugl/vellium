@@ -645,6 +645,29 @@ pub enum FragmentContent {
     Collapsed(Box<[CollapsedBorder]>),
     /// A fieldset, whose legend covers a part of the border at its top.
     Legend(LegendGap),
+    /// The marker of a list item without text.
+    Marker(ListMarker),
+}
+
+/// A marker with a bullet, or an image that is in its background. The rects are from its
+/// border box.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ListMarker {
+    /// Drawn in the color of the marker.
+    pub bullet: Option<(BulletShape, Rect)>,
+    /// Where the pointer finds it.
+    pub area: Rect,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BulletShape {
+    Disc,
+    Circle,
+    Square,
+    /// The triangles of a summary, by where they point.
+    Down,
+    Left,
+    Right,
 }
 
 /// What a legend covers of the border of its fieldset, from the border box.
@@ -1423,8 +1446,6 @@ pub struct ArtValues {
     /// Of text, that of `-webkit-text-fill-color`.
     pub color: PaintColor,
     pub text_stroke: Option<TextStroke>,
-    /// The box holds the symbol of a list item, such as a bullet.
-    pub symbol: bool,
     /// Alternative ink or rectangle fill for an unfocused system highlight.
     pub inactive_selection_color: Option<PaintColor>,
     pub accent_color: Option<PaintColor>,
@@ -1440,7 +1461,6 @@ impl Default for ArtValues {
         Self {
             color: PaintColor::BLACK,
             text_stroke: None,
-            symbol: false,
             inactive_selection_color: None,
             accent_color: None,
             background_color: PaintColor::TRANSPARENT,

@@ -364,8 +364,15 @@ impl Emitter<'_, '_> {
                     })
                 });
                 style.properties.in_inline = data.in_inline;
-                style.art.symbol = kind == FragmentKind::Marker
-                    && data.css.as_ref().is_some_and(crate::boxes::has_symbol);
+                // As in Chromium the pointer finds only the text of a marker on a line.
+                if kind == FragmentKind::Marker
+                    && matches!(data.content, Content::Container)
+                    && data
+                        .parent
+                        .is_some_and(|around| !self.tree[around].has_marker)
+                {
+                    style.interaction.pointer_events = PointerEvents::None;
+                }
                 if data
                     .anchored
                     .as_ref()
@@ -477,6 +484,7 @@ impl Emitter<'_, '_> {
                         Replacement::Svg => {
                             FragmentContent::Svg(drawing.expect("the drawing of an SVG"))
                         }
+                        Replacement::Marker(marker, _) => FragmentContent::Marker(*marker),
                         Replacement::IFrame | Replacement::EmptyImage => FragmentContent::None,
                     },
                     Content::Part(part)

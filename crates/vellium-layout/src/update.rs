@@ -818,16 +818,12 @@ impl<'c> Dirty<'_, 'c> {
             }
             if let Some(&id) = self.principals.get(&node) {
                 self.units.insert(node);
-                // A table resolves its cells' sizes, a fieldset's legend
-                // depends on the elements beside it, and a list item puts
-                // its marker in the block it begins with.
+                // A table resolves its cells' sizes, and a fieldset's legend
+                // depends on the elements beside it.
                 let parent = self.boxes[id].parent;
                 let in_table =
                     parent.is_some_and(|parent| self.boxes[parent].content.holds_cells());
-                if !in_table
-                    && !self.boxes[id].hangs_marker
-                    && self.document.html_element(node) != Some("legend")
-                {
+                if !in_table && self.document.html_element(node) != Some("legend") {
                     return;
                 }
             }
@@ -871,15 +867,6 @@ fn takes_styles(boxes: &Boxes, id: Id) -> bool {
     plain
         && !node.anonymous
         && !shares_borders()
-        // Its marker can be on a line further in.
-        && (node.label.is_none()
-            || holds(id, &|child| {
-                matches!(child.content, Content::Inline(_))
-                    && child.children.iter().any(|&inner| {
-                        boxes[inner].kind == FragmentKind::Marker
-                            && boxes[inner].owner == node.owner
-                    })
-            }))
         // The styles of anonymous boxes are made from the one around them.
         && !holds(id, &|child| child.anonymous)
         && !lines.any(|id| is_line(&id) && holds(id, &|child| child.anonymous))
@@ -1208,7 +1195,7 @@ impl Update<'_> {
                 self.cascade
                     .first_letter_style(self.document, owner, around.unwrap_or(owner))
             }
-            FragmentKind::Marker => self.document.computed_style(owner),
+            FragmentKind::Marker => self.cascade.marker_style(self.document, owner),
             _ if matches!(
                 node.content,
                 Content::InlineEdge(_) | Content::InlineMark(_)

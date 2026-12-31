@@ -79,7 +79,9 @@ impl Builder<'_, '_> {
         }
         let is_in_flow = |&child: &Id| {
             let style = &self.tree[child].style;
-            !style.position.is_out_of_flow() && !style.float.is_floated()
+            !style.position.is_out_of_flow()
+                && !style.float.is_floated()
+                && self.tree[child].kind != FragmentKind::Marker
         };
         if self.tree[parent].children.iter().any(is_in_flow) {
             return;

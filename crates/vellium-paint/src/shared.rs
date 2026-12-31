@@ -773,7 +773,6 @@ fn style(fragment: &css::Fragment, border: Rect, active: bool, dpr: f64) -> inpu
         }),
         shadows: art.box_shadows.iter().copied().map(shadow).collect(),
         text_color: color(selection_color(art, art.color, active)),
-        symbol: art.symbol,
         text_stroke: art.text_stroke.map(|stroke| input::TextStroke {
             width: stroke.width,
             color: color(stroke.color),
@@ -948,6 +947,16 @@ fn content(
         css::FragmentContent::None => input::FragmentContent::None,
         css::FragmentContent::Late => input::FragmentContent::Late,
         css::FragmentContent::Legend(gap) => input::FragmentContent::Legend(*gap),
+        css::FragmentContent::Marker(marker) => {
+            let on_page = |rect: Rect| Rect {
+                origin: border.origin.offset(rect.origin),
+                size: rect.size,
+            };
+            input::FragmentContent::Marker(css::ListMarker {
+                bullet: marker.bullet.map(|(shape, rect)| (shape, on_page(rect))),
+                area: on_page(marker.area),
+            })
+        }
         css::FragmentContent::Collapsed(borders) => {
             let start = border.origin;
             let borders = borders.iter().map(|border| {

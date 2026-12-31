@@ -445,6 +445,7 @@ fn redraws_alone(paint: &PaintFragment, new: &Fragment) -> bool {
                 | FragmentContent::Cells(_)
                 | FragmentContent::Collapsed(_)
                 | FragmentContent::EditingRect(_)
+                | FragmentContent::Marker(_)
                 | FragmentContent::Text(_)
         )
     };

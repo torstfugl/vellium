@@ -84,7 +84,10 @@ struct Generated {
     before: String,
     after: String,
     /// The marker style of a list item.
-    marker: Option<style::values::computed::ListStyleType>,
+    marker: Option<(
+        style::values::computed::ListStyleType,
+        Option<style::values::computed::counters::Content>,
+    )>,
 }
 
 impl ProjectionCache {
@@ -152,7 +155,11 @@ impl ProjectionCache {
             marker: css
                 .as_ref()
                 .filter(|s| s.get_display().is_list_item())
-                .map(|s| s.get_list_style_type().clone()),
+                .map(|s| {
+                    let marker = doc.pseudo_style(id, PseudoElement::Marker);
+                    let content = marker.map(|marker| marker.get_content().clone());
+                    (s.get_list_style_type().clone(), content)
+                }),
         };
         let nothing =
             generated.before.is_empty() && generated.after.is_empty() && generated.marker.is_none();

@@ -13,8 +13,9 @@ use vellium_types::{NodeId, fragment::FragmentKind};
 
 use crate::{
     Id,
-    boxes::{Principals, counts_items},
+    boxes::Principals,
     inline,
+    markers::{counts_items, has_number},
     tree::{Boxes, Content},
 };
 use rustc_hash::FxHashSet;
@@ -78,10 +79,12 @@ pub(crate) struct Splice {
 /// Whether an item, or one on a line of text among the items, has a marker that
 /// counts the items before it.
 pub(crate) fn holds_number(boxes: &Boxes, item: Id) -> bool {
-    let counts = |id: Id| boxes[id].css.as_ref().is_some_and(counts_items);
     match boxes[item].content {
-        Content::Inline(_) => boxes[item].children.iter().any(|&id| counts(id)),
-        _ => counts(item),
+        Content::Inline(_) => boxes[item]
+            .children
+            .iter()
+            .any(|&id| has_number(&boxes[id])),
+        _ => has_number(&boxes[item]),
     }
 }
 
@@ -115,8 +118,7 @@ pub(crate) fn plan(
     let Some(css) = &node.css else {
         return Err(SpliceFallback::ParentKind);
     };
-    if node.hangs_marker
-        || !matches!(node.content, Content::Container)
+    if !matches!(node.content, Content::Container)
         || css.get_display().is_list_item()
         || document.shadow_root(parent).is_some()
         || document.is_slot(parent)
@@ -244,10 +246,7 @@ pub(crate) fn plan(
         for &child in children.iter().filter(near) {
             if new.contains(&child) {
                 if makes_item(child) {
-                    if document
-                        .computed_style(child)
-                        .is_some_and(|css| counts_items(&css))
-                    {
+                    if counts_items(document, child) {
                         return Err(SpliceFallback::Numbered);
                     }
                     elements.push(child);
@@ -301,10 +300,7 @@ pub(crate) fn plan(
             if new.contains(&node) {
                 seen.insert(node);
                 if makes_item(node) {
-                    if document
-                        .computed_style(node)
-                        .is_some_and(|css| counts_items(&css))
-                    {
+                    if counts_items(document, node) {
                         return Err(SpliceFallback::Numbered);
                     }
                     elements.push(node);

@@ -6,6 +6,7 @@ pub mod display_items;
 mod aligned;
 mod animation;
 mod border_image;
+mod bullet;
 mod counts;
 mod damage;
 mod debug_overlay;

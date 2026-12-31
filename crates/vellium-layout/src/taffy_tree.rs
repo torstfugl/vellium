@@ -355,10 +355,16 @@ impl BoxTree<'_> {
             return self
                 .compute_fieldset(id, input, |tree, input| tree.compute_box(id, input, None));
         }
+        if self[id].has_marker
+            && self[id].style.display != Display::None
+            && input.run_mode != taffy::RunMode::PerformHiddenLayout
+        {
+            return self.compute_marked(id, input, block);
+        }
         self.compute_box(id, input, block)
     }
 
-    fn compute_box(
+    pub(crate) fn compute_box(
         &mut self,
         id: Id,
         mut input: LayoutInput,
@@ -429,6 +435,12 @@ impl BoxTree<'_> {
             Content::Replaced(replaced) => {
                 let (intrinsic, replacement) = &**replaced;
                 let intrinsic = *intrinsic;
+                let marker = match replacement {
+                    crate::tree::Replacement::Marker(marker, baseline) => {
+                        Some((marker.area, *baseline))
+                    }
+                    _ => None,
+                };
                 let has_only_svg_ratio = matches!(replacement, crate::tree::Replacement::Svg)
                     && intrinsic.width.is_none()
                     && intrinsic.height.is_none()
@@ -478,6 +490,18 @@ impl BoxTree<'_> {
                 );
                 // The content is as large as its box, whatever its own size.
                 output.scrollable_overflow_rect = taffy::ScrollableOverflow::ZERO;
+                if let Some((area, baseline)) = marker {
+                    output.baselines.first = Some(baseline);
+                    output.scrollable_overflow_rect = taffy::ScrollableOverflow::new(
+                        Rect {
+                            left: 0.0,
+                            right: area.max_x(),
+                            top: area.origin.y.min(0.0),
+                            bottom: area.max_y().max(0.0),
+                        },
+                        taffy::Point { x: false, y: false },
+                    );
+                }
                 output
             }
             Content::Control(_) => crate::controls::compute(tree, id, input),
@@ -501,6 +525,9 @@ impl BoxTree<'_> {
                 tree.measure_scrolled(id, input.parent_size.width, &mut output);
             }
             tree.add_legend(id, &mut output);
+            if tree[id].has_marker {
+                tree.place_marker(id, &input, &mut output);
+            }
             tree.reach_moved_children(id, input.parent_size.width, &mut output);
             taffy::compute_oof_layout(tree, id, &mut output);
             if matches!(display, Display::Block | Display::FlowRoot)
@@ -511,7 +538,7 @@ impl BoxTree<'_> {
                 let end = tree.clamp.and_then(|clamp| clamp.end);
                 let mut children = children.iter().rev().peekable();
                 while end.is_some() && children.next_if(|&&child| Some(child) != end).is_some() {}
-                output.baselines.last = children.find_map(|&child| {
+                let last = children.find_map(|&child| {
                     let child = &tree[child];
                     // Like Chromium, a table gives no baseline to the
                     // block around it, so an inline-block keeps the
@@ -534,6 +561,8 @@ impl BoxTree<'_> {
                         .inline_block_baseline(child.baselines)
                         .map(|baseline| child.layout.location.y + baseline)
                 });
+                // A list item without lines has that of its marker.
+                output.baselines.last = last.or(output.baselines.last);
             }
             tree[id].baselines = output.baselines;
             tree[id].open_height =

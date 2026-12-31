@@ -727,6 +727,11 @@ impl<'a> Cascade<'a> {
         document.first_letter_style(block, around, &self.stylist)
     }
 
+    /// The style of the marker of a list item.
+    pub fn marker_style(&self, document: &Document, item: NodeId) -> Option<Arc<ComputedValues>> {
+        document.marker_style(item, &self.stylist)
+    }
+
     /// The styles that `position-try-fallbacks` gives a box in place of its own.
     pub fn position_fallbacks(
         &self,

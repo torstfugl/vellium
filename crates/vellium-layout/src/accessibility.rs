@@ -427,15 +427,15 @@ fn marker_text(
     ordinals: &mut HashMap<NodeId, HashMap<NodeId, i32>>,
 ) -> Option<String> {
     let css = document.computed_style(owner)?;
-    let label = crate::boxes::marker_label(document, owner, &css, || {
+    let label = crate::markers::label(document, owner, &css, || {
         let list = document.parent(owner)?;
         ordinals
             .entry(list)
-            .or_insert_with(|| crate::boxes::ordinals(document, list))
+            .or_insert_with(|| crate::markers::ordinals(document, list))
             .get(&owner)
             .copied()
     })?;
-    Some(label.text)
+    Some(label.text().into())
 }
 
 /// Gives the nodes of a tree their places and their text, or those of a part

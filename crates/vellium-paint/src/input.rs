@@ -85,6 +85,8 @@ pub enum FragmentContent {
     Svg(Arc<[SvgItem]>),
     /// The collapsed borders of a table, each as one side of a rectangle.
     Collapsed(Box<[(Rect, [BorderSide; 4])]>),
+    /// The marker of a list item, with its rects on the page.
+    Marker(vellium_types::fragment::ListMarker),
     /// A fieldset with a legend on its border.
     Legend(vellium_types::fragment::LegendGap),
     /// The cells of a table row or row group.
@@ -215,8 +217,6 @@ pub struct PaintValues {
     pub shadows: Box<[Shadow]>,
     pub text_color: PaintColor,
     pub text_stroke: Option<TextStroke>,
-    /// The box holds the symbol of a list item.
-    pub symbol: bool,
     pub text_shadows: Box<[Shadow]>,
     pub image_sampling: SamplingMode,
     pub object_fit: ObjectFit,
@@ -278,7 +278,6 @@ impl Default for PaintValues {
             shadows: Box::new([]),
             text_color: PaintColor::srgb([0.0, 0.0, 0.0, 1.0]),
             text_stroke: None,
-            symbol: false,
             text_shadows: Box::new([]),
             image_sampling: SamplingMode::Linear,
             object_fit: ObjectFit::Fill,

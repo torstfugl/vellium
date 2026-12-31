@@ -20,6 +20,7 @@ mod html_fragment;
 mod image_loads;
 mod image_scale;
 mod late;
+mod markers;
 mod query;
 mod reach;
 mod relative;

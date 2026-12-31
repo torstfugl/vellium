@@ -618,6 +618,56 @@ const LIMITS: [Declaration; 64] = [
 ];
 
 /// What rules for `::first-letter` have.
+/// What makes the markers of lists.
+const LISTS: [Declaration; 34] = [
+    ("display", "list-item"),
+    ("display", "list-item"),
+    ("display", "block"),
+    ("display", "flex"),
+    ("list-style-type", "disc"),
+    ("list-style-type", "circle"),
+    ("list-style-type", "square"),
+    ("list-style-type", "disclosure-open"),
+    ("list-style-type", "disclosure-closed"),
+    ("list-style-type", "decimal"),
+    ("list-style-type", "upper-roman"),
+    ("list-style-type", "'- '"),
+    ("list-style-type", "none"),
+    ("list-style-image", "linear-gradient(red, blue)"),
+    ("list-style-image", "none"),
+    ("list-style-position", "inside"),
+    ("list-style-position", "outside"),
+    ("font-size", "9px"),
+    ("font-size", "31px"),
+    ("line-height", "1"),
+    ("line-height", "37px"),
+    ("letter-spacing", "3px"),
+    ("text-transform", "uppercase"),
+    ("text-indent", "14px"),
+    ("direction", "rtl"),
+    ("color", "red"),
+    ("height", "13px"),
+    ("max-height", "26px"),
+    ("overflow", "auto"),
+    ("overflow", "visible"),
+    ("float", "left"),
+    ("float", "none"),
+    ("margin", "0"),
+    ("padding", "3px"),
+];
+
+/// What a rule for the markers has besides those.
+const MARKER_CONTENTS: [&str; 6] = [
+    "'xy '",
+    "''",
+    "none",
+    "normal",
+    "counter(list-item) ') '",
+    "counter(list-item, upper-roman)",
+];
+
+const LIST_TAGS: [&str; 10] = ["li", "li", "li", "li", "ul", "ol", "ol", "div", "p", "span"];
+
 const LETTERS: [Declaration; 26] = [
     ("initial-letter", "2"),
     ("initial-letter", "3"),
@@ -2642,6 +2692,8 @@ struct Author<'a> {
     floats: bool,
     /// Whether most styles are those of grids in each other.
     grids: bool,
+    /// Whether the page is full of lists.
+    lists: bool,
     /// Whether many rules are for first letters.
     letters: bool,
     /// Whether most styles are those of `LIMITS`.
@@ -2668,6 +2720,7 @@ enum Most {
     Grids,
     Letters,
     Limits,
+    Lists,
     Texts,
     TopLayer,
     Lines,
@@ -2779,6 +2832,8 @@ impl Author<'_> {
             self.random.pick(&LIMITS)
         } else if self.letters && self.random.below(3) != 0 {
             self.random.pick(&LETTERS)
+        } else if self.lists && self.random.below(3) != 0 {
+            self.random.pick(&LISTS)
         } else if self.anchors && self.random.below(3) != 0 {
             self.random.pick(&ANCHORS)
         } else if self.texts && self.random.below(3) != 0 {
@@ -2808,6 +2863,11 @@ impl Author<'_> {
         let mut declarations = self.declarations();
         if self.letters && self.random.below(3) != 0 {
             selector += "::first-letter";
+        } else if self.lists && self.random.below(3) == 0 {
+            selector += "::marker";
+            if self.random.below(2) == 0 {
+                declarations.push(("content", self.random.pick(&MARKER_CONTENTS)));
+            }
         } else if self.random.below(5) == 0 {
             let pseudo = self.random.pick(&PSEUDOS);
             selector += pseudo;
@@ -2834,6 +2894,8 @@ impl Author<'_> {
             self.random.pick(&MIXED_TAGS)
         } else if self.texts && self.random.below(2) == 0 {
             self.random.pick(&TEXT_TAGS)
+        } else if self.lists && self.random.below(4) != 0 {
+            self.random.pick(&LIST_TAGS)
         } else if self.lines && self.random.below(4) != 0 {
             self.random.pick(&LINE_TAGS)
         } else {
@@ -3444,6 +3506,7 @@ fn write(pack: &Pack, seed: u64, most: Most) -> Vec<Op> {
         grids: most == Most::Grids,
         limits: most == Most::Limits,
         letters: most == Most::Letters,
+        lists: most == Most::Lists,
         texts: matches!(most, Most::Texts | Most::Joined),
         top_layer: most == Most::TopLayer,
         lines: most == Most::Lines,
@@ -3666,6 +3729,11 @@ fn limit_edits_give_what_a_new_document_gives() {
 #[test]
 fn first_letter_edits_give_what_a_new_document_gives() {
     run_seeds("VELLIUM_LETTER_SEEDS", "0..6", Most::Letters, false);
+}
+
+#[test]
+fn list_edits_give_what_a_new_document_gives() {
+    run_seeds("VELLIUM_LIST_SEEDS", "0..6", Most::Lists, false);
 }
 
 #[test]

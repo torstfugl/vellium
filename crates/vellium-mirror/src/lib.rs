@@ -36,7 +36,6 @@ pub use script_motion::{CssEffect, Steer};
 mod stylo;
 
 pub use containers::{ContainerSize, container_size};
-pub use counter_styles::MarkerText;
 pub use replay::{FlushReport, ReplayError};
 pub use stylo::makes_same_boxes;
 
@@ -112,6 +111,8 @@ pub struct Document {
     containers: containers::Containers,
     /// The styles that scripts read since the last change and no restyle gives.
     queried: RefCell<QueriedStyles>,
+    /// The styles of list markers by those they are made from.
+    marker_styles: RefCell<stylo::MarkerStyles>,
 }
 
 type QueriedStyles = HashMap<(NodeId, Option<PseudoElement>), Option<Arc<ComputedValues>>>;
@@ -820,6 +821,7 @@ impl Document {
             holders: RefCell::default(),
             containers: Default::default(),
             queried: RefCell::default(),
+            marker_styles: RefCell::default(),
         })
     }
 

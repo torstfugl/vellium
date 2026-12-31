@@ -2135,6 +2135,7 @@ impl Document {
         let timer = || measure.then(std::time::Instant::now);
         let start = timer();
         self.queried.get_mut().clear();
+        self.marker_styles.get_mut().clear();
         self.cancel_taken_out();
         let animation_targets = self.advance_animations(false);
         self.note_earlier_events();
@@ -3416,6 +3417,74 @@ impl Document {
         ))
     }
 
+    /// The style of the marker of a list item. Rules for `::marker` give one of their own
+    /// to an item, and items with one style share that of their markers.
+    pub fn marker_style(&self, item: NodeId, stylist: &Stylist) -> Option<Arc<ComputedValues>> {
+        use style::computed_values::list_style_position::T as Position;
+        use style::properties::longhands::{
+            background_image, background_origin,
+            background_origin::single_value::computed_value::T as Origin, background_repeat,
+        };
+        use style::values::specified::background::BackgroundRepeatKeyword as Repetition;
+        use style::values::{computed, specified};
+        let around = self.computed_style(item)?;
+        let own = self.pseudo_style(item, PseudoElement::Marker);
+        let key = [Some(&around), own.as_ref()].map(|css| css.map(|css| &raw const **css));
+        if let Some((_, marker)) = self.marker_styles.borrow().get(&key) {
+            return Some(marker.clone());
+        }
+        let mut marker = match &own {
+            Some(own) => own.clone(),
+            None => {
+                let _layout = LayoutThread::enter();
+                let guard = self.style_lock.read();
+                let guards = StylesheetGuards {
+                    author: &guard,
+                    ua_or_user: &guard,
+                };
+                stylist.compute_pseudo_element_style_with_inputs::<NodeRef<'_>>(
+                    style::context::CascadeInputs::default(),
+                    &PseudoElement::Marker,
+                    &guards,
+                    Some(&around),
+                    None,
+                )
+            }
+        };
+        let css = Arc::make_mut(&mut marker);
+        // What Chromium's own style sheet says, unless the page has a rule for it.
+        if css.get_font().font_variant_numeric == around.get_font().font_variant_numeric {
+            css.mutate_font()
+                .set_font_variant_numeric(computed::font::FontVariantNumeric::TABULAR_NUMS);
+        }
+        let text = css.mutate_inherited_text();
+        if text.text_transform == around.get_inherited_text().text_transform {
+            text.text_transform = specified::text::TextTransform::none();
+        }
+        text.text_indent = computed::text::TextIndent::zero();
+        if *around.get_list_style_position() == Position::Outside {
+            text.text_wrap_mode = style::computed_values::text_wrap_mode::T::Nowrap;
+        }
+        if !matches!(around.get_list().list_style_image, computed::Image::None) {
+            let background = css.mutate_background();
+            background.background_image = background_image::computed_value::List(
+                vec![around.get_list().list_style_image.clone()].into(),
+            );
+            background.background_origin =
+                background_origin::computed_value::List(vec![Origin::ContentBox].into());
+            background.background_repeat = background_repeat::computed_value::List(
+                vec![computed::BackgroundRepeat(
+                    Repetition::NoRepeat,
+                    Repetition::NoRepeat,
+                )]
+                .into(),
+            );
+        }
+        let kept = ([Some(around), own], marker.clone());
+        self.marker_styles.borrow_mut().insert(key, kept);
+        Some(marker)
+    }
+
     /// The styles of an element that no restyle reaches, since something around it is not displayed.
     fn undisplayed_styles(&self, id: NodeId, stylist: &Stylist) -> Option<ElementStyles> {
         self.resolve_apart(id, stylist, |context, element| {
@@ -3553,6 +3622,13 @@ fn add_ids(set: &mut std::collections::BTreeSet<NodeId>, ids: impl IntoIterator<
         set.extend(ids);
     }
 }
+
+/// The styles of an item and of its `::marker`, which the key has the addresses of, and
+/// that of the marker.
+pub(super) type MarkerStyles = FxHashMap<
+    [Option<*const ComputedValues>; 2],
+    ([Option<Arc<ComputedValues>>; 2], Arc<ComputedValues>),
+>;
 
 struct LayoutThread;
 

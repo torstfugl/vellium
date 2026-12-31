@@ -1181,15 +1181,13 @@ impl Inline {
 
     /// Whether the line starting at byte `start` has text, an inline edge or
     /// an atomic inline ahead of byte `index`.
-    fn has_content_before(&self, start: usize, index: usize, on_line: impl Fn(Id) -> bool) -> bool {
+    fn has_content_before(&self, start: usize, index: usize) -> bool {
         let Some(before) = self.text.get(start..index) else {
             return false;
         };
         before.char_indices().any(|(offset, c)| match c {
             '\u{fffc}' => self.objects.iter().any(|object| {
-                object.index == start + offset
-                    && object.kind == InlineBoxKind::InFlow
-                    && on_line(object.id)
+                object.index == start + offset && object.kind == InlineBoxKind::InFlow
             }),
             '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => false,
             _ => true,
@@ -2286,11 +2284,7 @@ impl BoxTree<'_> {
                     id: usize::from(child) as u64,
                     kind: InlineBoxKind::InFlow,
                     index,
-                    width: if self[child].marker_outside {
-                        0.0
-                    } else {
-                        computed.size.width + margin.left + margin.right
-                    },
+                    width: computed.size.width + margin.left + margin.right,
                     height,
                     baseline,
                     vertical_align,
@@ -2660,10 +2654,7 @@ impl BoxTree<'_> {
                             } else {
                                 0.0
                             };
-                            // An outside list marker is not on the line.
-                            if inline.has_content_before(line.text_range().start, index, |id| {
-                                !self[id].marker_outside
-                            }) {
+                            if inline.has_content_before(line.text_range().start, index) {
                                 y = line.metrics().block_max_coord;
                             }
                         } else {
@@ -2714,15 +2705,7 @@ impl BoxTree<'_> {
                     let child = Id::from(item.id as usize);
                     let (mut layout, mut candidates, correction, source) =
                         layouts.remove(&item.id).expect("inline object placed once");
-                    layout.location.x = if self[child].marker_outside {
-                        if rtl {
-                            item.x + layout.margin.right
-                        } else {
-                            item.x - layout.size.width - layout.margin.right
-                        }
-                    } else {
-                        item.x + layout.margin.left
-                    };
+                    layout.location.x = item.x + layout.margin.left;
                     layout.location.y = item.y + layout.margin.top + correction;
                     if matches!(self[child].content, Content::InlineEdge(_)) {
                         // It has the style of its inline box, which moves as
@@ -2759,9 +2742,7 @@ impl BoxTree<'_> {
                     layout.location.x += own.x + offset.x;
                     layout.location.y += own.y + offset.y;
                     self[child].layout = layout;
-                    if !self[child].marker_outside
-                        && let Some(reach) = crate::stacks::overflow_contribution(&self[child])
-                    {
+                    if let Some(reach) = crate::stacks::overflow_contribution(&self[child]) {
                         boxes_reach.add(Rect {
                             left: layout.location.x + reach.left,
                             right: layout.location.x + reach.right,

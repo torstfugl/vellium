@@ -446,8 +446,9 @@ impl Planner<'_, '_> {
                     add(rect, by + 1.0);
                 }
             }
-            let children = self.tree.layout_children(id);
-            pending.extend(children.iter().map(|&child| (child, at)));
+            let children = self.tree.split_children(id).0.iter();
+            let children = children.chain(self.tree.layout_children(id));
+            pending.extend(children.map(|&child| (child, at)));
         }
         ink
     }
@@ -516,7 +517,10 @@ impl BoxTree<'_> {
             Content::Inline(inline) => inline.edit.is_none(),
             Content::Replaced(replaced) => matches!(
                 replaced.1,
-                Replacement::Image(_) | Replacement::BrokenImage | Replacement::EmptyImage
+                Replacement::Image(_)
+                    | Replacement::BrokenImage
+                    | Replacement::EmptyImage
+                    | Replacement::Marker(..)
             ),
         };
         content
@@ -544,14 +548,14 @@ impl BoxTree<'_> {
             Content::Segment(_) => emission.stale,
             _ => emission.context.is_none(),
         };
-        let listed = if is_new {
-            self.layout_children(id)
+        let (first, listed) = if is_new {
+            (self.split_children(id).0, self.layout_children(id))
         } else {
-            &emission.below
+            (&[][..], &emission.below[..])
         };
         let is_below = move |&child: &Id| {
             self.boxes.get(child).is_some() && self.boxes.layout_parent(child) == Some(id)
         };
-        listed.iter().copied().filter(is_below)
+        first.iter().chain(listed).copied().filter(is_below)
     }
 }

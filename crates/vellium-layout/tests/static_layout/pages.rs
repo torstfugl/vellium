@@ -8,7 +8,7 @@ use serde_json::Value;
 use vellium_assets::Pack;
 use vellium_layout::StaticDocument;
 use vellium_types::{
-    NodeId,
+    NodeId, Point,
     engine::{DocumentEngine, Query, QueryValue},
     render::resource_channel,
 };
@@ -73,6 +73,7 @@ fn measure(pack: &Pack, page: &Value) -> String {
     let mut texts = Vec::new();
     build(&mut edits, BODY, page, &mut nodes, &mut texts);
     edits.flush(&mut [&mut engine]);
+    let order = nodes.clone();
     let mut boxes: Vec<_> = nodes
         .into_iter()
         .map(|node| {
@@ -86,7 +87,34 @@ fn measure(pack: &Pack, page: &Value) -> String {
         let texts = texts.iter();
         boxes.extend(texts.map(|(node, text)| characters(&mut engine, *node, text)));
     }
+    if let Ok(steps) = std::env::var("VELLIUM_PAGES_HITS") {
+        let (x, y) = steps.split_once(',').unwrap();
+        boxes.push(hits(
+            &engine,
+            &order,
+            [x, y].map(|step| step.parse().unwrap()),
+        ));
+    }
     serde_json::to_string(&boxes).unwrap()
+}
+
+/// The places in `nodes` of the elements at points in rows that are `steps` apart, or -1.
+fn hits(engine: &StaticDocument<'_>, nodes: &[u32], steps: [f32; 2]) -> Vec<f32> {
+    let (tree, mirror) = engine.snapshot();
+    let (hit, properties) = vellium_paint::build_hit_test(tree, mirror, 1.0).unwrap();
+    let [xs, ys] = [(640.0, steps[0]), (480.0, steps[1])].map(|(end, step)| {
+        std::iter::successors(Some(0.0), move |at| Some(at + step)).take_while(move |at| *at < end)
+    });
+    ys.flat_map(|y| xs.clone().map(move |x| Point { x, y }))
+        .map(|point| {
+            let all = vellium_paint::hit_test_tree_all(&hit, &properties, point);
+            let found = all.first().and_then(|top| {
+                let same = |&node: &u32| NodeId::from_raw(node) == *top;
+                nodes.iter().position(same)
+            });
+            found.map_or(-1.0, |index| index as f32)
+        })
+        .collect()
 }
 
 /// The client rect of each character of a text, the last if it has more than
@@ -350,6 +378,46 @@ fn a_clamp_ends_a_long_list_as_it_does_a_short_one() {
             top += expected[3];
         }
     }
+}
+
+#[test]
+fn markers_and_what_is_beside_them_are_where_they_are_in_chromium() {
+    check_cases(include_str!("lists.jsonl"));
+}
+
+/// The elements that Chromium finds at places in a row, for the text and the pixels of
+/// a marker.
+#[test]
+fn a_pointer_finds_an_item_at_its_marker_only() {
+    let row = |css: &str, y: f32| {
+        let mut fixture = Fixture::new(&format!(
+            "@font-face {{ font-family: Sans; src: url(/sans.woff2) }}
+             body {{ margin: 0; font: 14px/18px Sans }} ul {{ margin: 0 8px; {css} }}"
+        ));
+        let (_, _) = parse(&mut fixture, "<ul><li>text</li></ul>");
+        let pack = fixture.pack_with_assets(&[("/sans.woff2", 5, SANS)]);
+        let (send, _updates) = resource_channel();
+        let url = "https://app.test/index.html".parse().unwrap();
+        let mut engine = StaticDocument::from_pack(&pack, url, send).unwrap();
+        engine
+            .query(&input(), Query::BoundingRect(NodeId::from_raw(BODY)))
+            .unwrap();
+        let (tree, mirror) = engine.snapshot();
+        let (hit, properties) = vellium_paint::build_hit_test(tree, mirror, 1.0).unwrap();
+        let item = NodeId::from_raw(BODY + 2);
+        let found = |x: &i32| {
+            let point = Point { x: *x as f32, y };
+            vellium_paint::hit_test_tree_all(&hit, &properties, point).first() == Some(&item)
+        };
+        (0..48).filter(found).collect::<Vec<_>>()
+    };
+    let range = |from: i32, to: i32| (from..to).collect::<Vec<_>>();
+    assert_eq!(row("", 9.0), range(32, 38));
+    assert_eq!(row("list-style-type: square", 0.0), range(32, 38));
+    assert_eq!(row("list-style-type: decimal", 9.0), range(32, 48));
+    assert_eq!(row("list-style-type: disclosure-open", 9.0), range(30, 40));
+    assert_eq!(row("list-style-type: none", 9.0), Vec::<i32>::new());
+    assert_eq!(row("list-style-position: inside", 9.0), range(47, 48));
 }
 
 #[test]
