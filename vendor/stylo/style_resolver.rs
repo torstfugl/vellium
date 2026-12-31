@@ -11,10 +11,13 @@ use crate::data::{EagerPseudoStyles, ElementStyles};
 use crate::dom::{TElement, TNode};
 use crate::matching::MatchMethods;
 use crate::properties::longhands::display::computed_value::T as Display;
-use crate::properties::{AnimationDeclarations, ComputedValues, FirstLineReparenting};
-use crate::rule_tree::{RuleCascadeFlags, RuleTree, StrongRuleNode};
+use crate::properties::{
+    AnimationDeclarations, ComputedValues, FirstLineReparenting, cascade_on_top,
+};
+use crate::rule_cache::RuleCacheConditions;
+use crate::rule_tree::{CascadeLevel, RuleCascadeFlags, RuleTree, StrongRuleNode};
 use crate::selector_parser::{PseudoElement, SelectorImpl};
-use crate::sharing::by_rules::Key;
+use crate::sharing::by_rules::{Key, Known};
 use crate::stylist::RuleInclusion;
 use log::Level::Trace;
 use selectors::matching::{
@@ -376,8 +379,9 @@ where
             .0
     }
 
-    /// Takes the style that the same rules came to below the same parent style
-    /// in this traversal, or cascades them. Also returns whether it took one.
+    /// Takes the style that the same rules came to in this traversal for an
+    /// element that inherits the same, or cascades them. Also returns whether it
+    /// took one.
     fn cascade_or_reuse(
         &mut self,
         inputs: CascadeInputs,
@@ -385,45 +389,164 @@ where
         layout_parent_style: Option<&ComputedValues>,
         pseudo: Option<&PseudoElement>,
     ) -> (ResolvedStyle, bool) {
-        let element = self.element;
         let parents = parent_style
             .zip(layout_parent_style)
             .filter(|_| !self.context.shared.options.disable_style_sharing_cache);
-        let key =
-            parents.and_then(|(parent, layout)| Key::new(element, pseudo, &inputs, parent, layout));
-        if let Some(key) = key {
-            let styles = &self.context.thread_local.styles_by_rules;
-            if let Some(style) = styles.find(&key, element).cloned() {
-                #[cfg(all(debug_assertions, feature = "servo"))]
-                style.assert_same(&self.cascade(
-                    &inputs,
-                    parent_style,
-                    layout_parent_style,
-                    pseudo,
-                ));
-                self.context.thread_local.statistics.styles_reused += 1;
-                return (ResolvedStyle(style), true);
-            }
+        let key = parents.and_then(|(parent, layout)| {
+            Key::new(self.element, pseudo, &inputs, parent, layout)
+        });
+        let Some((key, parents)) = key.zip(parents) else {
+            let known = self.cascade(&inputs, parent_style, layout_parent_style, pseudo, None);
+            return (ResolvedStyle(known.style), false);
+        };
+        let styles = &self.context.thread_local.styles_by_rules;
+        if let Some(known) = styles.find(&key, self.element, parents.0).cloned() {
+            #[cfg(debug_assertions)]
+            self.check(&known.style, &inputs, parents, pseudo);
+            self.context.thread_local.statistics.styles_reused += 1;
+            return (ResolvedStyle(known.style), true);
         }
-        let style = self.cascade(&inputs, parent_style, layout_parent_style, pseudo);
-        if let Some((key, (parent, layout))) = key.zip(parents) {
-            let styles = &mut self.context.thread_local.styles_by_rules;
-            styles.insert(key, element, &style, [parent, layout].map(|css| css.to_arc()));
-        }
-        (ResolvedStyle(style), false)
+        let own_rules = inputs.rules.as_ref().filter(|rules| {
+            let priority = rules.cascade_priority();
+            pseudo.is_none()
+                && inputs.visited_rules.is_none()
+                && parents.0.visited_style().is_none()
+                && priority.layer_order().is_style_attribute_layer()
+                && priority.cascade_level() == CascadeLevel::same_tree_author_normal()
+        });
+        let known = match own_rules.and_then(|rules| Some((rules, rules.parent()?))) {
+            Some((rules, others)) => {
+                let base = CascadeInputs {
+                    rules: Some(others.clone()),
+                    visited_rules: None,
+                    flags: inputs.flags,
+                    included_cascade_flags: RuleCascadeFlags::empty(),
+                };
+                let base_key = key.with_rules(others);
+                self.cascade_with_own_rules(&inputs, rules, &base, base_key, parents)
+            },
+            None => self.cascade(&inputs, parent_style, layout_parent_style, pseudo, None),
+        };
+        let styles = &mut self.context.thread_local.styles_by_rules;
+        let parents = [parents.0, parents.1].map(|css| css.to_arc());
+        styles.insert(key, self.element, known.clone(), parents);
+        (ResolvedStyle(known.style), false)
     }
 
+    /// Cascades the rules of an element with a style attribute. Where others have
+    /// the same rules but for that, it shares the values from these with them, so
+    /// that what is in all of them can have the same styles.
+    fn cascade_with_own_rules(
+        &mut self,
+        inputs: &CascadeInputs,
+        rules: &StrongRuleNode,
+        base: &CascadeInputs,
+        base_key: Key,
+        parents: (&ComputedValues, &ComputedValues),
+    ) -> Known {
+        let (parent, layout_parent) = parents;
+        let styles = &mut self.context.thread_local.styles_by_rules;
+        let Some(model) = styles.model(&base_key) else {
+            let known = self.cascade(inputs, Some(parent), Some(layout_parent), None, None);
+            let styles = &mut self.context.thread_local.styles_by_rules;
+            styles.insert_model(base_key, known.style.clone());
+            return known;
+        };
+        let (has_base, model) = (model.has_base, model.style.clone());
+        if has_base && let Some(base) = self.base_style(base, base_key, parents) {
+            let context = &mut self.context;
+            let style = cascade_on_top(
+                context.shared.stylist,
+                &base,
+                rules,
+                &context.shared.guards,
+                parent,
+                layout_parent,
+                self.element,
+                &context.thread_local.rule_cache,
+                &mut context.thread_local.tree_counting_caches,
+            );
+            if let Some(style) = style {
+                #[cfg(debug_assertions)]
+                self.check(&style, inputs, parents, None);
+                return Known {
+                    style,
+                    adjusted: true,
+                };
+            }
+        }
+        self.cascade(
+            inputs,
+            Some(parent),
+            Some(layout_parent),
+            None,
+            Some(&model),
+        )
+    }
+
+    /// The style that the rules of an element come to without its style attribute.
+    fn base_style(
+        &mut self,
+        inputs: &CascadeInputs,
+        key: Key,
+        parents: (&ComputedValues, &ComputedValues),
+    ) -> Option<Known> {
+        let styles = &self.context.thread_local.styles_by_rules;
+        if let Some(known) = styles.find(&key, self.element, parents.0) {
+            return Some(known.clone());
+        }
+        let known = self.cascade(inputs, Some(parents.0), Some(parents.1), None, None);
+        let styles = &mut self.context.thread_local.styles_by_rules;
+        let kept = [parents.0, parents.1].map(|css| css.to_arc());
+        if styles.insert(key, self.element, known.clone(), kept) {
+            return Some(known);
+        }
+        if let Some(model) = styles.model(&key) {
+            model.has_base = false;
+        }
+        None
+    }
+
+    /// Checks a style from a shortcut against a cascade that takes nothing over
+    /// from other elements.
+    #[cfg(debug_assertions)]
+    fn check(
+        &mut self,
+        style: &ComputedValues,
+        inputs: &CascadeInputs,
+        (parent, layout_parent): (&ComputedValues, &ComputedValues),
+        pseudo: Option<&PseudoElement>,
+    ) {
+        let cascaded = self.context.shared.stylist.cascade_style_and_visited(
+            Some(self.element),
+            pseudo,
+            inputs,
+            &self.context.shared.guards,
+            Some(parent),
+            Some(layout_parent),
+            FirstLineReparenting::No,
+            /* try_tactic = */ &Default::default(),
+            /* rule_cache = */ None,
+            &mut Default::default(),
+            &mut self.context.thread_local.tree_counting_caches,
+        );
+        style.assert_same(&cascaded);
+    }
+
+    /// Cascades rules. Values for the children that are the same as in `model` are
+    /// taken from there.
     fn cascade(
         &mut self,
         inputs: &CascadeInputs,
         parent_style: Option<&ComputedValues>,
         layout_parent_style: Option<&ComputedValues>,
         pseudo: Option<&PseudoElement>,
-    ) -> Arc<ComputedValues> {
+        model: Option<&ComputedValues>,
+    ) -> Known {
         debug_assert!(pseudo.is_none_or(|p| p.is_eager()));
 
-        let mut conditions = Default::default();
-        let values = self.context.shared.stylist.cascade_style_and_visited(
+        let mut conditions = RuleCacheConditions::default();
+        let mut values = self.context.shared.stylist.cascade_style_and_visited(
             Some(self.element),
             pseudo,
             inputs,
@@ -437,6 +560,10 @@ where
             &mut self.context.thread_local.tree_counting_caches,
         );
 
+        if let Some((model, values)) = model.zip(Arc::get_mut(&mut values)) {
+            values.share_inherited(model);
+        }
+
         self.context.thread_local.rule_cache.insert_if_possible(
             &self.context.shared.guards,
             &values,
@@ -445,7 +572,10 @@ where
             &conditions,
         );
 
-        values
+        Known {
+            style: values,
+            adjusted: conditions.adjusted(),
+        }
     }
 
     /// Cascade the element and pseudo-element styles with the default parents.

@@ -193,6 +193,20 @@ impl ComputedValueFlags {
         Self::USES_SIBLING_COUNT | Self::USES_SIBLING_INDEX
     }
 
+    /// Flags that say what the values of a style were computed from. A style that
+    /// shares values with another can have those of that one as well.
+    #[inline]
+    pub fn value_dependency_flags() -> Self {
+        Self::USES_VIEWPORT_UNITS
+            | Self::USES_FONT_OR_WM_RELATIVE_UNITS
+            | Self::DEPENDS_ON_SELF_FONT_METRICS
+            | Self::DEPENDS_ON_INHERITED_FONT_METRICS
+            | Self::DISPLAY_OR_CONTENT_DEPEND_ON_INHERITED_STYLE
+            | Self::INHERITS_RESET_STYLE
+            | Self::USES_VISITED_DEPENDENT_PROPERTIES
+            | Self::container_query_flags()
+    }
+
     /// Flags of styles that depend on the answers of containers.
     #[inline]
     pub fn container_query_flags() -> Self {

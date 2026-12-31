@@ -21,6 +21,7 @@ use crate::values::specified::color::ColorSchemeFlags;
 use servo_arc::Arc;
 use smallvec::SmallVec;
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 
 /// The conditions for caching and matching a style in the rule cache.
 #[derive(Clone, Debug, Default)]
@@ -30,9 +31,20 @@ pub struct RuleCacheConditions {
     line_height: Option<NonNegativeLength>,
     writing_mode: Option<WritingMode>,
     color_scheme: Option<ColorSchemeFlags>,
+    adjusted: bool,
 }
 
 impl RuleCacheConditions {
+    /// Notes that the style was adjusted after the cascade.
+    pub fn set_adjusted(&mut self) {
+        self.adjusted = true;
+    }
+
+    /// Whether the style was adjusted after the cascade.
+    pub fn adjusted(&self) -> bool {
+        self.adjusted
+    }
+
     /// Sets the style as depending in the font-size value.
     pub fn set_font_size_dependency(&mut self, font_size: NonNegativeLength) {
         debug_assert!(self.font_size.is_none_or(|f| f == font_size));
@@ -133,6 +145,8 @@ pub struct SubstitutionCache {
     known: RefCell<SubstitutionMap>,
     /// How many values were substituted and parsed.
     parsed: Cell<usize>,
+    /// Maps that elements with custom properties of their own came to.
+    maps: RefCell<FxHashMap<usize, VecDeque<CustomPropertiesMap>>>,
 }
 
 type SubstitutionMap = FxHashMap<(usize, LonghandId), SmallVec<[Substituted; 1]>>;
@@ -149,6 +163,27 @@ struct Substituted {
 impl SubstitutionCache {
     /// How many parents the value of one declaration is kept for.
     const PARENTS: usize = 4;
+
+    /// How many maps with the same first name are kept.
+    const MAPS: usize = 16;
+
+    /// Takes the map of another element that has the same custom properties, so
+    /// that the children of both can have the same styles.
+    pub fn share_map(&self, map: &mut CustomPropertiesMap) {
+        let Some(name) = map.first_own_name() else {
+            return;
+        };
+        let mut maps = self.maps.borrow_mut();
+        let known = maps.entry(name.get_hash() as usize).or_default();
+        if let Some(same) = known.iter().find(|known| known.is_same_addition(map)) {
+            *map = same.clone();
+            return;
+        }
+        if known.len() == Self::MAPS {
+            known.pop_front();
+        }
+        known.push_back(map.clone());
+    }
 
     /// How many values were substituted and parsed.
     pub fn parsed(&self) -> usize {

@@ -187,6 +187,35 @@ impl CustomPropertiesMap {
         Arc::ptr_eq(&self.0, &other.0)
     }
 
+    /// Where the map is, which tells it from others while it is kept.
+    pub fn address(&self) -> usize {
+        self.0.heap_ptr().addr()
+    }
+
+    /// The first property that the map itself holds, if it holds only a few.
+    pub fn first_own_name(&self) -> Option<&Name> {
+        const FEW: usize = 32;
+        let own = &self.0.own_properties;
+        Some(own.get_index(0).filter(|_| own.len() <= FEW)?.0)
+    }
+
+    /// Whether both add the same to the same map, as far as anything can tell.
+    pub fn is_same_addition(&self, other: &Self) -> bool {
+        let same_parent = match (&self.0.parent, &other.0.parent) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        let [own, other] = [self, other].map(|map| map.0.own_properties.as_slice());
+        same_parent
+            && own.len() == other.len()
+            && own.iter().zip(other).all(|((name, own), (other_name, other))| {
+                name == other_name
+                    && can_deduplicate_values(own.as_ref(), other.as_ref())
+                    && own.as_ref().map(|value| value.url_data())
+                        == other.as_ref().map(|value| value.url_data())
+            })
+    }
+
     /// Returns the amount of different properties in the map.
     pub fn len(&self) -> usize {
         self.0.len()

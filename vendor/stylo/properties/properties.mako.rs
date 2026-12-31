@@ -1623,6 +1623,10 @@ pub struct ComputedValuesInner {
     visited_style: Option<Arc<ComputedValues>>,
 }
 
+/// Where each inherited style struct of a style is.
+pub type InheritedAddresses =
+    [usize; ${len([s for s in data.active_style_structs() if s.inherited])}];
+
 /// The struct that Servo uses to represent computed values.
 ///
 /// This struct contains an immutable atomically-reference-counted pointer to
@@ -1939,7 +1943,38 @@ impl ComputedValues {
         unsafe { Arc::from_raw_addrefed(self) }
     }
 
-    /// Checks that a style reused by its rules is what they come to.
+    /// Where the style is, which tells it from others while it is kept.
+    pub(crate) fn address(&self) -> usize {
+        std::ptr::from_ref(self).addr()
+    }
+
+    /// Where the values are that children take over.
+    pub(crate) fn inherited_addresses(&self) -> InheritedAddresses {
+        [
+            % for style_struct in data.active_style_structs():
+            % if style_struct.inherited:
+            std::ptr::from_ref(self.get_${style_struct.name_lower}()).addr(),
+            % endif
+            % endfor
+        ]
+    }
+
+    /// Takes the values that children take over from a style that has the same,
+    /// so that the children of both can have the same styles.
+    pub(crate) fn share_inherited(&mut self, other: &Self) {
+        % for style_struct in data.active_style_structs():
+        % if style_struct.inherited:
+        if !Arc::ptr_eq(&self.${style_struct.ident}, &other.${style_struct.ident})
+            && self.${style_struct.ident} == other.${style_struct.ident}
+        {
+            self.inner.${style_struct.ident} = other.${style_struct.ident}.clone();
+        }
+        % endif
+        % endfor
+    }
+
+    /// Checks that a style from a shortcut is what its rules come to. It can say
+    /// that it depends on something that only an overridden declaration did.
     #[cfg(debug_assertions)]
     pub(crate) fn assert_same(&self, other: &Self) {
         % for style_struct in data.active_style_structs():
@@ -1949,7 +1984,9 @@ impl ComputedValues {
         assert_eq!(self.attribute_references, other.attribute_references);
         assert_eq!(self.writing_mode, other.writing_mode);
         assert_eq!(self.effective_zoom, other.effective_zoom);
-        assert_eq!(self.flags, other.flags);
+        let depends = ComputedValueFlags::value_dependency_flags();
+        assert_eq!(self.flags - depends, other.flags - depends);
+        assert!(self.flags.contains(other.flags));
         assert_eq!(self.rules, other.rules);
         assert_eq!(self.pseudo, other.pseudo);
         match (&self.visited_style, &other.visited_style) {
@@ -2341,6 +2378,22 @@ impl<'a> StyleBuilder<'a> {
                 style_to_derive_from.get_${style_struct.name_lower}()
             ),
             % endfor
+        }
+    }
+
+    /// A builder that starts from the style that all rules of an element but the
+    /// last come to, for declarations that nothing in it depends on.
+    pub fn on_top_of(
+        device: &'a Device,
+        stylist: Option<&'a Stylist>,
+        parent_style: &'a ComputedValues,
+        base: &'a ComputedValues,
+        rules: StrongRuleNode,
+    ) -> Self {
+        Self {
+            rules: Some(rules),
+            effective_zoom_for_inheritance: computed::Zoom::ONE,
+            ..Self::for_derived_style(device, stylist, base, Some(parent_style))
         }
     }
 

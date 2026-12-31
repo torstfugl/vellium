@@ -236,6 +236,11 @@ impl<Component: Animate> Animate for Value<Component> {
 }
 
 impl<Component> Value<Component> {
+    /// What the URLs in the value are relative to.
+    pub fn url_data(&self) -> &UrlExtraData {
+        &self.url_data
+    }
+
     /// Creates a new registered custom property value.
     pub fn new(v: ValueInner<Component>, url_data: UrlExtraData) -> Self {
         Self {

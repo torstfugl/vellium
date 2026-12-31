@@ -98,6 +98,8 @@ mod shadow_tests;
 mod splice_tests;
 #[path = "static_layout/stacks.rs"]
 mod stack_tests;
+#[path = "static_layout/style_cost.rs"]
+mod style_cost;
 #[path = "static_layout/svg.rs"]
 mod svg_tests;
 #[path = "static_layout/table_rows.rs"]

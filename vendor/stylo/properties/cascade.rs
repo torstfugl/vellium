@@ -30,6 +30,7 @@ use crate::rule_cache::{RuleCache, RuleCacheConditions, SubstitutionCache};
 use crate::rule_tree::{CascadeLevel, CascadeOrigin, RuleCascadeFlags, StrongRuleNode};
 use crate::selector_map::PrecomputedHashMap;
 use crate::selector_parser::PseudoElement;
+use crate::sharing::by_rules::Known;
 use crate::shared_lock::StylesheetGuards;
 use crate::style_adjuster::StyleAdjuster;
 use crate::stylesheets::container_rule::ContainerSizeQuery;
@@ -424,12 +425,20 @@ where
             );
         }
 
+        let flags = context.builder.flags();
         StyleAdjuster::new(&mut context.builder).adjust(
             layout_parent_style.unwrap_or(inherited_style),
             element,
             try_tactic,
             &cascade.author_or_user_specified,
         );
+        let builder = &context.builder;
+        if builder.modified_reset()
+            || builder.flags() != flags
+            || builder.get_box().get_display().to_u16() == computed::Display::Table.to_u16()
+        {
+            context.rule_cache_conditions.borrow_mut().set_adjusted();
+        }
     }
 
     if context.builder.modified_reset() || using_cached_reset_properties {
@@ -457,6 +466,113 @@ where
     }
 
     context.builder.build()
+}
+
+/// Applies the last rule of an element, its style attribute, to the style that
+/// its other rules come to. That costs little and leaves all other values shared.
+///
+/// Returns nothing if the declarations have to be cascaded with the other rules:
+/// those that others depend on, such as `font-size` and custom properties, those
+/// that need another value than the one in `base`, such as `revert`, and those
+/// that the style was adjusted for.
+pub fn cascade_on_top<E>(
+    stylist: &Stylist,
+    base: &Known,
+    rules: &StrongRuleNode,
+    guards: &StylesheetGuards,
+    parent_style: &ComputedValues,
+    layout_parent_style: &ComputedValues,
+    element: E,
+    rule_cache: &RuleCache,
+    tree_counting_caches: &mut TreeCountingCaches,
+) -> Option<Arc<ComputedValues>>
+where
+    E: TElement,
+{
+    let device = stylist.device();
+    let css = &*base.style;
+    if device.forced_colors().is_active() || !css.get_box().get_zoom().is_one() {
+        return None;
+    }
+    let priority = rules.cascade_priority();
+    let guard = priority.cascade_level().origin().guard(guards);
+    let block = rules.style_source()?.read(guard);
+    if block.any_important() {
+        return None;
+    }
+    let mut adjusts = false;
+    for declaration in block.declarations() {
+        let PropertyDeclarationId::Longhand(id) = declaration.id() else {
+            return None;
+        };
+        let id = id.to_physical(css.writing_mode);
+        if PrioritaryPropertyId::from_longhand(id).is_some()
+            || matches!(declaration, PropertyDeclaration::CSSWideKeyword(..))
+        {
+            return None;
+        }
+        adjusts |= StyleAdjuster::reads(id);
+    }
+    if adjusts && base.adjusted {
+        return None;
+    }
+
+    let originating_element = element.ultimate_originating_element();
+    let mut conditions = RuleCacheConditions::default();
+    let mut context = computed::Context::new(
+        StyleBuilder::on_top_of(device, Some(stylist), parent_style, css, rules.clone()),
+        stylist.quirks_mode(),
+        &mut conditions,
+        ContainerSizeQuery::for_option_element(Some(element), Some(parent_style), false),
+        RuleCascadeFlags::empty(),
+        &originating_element,
+        tree_counting_caches,
+    );
+    let mut cascade = Cascade::new(
+        FirstLineReparenting::No,
+        stylist,
+        /* ignore_colors = */ false,
+        Some(&rule_cache.substitutions),
+    );
+    let mut shorthand_cache = ShorthandsWithPropertyReferencesCache::default();
+    let mut attribute_tracker = AttributeTracker::new(&originating_element);
+    for declaration in block.declarations().iter().rev() {
+        let id = declaration.id().as_longhand()?;
+        let id = id.to_physical(context.builder.writing_mode);
+        let declaration = cascade.substitute_variables_if_needed(
+            &mut context,
+            &mut shorthand_cache,
+            declaration,
+            &mut attribute_tracker,
+        );
+        if declaration.get_css_wide_keyword().is_some() {
+            return None;
+        }
+        let declaration = declaration.into_owned();
+        cascade.apply_one_longhand(
+            &mut context,
+            id,
+            &declaration,
+            priority,
+            &mut shorthand_cache,
+            &mut attribute_tracker,
+        );
+    }
+    let own = ComputedValueFlags::USES_ELEMENT_SCOPED_RANDOM
+        | ComputedValueFlags::tree_counting_function_flags();
+    if attribute_tracker.finalize().is_some() || context.builder.flags().intersects(own) {
+        return None;
+    }
+    cascade.finished_applying_properties(&mut context.builder);
+    if adjusts {
+        StyleAdjuster::new(&mut context.builder).adjust(
+            layout_parent_style,
+            Some(element),
+            &Default::default(),
+            &cascade.author_or_user_specified,
+        );
+    }
+    Some(context.builder.build())
 }
 
 /// For ignored colors mode, we sometimes want to do something equivalent to
@@ -2126,6 +2242,9 @@ impl<'a> Cascade<'a> {
                 .substitution_functions
                 .custom_properties
                 .inherited = inherited;
+        } else if let Some(cache) = self.substitutions {
+            let functions = &mut context.builder.substitution_functions;
+            cache.share_map(&mut functions.custom_properties.inherited);
         }
         if initial_values.non_inherited
             == context

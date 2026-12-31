@@ -121,6 +121,18 @@ const DECLARATIONS: &[(&str, &[&str])] = &[
     ("all", &["unset", "inherit", "initial"]),
 ];
 
+/// More of what elements that are alike have of their own.
+const MORE: &[(&str, &[&str])] = &[
+    ("top", &["3px", "var(--w)", "2em"]),
+    ("width", &["40px", "3em", "var(--away)", "10vw"]),
+    ("position", &["absolute", "relative"]),
+    ("float", &["left", "none"]),
+    ("overflow-x", &["scroll", "visible"]),
+    ("text-align", &["-webkit-center", "start"]),
+    ("--away", &["1", "2", "3"]),
+    ("--w", &["4px", "5px"]),
+];
+
 const CSS: &str = "
     @property --own { syntax: '<length>'; inherits: false; initial-value: 5px }
     body { margin: 0; font: 15px/1.5 sans-serif }
@@ -269,8 +281,15 @@ fn differs(edited: &[String], built: &[String]) -> Option<String> {
     (a.len() != b.len()).then(|| format!("{} lines, not {}", a.len(), b.len()))
 }
 
-/// Runs a seed, and gives the edits up to the first frame that differs.
-fn run(pack: &vellium_assets::Pack, classes: &[&str], seed: u64) -> (usize, Option<String>) {
+/// Runs a seed, and gives the edits up to the first frame that differs. With
+/// `repeated`, what is in the body is there several times, and most edits are to
+/// the page or to the inline style of one of them.
+fn run(
+    pack: &vellium_assets::Pack,
+    classes: &[&str],
+    repeated: bool,
+    seed: u64,
+) -> (usize, Option<String>) {
     let mut random = Random(seed);
     let mut elements = vec![
         Element {
@@ -291,7 +310,10 @@ fn run(pack: &vellium_assets::Pack, classes: &[&str], seed: u64) -> (usize, Opti
         });
     }
     let change = |random: &mut Random, elements: &mut [Element]| {
-        let at = random.below(elements.len());
+        let mut at = random.below(elements.len());
+        if repeated && elements.len() > 40 && random.below(2) == 0 {
+            at = random.below(2);
+        }
         let element = &mut elements[at];
         if random.below(4) == 0 {
             element.class = random.pick(classes).to_owned();
@@ -302,7 +324,11 @@ fn run(pack: &vellium_assets::Pack, classes: &[&str], seed: u64) -> (usize, Opti
             }
             return (at, None);
         }
-        let (property, values) = random.pick(DECLARATIONS);
+        let (property, values) = if repeated && random.below(4) == 0 {
+            random.pick(MORE)
+        } else {
+            random.pick(DECLARATIONS)
+        };
         // An `all` or a `display` of the page itself leaves little to compare.
         if property == "all" && random.below(3) > 0 || property == "display" && at < 2 {
             return (at, None);
@@ -324,6 +350,30 @@ fn run(pack: &vellium_assets::Pack, classes: &[&str], seed: u64) -> (usize, Opti
     };
     for _ in 0..random.below(30) {
         change(&mut random, &mut elements);
+    }
+    if repeated {
+        let part = elements.len() - 2;
+        for _ in 0..40_usize.div_ceil(part) {
+            let start = elements.len() - part;
+            for index in start..start + part {
+                let of = &elements[index];
+                let parent = if of.parent < 2 {
+                    of.parent
+                } else {
+                    of.parent + part
+                };
+                elements.push(Element {
+                    parent,
+                    tag: of.tag,
+                    class: of.class.clone(),
+                    has_states: of.has_states,
+                    style: of.style.clone(),
+                });
+            }
+        }
+        for _ in 0..random.below(20) {
+            change(&mut random, &mut elements);
+        }
     }
     let mut page = open(pack, &elements);
     page.styles();
@@ -368,6 +418,10 @@ fn run(pack: &vellium_assets::Pack, classes: &[&str], seed: u64) -> (usize, Opti
 
 /// Runs a range of seeds, and those in `more` unless the environment has others.
 fn compare(css: &str, classes: &[&str], seeds: &str, more: &[u64]) {
+    compare_pages(css, classes, false, seeds, more);
+}
+
+fn compare_pages(css: &str, classes: &[&str], repeated: bool, seeds: &str, more: &[u64]) {
     let pack = Fixture::new(css).pack();
     let others = std::env::var("VELLIUM_LAYOUT_SEEDS").ok();
     let more = if others.is_some() { &[] } else { more };
@@ -376,7 +430,7 @@ fn compare(css: &str, classes: &[&str], seeds: &str, more: &[u64]) {
     let mut frames = 0;
     let mut failures = Vec::new();
     for seed in (from.parse::<u64>().unwrap()..to.parse().unwrap()).chain(more.iter().copied()) {
-        let (ran, failure) = run(&pack, classes, seed);
+        let (ran, failure) = run(&pack, classes, repeated, seed);
         frames += ran;
         failures.extend(failure);
     }
@@ -394,11 +448,8 @@ fn style_edits_match_a_document_styled_from_nothing() {
     compare(CSS, &CLASSES, "0..40", &[341, 425]);
 }
 
-/// Rules with variables, for elements that share a parent or have variables of
-/// their own. A debug build compares each kept value with a new one.
-#[test]
-fn style_edits_match_with_variables_in_rules() {
-    let css = format!(
+fn variables() -> String {
+    format!(
         "{CSS}
         .u {{ width: var(--w, 9px); color: var(--c, teal); opacity: var(--own) }}
         .u {{ margin-inline: var(--w, 3px) 2px; border-inline-start: var(--own) solid var(--c, red) }}
@@ -407,11 +458,32 @@ fn style_edits_match_with_variables_in_rules() {
         .w {{ width: attr(class, var(--w)); min-width: var(--none, var(--w)); display: var(--none) }}
         .w {{ padding-left: var(--away); --w: var(--own) }}
         .u::before, .v::before {{ content: 'v'; width: var(--w, 3em); color: var(--c) }}"
-    );
+    )
+}
+
+/// Rules with variables, for elements that share a parent or have variables of
+/// their own. A debug build compares each kept value with a new one.
+#[test]
+fn style_edits_match_with_variables_in_rules() {
+    let css = variables();
     compare(
         &css,
         &["a", "c", "p", "u", "u", "v", "v", "w"],
         "0..40",
+        &[],
+    );
+}
+
+/// Elements that are alike but for an inline style on some of them or around
+/// them. They share styles and parts of them, which a debug build compares with
+/// what the cascade gives.
+#[test]
+fn style_edits_match_where_elements_repeat() {
+    compare_pages(
+        &variables(),
+        &["a", "b", "c", "d", "p", "u", "u", "v", "v", "w"],
+        true,
+        "0..30",
         &[],
     );
 }

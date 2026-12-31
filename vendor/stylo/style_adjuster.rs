@@ -8,7 +8,6 @@
 use crate::computed_value_flags::ComputedValueFlags;
 use crate::dom::TElement;
 use crate::logical_geometry::PhysicalSide;
-#[cfg(feature = "gecko")]
 use crate::properties::LonghandId;
 use crate::properties::longhands::display::computed_value::T as Display;
 use crate::properties::longhands::float::computed_value::T as Float;
@@ -134,6 +133,29 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
     #[inline]
     pub fn new(style: &'a mut StyleBuilder<'b>) -> Self {
         StyleAdjuster { style }
+    }
+
+    /// Whether another value of a property, that is not cascaded before others,
+    /// can lead to other adjustments.
+    #[cfg(feature = "servo")]
+    pub fn reads(property: LonghandId) -> bool {
+        matches!(
+            property,
+            LonghandId::Display
+                | LonghandId::Position
+                | LonghandId::Float
+                | LonghandId::Overlay
+                | LonghandId::OverflowX
+                | LonghandId::OverflowY
+                | LonghandId::WebkitLineClamp
+                | LonghandId::WebkitBoxOrient
+                | LonghandId::JustifyItems
+                | LonghandId::TextAlign
+                | LonghandId::TextDecorationLine
+                | LonghandId::Opacity
+                | LonghandId::Contain
+                | LonghandId::ContainerType
+        )
     }
 
     /// <https://fullscreen.spec.whatwg.org/#new-stacking-layer>

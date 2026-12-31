@@ -250,17 +250,28 @@ to style again when one changes:
   `container-type` or `container-name`, or a container another writing mode, or
   comes to or from `display: contents`. Gecko leaves a part of that to its layout.
 
-## Cascade the same rules once for the same parent style
+## Cascade the same rules once for all that inherit the same
 
 Upstream candidate. Elements that were not matched against the last 32 at their
-depth cascaded their rules again, although others with the same rules below the
-same parent style had done so, and links and pseudo-elements always did. In
+depth cascaded their rules again, although others with the same rules that
+inherit the same had done so, and links and pseudo-elements always did. In
 `sharing/by_rules.rs`, a traversal now keeps every style by what a cascade reads:
-the rules, the styles of the parent and the layout parent, the flags from
-matching and the name of the element. It takes the place of `lookup_by_rules` in
+the rules, what the parent passes on, the display of the parent and the layout
+parent, the flags from matching and the name of the element. The parent style
+itself only counts for a style that takes values from it that are not inherited
+by themselves, so elements that differ in a place or a size of their own do not
+keep what is in them from sharing. It takes the place of `lookup_by_rules` in
 `sharing/mod.rs`. Styles that depend on more than that, such as those with
-`attr()`, `sibling-index()` or container units, are not kept. A debug build
-cascades each reused style again and compares.
+`attr()`, `sibling-index()` or container units, are not kept.
+
+`cascade_on_top` in `properties/cascade.rs` applies a `style` attribute to the
+style that the other rules of the element come to, if no other value depends on
+its declarations. `StyleAdjuster::reads` names the properties that lead to
+adjustments, and `RuleCacheConditions` tells whether there were any. Where that
+does not do, the element still takes the inherited values, and custom properties
+that are the same as those of another (`SubstitutionCache::share_map`), from
+there. A debug build cascades each style from a shortcut again, without any
+cache, and compares.
 
 ## Skip the animations of elements that have none
 

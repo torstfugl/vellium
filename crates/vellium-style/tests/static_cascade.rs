@@ -2030,6 +2030,126 @@ fn a_changed_variable_makes_each_style_once() {
     }
 }
 
+/// Puts rows with a class and a `style` attribute of their own in the body, each
+/// with a `<span>` in it, below a page with these rules.
+fn page_of_rows<'a>(
+    pack: &'a Pack,
+    rules: &str,
+    count: u32,
+    style: impl Fn(u32) -> String,
+) -> (Document, BatchDecoder, Cascade<'a>) {
+    let (mut document, mut decoder, mut cascade) = load(pack);
+    let mut strings = vec![rules.to_owned(), "row".into(), "style".into()];
+    let mut setup = vec![
+        record(Opcode::DefineAtom, 40, 2, 2),
+        record(Opcode::SetText, CSS, 0, 0),
+    ];
+    for index in 0..count {
+        let row = 1000 + 2 * index;
+        setup.extend([
+            record(Opcode::CreateElement, row, 6, 1),
+            record(Opcode::SetAttr, row, CLASS, 1),
+            record(Opcode::SetAttr, row, 40, strings.len() as u32),
+            record(Opcode::CreateElement, row + 1, 7, 1),
+            record(Opcode::Insert, row, row + 1, 0),
+            record(Opcode::Insert, BODY, row, CARD),
+        ]);
+        strings.push(style(index));
+    }
+    let strings: Vec<&str> = strings.iter().map(String::as_str).collect();
+    let setup = batch_bytes(&setup, &strings);
+    document.apply_journal(&mut decoder, &setup).unwrap();
+    let media = screen(800.0, 600.0, 1.0);
+    cascade.update(&mut document, media).unwrap();
+    (document, decoder, cascade)
+}
+
+/// A place, a size or a variable of its own does not keep an element from
+/// sharing the styles of what is in it with others.
+#[test]
+fn what_is_in_elements_with_an_inline_style_shares_its_style() {
+    const ROWS: u32 = 40;
+    let pack = fixture();
+    let rules = ":root { --ink: red } :root.blue { --ink: blue }
+        .row { --gap: 2px; color: var(--ink); display: flex }
+        .row > span { background: var(--ink); padding: var(--own, var(--gap)) }";
+    let styles: [fn(u32) -> String; 4] = [
+        |index| format!("top: {index}px"),
+        |index| format!("position: absolute; display: grid; top: {index}px"),
+        |index| format!("--own: {}px; top: {index}px", index % 3),
+        |index| format!("width: var(--gap); background-color: rgb({index} 0 0)"),
+    ];
+    for style in styles {
+        let text = style(4);
+        let (mut document, mut decoder, mut cascade) = page_of_rows(&pack, rules, ROWS, style);
+        for class in ["blue", ""] {
+            let edit = batch_bytes(&[record(Opcode::SetAttr, HTML, CLASS, 0)], &[class]);
+            document.apply_journal(&mut decoder, &edit).unwrap();
+            cascade
+                .update(&mut document, screen(800.0, 600.0, 1.0))
+                .unwrap();
+            let style = |node| document.computed_style(id(node)).unwrap();
+            let blue = f32::from(u8::from(!class.is_empty()));
+            for index in 0..ROWS {
+                let row = style(1000 + 2 * index);
+                let ink = [1.0 - blue, 0.0, blue];
+                assert_eq!(row.get_color().raw_components()[..3], ink, "{text}");
+            }
+            // The first ones are what the others are compared with.
+            for index in 6..ROWS {
+                let [one, other] = [index % 3 + 3, index].map(|row| style(1001 + 2 * row));
+                assert!(Arc::ptr_eq(&one, &other), "{text}: '{class}' in {index}");
+            }
+        }
+    }
+}
+
+/// An inline style that changes what other values come to, in the element or in
+/// what is in it, is not taken for one that only adds a value.
+#[test]
+fn an_inline_style_reaches_the_values_that_depend_on_it() {
+    use style::properties::{LonghandId, PropertyDeclarationId};
+    let styles = [
+        ("display: flex", ["flex", "5px", "block"]),
+        ("display: block", ["block", "5px", "inline"]),
+        ("position: static", ["inline", "5px", "inline"]),
+        ("width: var(--none)", ["block", "auto", "inline"]),
+        ("float: left; position: static", ["block", "5px", "inline"]),
+        ("width: 7px; width: 9px", ["block", "9px", "inline"]),
+        (
+            "position: static; display: contents",
+            ["contents", "5px", "inline"],
+        ),
+    ];
+    let count = styles.len() as u32;
+    let pack = fixture();
+    let rules = ".row { position: absolute; display: inline; width: 5px } .blue { --ink: blue }";
+    let (mut document, mut decoder, mut cascade) = page_of_rows(&pack, rules, 4 * count, |index| {
+        styles[(index % count) as usize].0.to_owned()
+    });
+    for class in ["blue", ""] {
+        for index in 0..4 * count {
+            let (inline, expected) = styles[(index % count) as usize];
+            let value = |node, property| {
+                let style = document.computed_style(id(node)).unwrap();
+                style.computed_value_to_string(PropertyDeclarationId::Longhand(property))
+            };
+            let row = 1000 + 2 * index;
+            let values = [
+                value(row, LonghandId::Display),
+                value(row, LonghandId::Width),
+                value(row + 1, LonghandId::Display),
+            ];
+            assert_eq!(values, expected, "{inline} in row {index}");
+        }
+        let edit = batch_bytes(&[record(Opcode::SetAttr, HTML, CLASS, 0)], &[class]);
+        document.apply_journal(&mut decoder, &edit).unwrap();
+        cascade
+            .update(&mut document, screen(800.0, 600.0, 1.0))
+            .unwrap();
+    }
+}
+
 /// Children get a new style from a changed parent only where a value they
 /// inherit changed.
 #[test]
