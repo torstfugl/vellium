@@ -51,3 +51,5 @@ The source is from the crates.io release at Parley commit
   after it, and with that of the paragraph at the end.
 - `shape/mod.rs`: a language that fontique has no fallback fonts for, such as English,
   asks for those of the script alone, which fontique keeps.
+- `data.rs`: whitespace at the end of a line does not count in the content widths
+  of text in the other direction than the paragraph either.

@@ -546,11 +546,6 @@ impl ContentWidthsMeasurer {
                     let run_spacing = layout_data.runs[item.index].spacing;
                     let hyphen = layout_data.shaped_text.runs()[item.index].hyphen;
                     let hyphen = hyphen.map_or(0., |(_, advance)| advance);
-                    // Trailing whitespace can only hang if it ends up at the line's end edge after
-                    // bidi reordering. We don't currently apply UAX #9 L1 (resetting trailing
-                    // whitespace to paragraph level), so only logically-last items that match the
-                    // paragraph level are guaranteed to be at that edge.
-                    let can_hang = item.bidi_level == layout_data.base_level;
                     let is_rtl = item.bidi_level.is_rtl();
 
                     if run_spacing.is_zero() {
@@ -558,7 +553,6 @@ impl ContentWidthsMeasurer {
                             &layout_data.styles,
                             slice,
                             run_spacing,
-                            can_hang,
                             is_rtl,
                             layout_data.tab_stops,
                             hyphen,
@@ -568,7 +562,6 @@ impl ContentWidthsMeasurer {
                             &layout_data.styles,
                             slice,
                             run_spacing,
-                            can_hang,
                             is_rtl,
                             layout_data.tab_stops,
                             hyphen,
@@ -615,7 +608,6 @@ impl ContentWidthsMeasurer {
         styles: &[Style<B>],
         slice: ShapedSlice<'_>,
         spacing: Spacing,
-        can_hang: bool,
         is_rtl: bool,
         tab_stops: TabStops,
         hyphen: f32,
@@ -693,8 +685,9 @@ impl ContentWidthsMeasurer {
 
             // A cluster hangs if all of its characters hang. Its first character is checked via the
             // cached flags so the common case never touches `characters`.
-            let hangs = can_hang
-                && whitespace_hangs(whitespace, style)
+            // Vellium: in text of either direction, as the line gives the whitespace at
+            // its end the level of the paragraph.
+            let hangs = whitespace_hangs(whitespace, style)
                 && (cluster.char_len() == 1
                     || slice
                         .characters_in(cluster.chars_range())
