@@ -115,6 +115,38 @@ impl InstalledFonts {
     }
 }
 
+#[cfg(test)]
+mod fallback_tests {
+    use super::*;
+
+    /// Parley's `begin_segment` asks for the second in place of the first, as
+    /// fontique keeps only that.
+    #[test]
+    fn a_language_without_fonts_of_its_own_has_those_of_the_script() {
+        let mut fonts = InstalledFonts::default().context().collection;
+        let mut untracked = 0;
+        for script in [
+            "Latn", "Cyrl", "Grek", "Arab", "Hebr", "Hani", "Deva", "Zyyy",
+        ] {
+            let script: fontique::Script = script.parse().unwrap();
+            for language in [
+                "en", "en-US", "nb", "de-CH", "ru", "ja", "he", "ar", "zh-TW",
+            ] {
+                let language = parley::Language::parse(language).unwrap();
+                let key = fontique::FallbackKey::new(script, Some(&language));
+                if key.is_tracked() {
+                    continue;
+                }
+                untracked += 1;
+                let asked: Vec<_> = fonts.fallback_families(key).collect();
+                let kept: Vec<_> = fonts.fallback_families(script).collect();
+                assert_eq!(asked, kept, "{script} in {language}");
+            }
+        }
+        assert!(untracked > 40);
+    }
+}
+
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;

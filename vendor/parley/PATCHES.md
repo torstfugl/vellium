@@ -49,3 +49,5 @@ The source is from the crates.io release at Parley commit
   `Layout::set_aligned_groups` gives their sizes.
 - `shape/mod.rs`: an out-of-flow box goes along with the direction of the text
   after it, and with that of the paragraph at the end.
+- `shape/mod.rs`: a language that fontique has no fallback fonts for, such as English,
+  asks for those of the script alone, which fontique keeps.

@@ -299,10 +299,14 @@ impl<'a, 'b, B: Brush> parley_engine::FontSelector for FontSelector<'a, 'b, B> {
         segment: &parley_engine::itemize::Segment,
         options: &ShapeOptions<'_>,
     ) {
-        self.query.set_fallbacks(fontique::FallbackKey::new(
-            segment.script,
-            options.language.as_ref(),
-        ));
+        let key = fontique::FallbackKey::new(segment.script, options.language.as_ref());
+        // Vellium: a language without a font of its own has the fallback of its script.
+        // Fontique keeps the answer only for that key, and asks the system each time for the other.
+        self.query.set_fallbacks(if key.is_tracked() {
+            key
+        } else {
+            segment.script.into()
+        });
         self.query_yields_font = None;
     }
 
