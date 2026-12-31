@@ -12,6 +12,7 @@ use vellium_types::{
         self, Direction, DocumentEngine, EngineError, FrameInput, MeasureText, MediaState,
         ParsedName, ParsedNode, Pseudo, Query, QueryValue, SelectMode,
     },
+    fragment::{FragmentTree, MirrorRead},
     journal::Opcode,
     render::{DragImageSpec, FrameId, FramePainter, FrameTick},
 };
@@ -98,7 +99,34 @@ impl FrameState {
     }
 }
 
+/// Asks the painter what is at a point, until the fragments that it needs for
+/// that are there.
+fn hit_test<T>(
+    engine: &mut dyn DocumentEngine,
+    painter: &dyn FramePainter,
+    test: impl Fn(&dyn FramePainter, &FragmentTree, &dyn MirrorRead) -> T,
+) -> Result<T, EngineError> {
+    loop {
+        let (fragments, mirror) = engine.snapshot();
+        let found = test(painter, fragments, mirror);
+        let late = painter.take_late();
+        if late.is_empty() {
+            return Ok(found);
+        }
+        engine.make_late_fragments(Some(&late))?;
+    }
+}
+
 impl Bridge<'_> {
+    fn hit(&mut self, point: Point) -> Result<Option<NodeId>, DocumentError> {
+        let hit = hit_test(
+            &mut *self.engine,
+            &*self.painter,
+            |painter, tree, mirror| painter.hit_test(tree, mirror, point),
+        );
+        self.shutdown.engine(hit)
+    }
+
     /// What the painter knows as one box can be an SVG, whose parts the engine finds.
     fn svg_hits(&mut self, hit: NodeId, point: Point) -> Result<Vec<NodeId>, DocumentError> {
         match self.query(Query::SvgHits(hit, point))? {
@@ -110,8 +138,7 @@ impl Bridge<'_> {
     pub fn query(&mut self, query: Query<'_>) -> Result<QueryValue, DocumentError> {
         if let Query::ElementFromPoint(point) = query {
             self.layout()?;
-            let (fragments, mirror) = self.engine.snapshot();
-            let hit = self.painter.hit_test(fragments, mirror, point);
+            let hit = self.hit(point)?;
             let inside = hit.map(|hit| self.svg_hits(hit, point)).transpose()?;
             self.shutdown.check()?;
             let inside = inside.and_then(|inside| inside.first().copied());
@@ -119,8 +146,12 @@ impl Bridge<'_> {
         }
         if let Query::ElementsFromPoint(point) = query {
             self.layout()?;
-            let (fragments, mirror) = self.engine.snapshot();
-            let hits = self.painter.hit_test_all(fragments, mirror, point);
+            let hits = hit_test(
+                &mut *self.engine,
+                &*self.painter,
+                |painter, tree, mirror| painter.hit_test_all(tree, mirror, point),
+            );
+            let hits = self.shutdown.engine(hits)?;
             let mut all = Vec::with_capacity(hits.len());
             for hit in hits {
                 all.extend(self.svg_hits(hit, point)?);
@@ -135,15 +166,13 @@ impl Bridge<'_> {
             // the viewport that misses every element resolves against the
             // document, as Chromium's does.
             self.layout()?;
+            let hit = self.hit(point)?;
             let (fragments, mirror) = self.engine.snapshot();
             let inside = fragments
                 .nodes
                 .get(&fragments.root)
                 .is_some_and(|root| root.border_box.contains(point));
-            let hit = self
-                .painter
-                .hit_test(fragments, mirror, point)
-                .or_else(|| inside.then(|| mirror.document()));
+            let hit = hit.or_else(|| inside.then(|| mirror.document()));
             self.shutdown.check()?;
             let Some(hit) = hit else {
                 return Ok(QueryValue::Caret(None));
@@ -210,6 +239,14 @@ impl Bridge<'_> {
         let target = self.painter.document_id().node(node);
         let fallback = self.engine.drag_image_fallback(target);
         let dpr = self.input.tick.viewport.scale;
+        // The image has all that is in the element.
+        if self
+            .shutdown
+            .engine(self.engine.make_late_fragments(None))
+            .is_err()
+        {
+            return;
+        }
         let (fragments, mirror) = self.engine.snapshot();
         self.painter.set_drag_image(
             fragments,

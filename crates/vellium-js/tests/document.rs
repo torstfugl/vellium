@@ -1457,6 +1457,56 @@ fn real_pack_engine_and_painter_commit_javascript_mutations() {
     );
 }
 
+/// The painter and hit tests ask for the fragments that the engine left out.
+#[test]
+fn a_page_shows_and_answers_the_same_whether_its_fragments_come_late_or_not() {
+    support::initialize_v8();
+    let pack =
+        Pack::open(&File::open(key("tests/fixtures/pack/basic.appended.bin")).unwrap()).unwrap();
+    let show = |late: bool| {
+        let origin = Instant::now();
+        let (resources, updates) = resource_channel();
+        let mailbox = Arc::new(FrameMailbox::default());
+        let engine = StaticDocument::from_pack(&pack, URL.parse().unwrap(), resources.clone())
+            .unwrap()
+            .with_late_fragments(late);
+        let mut runner = DocumentRunner::new(
+            options(origin, true),
+            pack.document_bytes().unwrap(),
+            sources(|_| None),
+            Box::new(engine),
+            Box::new(Painter::new(mailbox.clone(), resources)),
+            Instant::now,
+        )
+        .unwrap();
+        let mut shown = Vec::new();
+        let steps = [
+            "const page = document.createElement('main');
+            page.innerHTML = Array.from({ length: 900 }, (_, i) =>
+              `<p id=p${i} style='margin: 0; font: 16px/20px serif'>paragraph <b>${i}</b></p>`).join('');
+            document.body.replaceChildren(page); document.body.style.margin = 0; 0",
+            "scrollTo(0, 9000)",
+            "const at = y => document.elementFromPoint(20, y)?.id;
+            for (let i = 0; i < 300; i++) page.firstChild.remove(); [at(5), at(95), scrollY]",
+            "scrollTo(0, 3000); const caret = document.caretPositionFromPoint(30, 50);
+            [at(5), document.elementsFromPoint(20, 45).map(e => e.id), caret.offsetNode.data, caret.offset]",
+            "const box = page.children[500].getBoundingClientRect(); [box.top, box.height, page.scrollHeight]",
+        ];
+        for (index, step) in steps.into_iter().enumerate() {
+            shown.push(runner.eval(step).unwrap());
+            let index = index as u64 + 1;
+            runner.frame(tick(origin, index, index * 16)).unwrap();
+            let frame = mailbox.take_latest().expect("a frame");
+            shown.push(format!("{} items", frame.frame.display_list.len()));
+        }
+        drop(updates);
+        shown
+    };
+    let late = show(true);
+    assert_eq!(late, show(false));
+    assert_eq!(late[4], r#"["p450","p454",3000]"#);
+}
+
 #[test]
 fn a_child_frame_flushes_once_and_only_the_window_publishes() {
     use std::sync::atomic::{AtomicUsize, Ordering};

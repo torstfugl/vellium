@@ -7,8 +7,8 @@
 //!    was set well before the last key waits until the key is shown.
 //! 4. Idle callbacks, for at most `MAX_IDLE_PERIOD_MS`, and not while the next
 //!    key could come or the view scrolls. `typing` knows when that is.
-//! 5. Maintenance, in pauses: work that V8 posts, a garbage collection, and
-//!    caching the code that input ran. V8's work also goes before the tasks
+//! 5. Maintenance, in pauses: fragments that no frame needed yet, work that V8
+//!    posts, a garbage collection, and caching the code that input ran. V8's work also goes before the tasks
 //!    of 3, but not between a key and its frame.
 //!
 //! Input and frames that come during 3 and 4 end them after the callback that
@@ -50,8 +50,15 @@ fn is_key_or_click(message: &DocumentTask) -> bool {
 /// slowly takes one about every 100 ms.
 const SCROLLING: Duration = Duration::from_millis(150);
 
+/// How long fragments are made ahead of time before the thread looks for input
+/// and frames again. It ends with the group that is being made, of about 20
+/// blocks.
+pub(super) const FRAGMENTS_AT_ONCE: Duration = Duration::from_micros(500);
+
 /// One piece of work for a pause.
 pub(super) enum Maintenance {
+    /// Makes some of the fragments that the last frame did not need.
+    MakeFragments,
     /// Caches the code of the module at an index.
     CacheCode(usize),
     CollectGarbage,
@@ -69,6 +76,7 @@ pub(super) struct Schedule {
     pumps: IdlePumps,
     collection: IdleCollection,
     caching: CodeCaching,
+    late_fragments: bool,
 }
 
 impl Schedule {
@@ -81,6 +89,7 @@ impl Schedule {
             pumps: IdlePumps::after(real),
             collection: IdleCollection::after(real),
             caching: CodeCaching::new(),
+            late_fragments: false,
         }
     }
 
@@ -201,26 +210,43 @@ impl Schedule {
             .fold(longest, Duration::min)
     }
 
-    /// The time until there is maintenance to do. Only the work V8 posts goes
-    /// on while a frame is wanted. The frame may never come in a hidden window.
-    pub fn maintenance_wait(&self, wants_frame: bool) -> Option<Duration> {
+    /// Whether there are fragments left to make.
+    pub fn left_fragments(&mut self, late: bool) {
+        self.late_fragments = late;
+    }
+
+    /// How long fragments that are left wait for a key that can come. A view that
+    /// scrolls needs some of them for its next frame, so they are also made
+    /// between those.
+    fn fragments_wait(&self, now: Instant, wants_frame: bool) -> Option<Duration> {
+        let pause = self.typing.pause(now, FRAGMENTS_AT_ONCE, None);
+        (self.late_fragments && !wants_frame).then(|| pause.unwrap_or_default())
+    }
+
+    /// The time from `now` until there is maintenance to do. Only the work V8
+    /// posts goes on while a frame is wanted. The frame may never come in a
+    /// hidden window.
+    pub fn maintenance_wait(&self, now: Instant, wants_frame: bool) -> Option<Duration> {
         let real = Instant::now();
         let paused = [self.collection.wait(real), self.caching.wait(real)];
         self.pumps
             .wait(real)
             .into_iter()
             .chain(paused.into_iter().flatten().filter(|_| !wants_frame))
+            .chain(self.fragments_wait(now, wants_frame))
             .min()
     }
 
     /// Takes the maintenance that is due.
-    pub fn maintenance(&mut self, wants_frame: bool) -> Vec<Maintenance> {
+    pub fn maintenance(&mut self, now: Instant, wants_frame: bool) -> Vec<Maintenance> {
         let real = Instant::now();
+        let fragments = self.fragments_wait(now, wants_frame) == Some(Duration::ZERO);
         let caching = self.caching.due(real).filter(|_| !wants_frame);
         let collect = !wants_frame && self.collection.take_due(real);
         caching
             .map(Maintenance::CacheCode)
             .into_iter()
+            .chain(fragments.then_some(Maintenance::MakeFragments))
             .chain(collect.then_some(Maintenance::CollectGarbage))
             .chain(self.pumps.take_due(real).then_some(Maintenance::PumpV8))
             .collect()
@@ -296,13 +322,39 @@ mod tests {
 
     #[test]
     fn a_wanted_frame_holds_back_the_collection() {
-        let mut schedule = Schedule::new();
+        let (mut schedule, now) = (Schedule::new(), Instant::now());
         schedule.collection = IdleCollection::after(Instant::now() - Duration::from_secs(20));
-        assert!(schedule.maintenance_wait(true) > Some(Duration::ZERO));
-        assert_eq!(schedule.maintenance_wait(false), Some(Duration::ZERO));
-        assert!(schedule.maintenance(true).is_empty());
-        let due = schedule.maintenance(false);
+        assert!(schedule.maintenance_wait(now, true) > Some(Duration::ZERO));
+        assert_eq!(schedule.maintenance_wait(now, false), Some(Duration::ZERO));
+        assert!(schedule.maintenance(now, true).is_empty());
+        let due = schedule.maintenance(now, false);
         assert!(matches!(due[..], [Maintenance::CollectGarbage]));
-        assert!(schedule.maintenance(false).is_empty());
+        assert!(schedule.maintenance(now, false).is_empty());
+    }
+
+    #[test]
+    fn fragments_are_made_when_no_frame_waits_and_no_key_can_come() {
+        let (mut schedule, start) = (Schedule::new(), Instant::now());
+        let makes = |schedule: &mut Schedule, time, wants_frame| {
+            let due = schedule.maintenance(start + ms(time), wants_frame);
+            due.iter()
+                .any(|work| matches!(work, Maintenance::MakeFragments))
+        };
+        assert!(!makes(&mut schedule, 0, false));
+        schedule.left_fragments(true);
+        assert_eq!(schedule.maintenance_wait(start, false), Some(ms(0)));
+        assert!(makes(&mut schedule, 0, false) && !makes(&mut schedule, 0, true));
+        schedule.scrolled(start);
+        assert!(makes(&mut schedule, 10, false));
+        for key in [0, 150, 300] {
+            schedule.typing.key(start + ms(key), "a");
+        }
+        // The key has yet to be shown.
+        assert!(!makes(&mut schedule, 310, false));
+        schedule.frame_shown(start + ms(315));
+        assert!(makes(&mut schedule, 320, false));
+        // The next one can come any moment.
+        assert!(!makes(&mut schedule, 420, false));
+        assert!(schedule.fragments_wait(start + ms(420), false) > Some(ms(0)));
     }
 }

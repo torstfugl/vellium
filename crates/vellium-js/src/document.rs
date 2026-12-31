@@ -23,7 +23,7 @@ pub(crate) use context::last_full_collection;
 use context::{DocumentIsolate, RealmInit};
 pub use frames::{ChildDocumentFactory, ChildDocumentServices};
 use inbox::Inbox;
-use schedule::{Maintenance, Schedule, goes_first, is_input};
+use schedule::{FRAGMENTS_AT_ONCE, Maintenance, Schedule, goes_first, is_input};
 
 use std::{
     collections::VecDeque,
@@ -676,7 +676,10 @@ impl<'engine> DocumentRunner<'engine> {
             let wants_frame = self.realm.demand.has_work();
             let wait = app_wait
                 .into_iter()
-                .chain(self.schedule.maintenance_wait(wants_frame))
+                .chain(
+                    self.schedule
+                        .maintenance_wait((self.realm.clock)(), wants_frame),
+                )
                 .chain(left.then_some(Duration::ZERO))
                 .chain((!held.is_empty()).then(|| self.paste_wait().unwrap_or_default()))
                 .min();
@@ -897,8 +900,13 @@ impl<'engine> DocumentRunner<'engine> {
                 }
                 last_sequence = Some(tick.sequence);
             } else if only_hints && app_wait.is_none_or(|wait| before_wait.elapsed() < wait) {
-                for work in self.schedule.maintenance(wants_frame) {
+                let now = (self.realm.clock)();
+                for work in self.schedule.maintenance(now, wants_frame) {
                     match work {
+                        Maintenance::MakeFragments => {
+                            let late = self.make_fragments_ahead()?;
+                            self.schedule.left_fragments(late);
+                        }
                         Maintenance::CacheCode(module) => {
                             let grew =
                                 self.with_realm(|scope, _| loader::cache_used_code(scope, module));
@@ -1696,6 +1704,9 @@ impl<'engine> DocumentRunner<'engine> {
             .isolate
             .commit_window(self.realm.key, &tick, focus, menu)?;
         self.next_caret_blink = deadline;
+        let late = self
+            .with_realm(|scope, _| with_bridge(scope, |bridge| bridge.engine.has_late_fragments()));
+        self.schedule.left_fragments(late);
         self.schedule.frame_shown((self.realm.clock)());
         for (child, entries) in self.children.iter_mut().zip(child_entries) {
             self.isolate
@@ -1710,6 +1721,23 @@ impl<'engine> DocumentRunner<'engine> {
                 intersections,
             })
         })
+    }
+
+    /// Makes fragments that no frame needed for a moment. Returns whether to go
+    /// on later.
+    fn make_fragments_ahead(&mut self) -> Result<bool, DocumentError> {
+        let start = Instant::now();
+        self.with_realm(|scope, _| {
+            with_bridge(scope, |bridge| {
+                while bridge.engine.make_fragments_ahead()? {
+                    if start.elapsed() >= FRAGMENTS_AT_ONCE {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            })
+        })
+        .map_err(DocumentError::Engine)
     }
 
     pub fn eval(&mut self, script: &str) -> Result<String, DocumentError> {

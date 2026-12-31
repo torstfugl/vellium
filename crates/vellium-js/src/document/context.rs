@@ -16,7 +16,7 @@ use v8::{Function, Global, Local, Object, PinScope};
 use vellium_types::{
     engine::{DocumentEngine, MediaState},
     pack::{ScriptEntry, ScriptFlags, ScriptKind},
-    render::FramePainter,
+    render::{FramePainter, PaintError},
 };
 
 use super::{
@@ -243,7 +243,7 @@ impl<'engine> DocumentIsolate<'engine> {
             input,
             ..
         } = &mut *bridge;
-        let (fragments, mirror) = engine.snapshot();
+        let mut tap = tap.as_mut();
         let menu_bridge = menu.and_then(|(key, active, app_viewport)| {
             Some((self.bridges.get(&key)?.borrow(), active, app_viewport))
         });
@@ -257,29 +257,40 @@ impl<'engine> DocumentIsolate<'engine> {
                 active: *active,
             }
         });
-        let mut commit = |children: &[vellium_types::render::EmbeddedDocument<'_>]| {
-            if let Some(tap) = tap.as_mut() {
-                tap.frame(
-                    painter.document_id(),
+        let id = loop {
+            let (fragments, mirror) = engine.snapshot();
+            let mut commit = |children: &[vellium_types::render::EmbeddedDocument<'_>]| {
+                if let Some(tap) = tap.take() {
+                    tap.frame(
+                        painter.document_id(),
+                        tick,
+                        input,
+                        focus,
+                        others || !children.is_empty(),
+                    );
+                }
+                painter.commit_documents(
                     tick,
-                    input,
+                    fragments,
+                    mirror,
+                    vellium_types::render::WindowDocuments { children, menu },
                     focus,
-                    others || !children.is_empty(),
-                );
+                )
+            };
+            let committed = match &self.frames {
+                Some(tree) => tree.with_snapshots(commit),
+                None => commit(&[]),
+            };
+            match committed {
+                // Only what is in reach of the screen has its fragments yet, and
+                // this frame reaches further.
+                Err(PaintError::Late(groups)) => {
+                    let made = engine.make_late_fragments(Some(&groups));
+                    made.map_err(DocumentError::Engine)?;
+                }
+                committed => break committed.map_err(DocumentError::Paint)?,
             }
-            painter.commit_documents(
-                tick,
-                fragments,
-                mirror,
-                vellium_types::render::WindowDocuments { children, menu },
-                focus,
-            )
         };
-        let id = match &self.frames {
-            Some(tree) => tree.with_snapshots(commit),
-            None => commit(&[]),
-        }
-        .map_err(DocumentError::Paint)?;
         Ok((id, painter.next_caret_blink()))
     }
 
