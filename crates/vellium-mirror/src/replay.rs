@@ -1418,13 +1418,15 @@ impl Changes<'_> {
         let node = self.node_mut(id)?;
         node.dirty |= ALL_DIRTY;
         let mut ancestor = node.parent.or_else(|| shadow_host(node));
-        while let Some(id) = ancestor {
-            let Ok(node) = self.node_mut(id) else {
-                // The host of a shadow root can be released first.
-                break;
-            };
-            node.descendants |= ALL_DIRTY;
+        // The host of a shadow root can be released first.
+        while let Some(id) = ancestor
+            && let Ok(node) = self.node(id)
+        {
             ancestor = node.parent.or_else(|| shadow_host(node));
+            // Most have the mark, and one that is written to is copied.
+            if node.descendants != ALL_DIRTY {
+                self.node_mut(id)?.descendants = ALL_DIRTY;
+            }
         }
         Ok(())
     }
