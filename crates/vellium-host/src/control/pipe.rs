@@ -428,7 +428,14 @@ mod tests {
                         Instant::now()
                     }
                 });
-                assert_eq!(stream.read(&mut [0; 8]).unwrap(), 1);
+                // As in the host, a wait that ends too early on a busy machine is repeated.
+                let count = loop {
+                    match stream.read(&mut [0; 8]) {
+                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                        other => break other.unwrap(),
+                    }
+                };
+                assert_eq!(count, 1);
                 let read = Instant::now();
                 read.saturating_duration_since(sender.join().unwrap())
             })
