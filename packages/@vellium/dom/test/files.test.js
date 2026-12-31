@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { installDOM } from "@vellium/dom";
+import { DragController, installDOM } from "@vellium/dom";
 import { diskFile } from "../dist/fetch.js";
 import { installTransport } from "../dist/transport.js";
 import { installDisk } from "./fixtures/disk.js";
@@ -12,8 +12,9 @@ function page() {
   const global = {};
   const document = installDOM(global);
   const disk = installDisk(global, document);
+  const controller = new DragController(document, { postTask: callback => setTimeout(callback) });
   const file = (name, contents) => diskFile(global, disk.info({ name, contents }));
-  return { global, document, disk, file };
+  return { global, document, disk, controller, file };
 }
 const failing = name => Object.assign(new Error(), { name, length: 5 });
 const drained = () => new Promise(resolve => setTimeout(resolve, 5));
@@ -108,6 +109,50 @@ test("a file that changed or is gone cannot be read", async () => {
     await assert.rejects(lost.stream().getReader().read(), { name: "TypeError", message: "network error" });
     await assert.rejects(new Response(lost).text(), { name: "TypeError", message: "Failed to fetch" });
   }
+});
+
+const tree = { "a.txt": "a", sub: { "one.js": "one" } };
+
+function picker({ document }, attributes) {
+  const input = document.body.appendChild(document.createElement("input"));
+  input.setAttribute("type", "file");
+  for (const name of attributes) input.setAttribute(name, "");
+  const events = [];
+  for (const type of ["input", "change", "cancel"]) {
+    input.addEventListener(type, event => events.push([type, event.bubbles, event.composed, input.files.length].join(" ")));
+  }
+  return { input, events, paths: () => [...input.files].map(file => file.name) };
+}
+
+test("choosing the same file again is a cancel", async () => {
+  const scope = page();
+  const { input, events } = picker(scope, []);
+  for (const contents of ["one", "one", "two"]) {
+    scope.disk.choose([{ name: "a.txt", contents }]);
+    input.click();
+    await drained();
+  }
+  assert.deepEqual(events, ["input true true 1", "change true false 1", "cancel true false 1", "input true true 1", "change true false 1"]);
+});
+
+test("folders and files dropped on file inputs", async () => {
+  const scope = page();
+  const { controller, disk } = scope;
+  const drop = async (input, ...nodes) => {
+    const taken = controller.externalDrop(input, nodes.map(node => disk.info(node)), { clientX: 1, clientY: 1 }, 1);
+    await drained();
+    return taken;
+  };
+  const folder = { name: "tree", contents: tree }, file = { name: "f.txt", contents: "f" };
+  const one = picker(scope, []), many = picker(scope, ["multiple"]);
+
+  assert.equal(await drop(one.input, file, folder), false, "one input takes one file");
+  assert.deepEqual(one.events, []);
+  assert.equal(await drop(one.input, folder), true);
+  assert.deepEqual([one.paths(), one.input.files[0].size], [["tree"], 4096]);
+  await assert.rejects(one.input.files[0].text(), { name: "NotFoundError" });
+  await drop(many.input, file, folder);
+  assert.deepEqual(many.paths(), ["f.txt", "tree"]);
 });
 
 test("a WebSocket sends files in their place among other messages", async () => {

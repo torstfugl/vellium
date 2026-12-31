@@ -274,7 +274,7 @@ export class DragController {
     }
     if (accepted) {
       operation.effect = allows(state.effectAllowed, state.dropEffect) ? state.dropEffect : "none";
-    } else if (operation.source === null && dropTarget(elementChain(operation.under)) !== null) {
+    } else if (operation.source === null && dropTarget(elementChain(operation.under), operation.transfer.items.length) !== null) {
       operation.effect = "copy";
     } else {
       // An editable text field accepts text drops by default, and so does an
@@ -368,7 +368,7 @@ export class DragController {
       dragTransfer.mode(operation.transfer, "readonly");
       handled = !this.#event("drop", operation.under, init, true, time);
       dragTransfer.mode(operation.transfer, "protected");
-      const input = handled || files.length === 0 ? null : dropTarget(elementChain(operation.under));
+      const input = handled || files.length === 0 ? null : dropTarget(elementChain(operation.under), files.length);
       if (input?.isConnected) {
         dropFiles(input, files, time);
         handled = true;

@@ -307,7 +307,10 @@ test("a file input takes files from the dialog and from a drop", gated, async ()
       await driver.request("fileDialog.queue", { kind: "open", path: one });
       await driver.click({ x: left + 10, y: top + height / 2 });
       await has("one.txt", "one.txt|input C:\\fakepath\\one.txt,change C:\\fakepath\\one.txt");
+      // As in Chromium, an input for one file refuses two.
       await driver.dropFiles(left + width - 10, top + height / 2, [two, one]);
+      await has("one.txt", "one.txt|");
+      await driver.dropFiles(left + width - 10, top + height / 2, [two]);
       await has("two.txt", "two.txt|input C:\\fakepath\\two.txt,change C:\\fakepath\\two.txt");
       await driver.eval("x.multiple = true");
       await driver.dropFiles(left + width - 10, top + height / 2, [two, one]);

@@ -43,6 +43,7 @@ export function installDisk(global, document) {
       else if (typeof file.contents !== "string") answer(id, ["unreadable", "NotFoundError"]);
       else answer(id, ["read", new TextEncoder().encode(file.contents.slice(start, end))]);
     },
+    fileSame: (a, b) => a.name === b.name && a.contents === b.contents,
     fileOpen(id, accept, multiple) {
       sent.push(["open", accept, multiple]);
       const chosen = dialog;

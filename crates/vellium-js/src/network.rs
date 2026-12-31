@@ -148,6 +148,7 @@ pub(crate) fn install(
     binding!("fetchCredit", fetch_credit);
     binding!("fetchCancel", cancel);
     binding!("fileRead", file_read);
+    binding!("fileSame", file_same);
     binding!("socketOpen", socket_open);
     binding!("socketSend", socket_send);
     binding!("socketClose", socket_close);
@@ -555,6 +556,18 @@ fn file_read(
     {
         let (start, end) = (start as u64, end as u64);
         network(scope).transport.read_file(id, file, start, end);
+    }
+}
+
+/// Whether two handles stand for the same file.
+fn file_same(
+    scope: &mut PinScope<'_, '_>,
+    args: FunctionCallbackArguments<'_>,
+    mut result: ReturnValue<'_>,
+) {
+    let files = [0, 1].map(|index| crate::files::file(scope, args.get(index)));
+    if let [Some(a), Some(b)] = files {
+        result.set_bool(a.path() == b.path());
     }
 }
 

@@ -15,6 +15,7 @@ export type FileInfo = [name: string, type: string, modified: number, size: numb
 export type DiskHost = {
   /** Answers through the listener of `id`. */
   fileRead?(id: number, file: FileHandle, start: number, end: number): void;
+  fileSame?(a: FileHandle, b: FileHandle): boolean;
 };
 type Subscribe = (listener: (kind: string, payload: unknown) => void) => number;
 
@@ -50,6 +51,17 @@ async function readRange([file, start, end]: Range): Promise<Bytes> {
     });
     host.fileRead(id, file, start, end);
   });
+}
+
+/** The file that data is the whole of, if it is just one. */
+function fileOf(data: BlobData | undefined): FileHandle | undefined {
+  const part = data instanceof Uint8Array || data?.length !== 1 ? undefined : data[0];
+  return part instanceof Uint8Array ? undefined : part?.[0];
+}
+
+export function sameFile(a: BlobData | undefined, b: BlobData | undefined): boolean {
+  const [first, second] = [fileOf(a), fileOf(b)];
+  return first !== undefined && second !== undefined && host.fileSame(first, second);
 }
 
 function partSize(part: Bytes | Range): number { return part instanceof Uint8Array ? part.length : part[2] - part[1]; }

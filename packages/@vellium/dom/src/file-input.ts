@@ -33,8 +33,8 @@ inputControl(["file"], {
   open: pickFile,
 });
 
-/** The file input that takes the files dropped on an element, if there is one. */
-export function dropTarget(chain: readonly Element[]): HTMLInputElement | null {
+/** The file input that takes a number of files dropped on an element, if there is one. */
+export function dropTarget(chain: readonly Element[], count: number): HTMLInputElement | null {
   const input = chain.find((element): element is HTMLInputElement => implementsNode(element, HTMLInputElement));
-  return input?.type === "file" && !disabledControl(input) ? input : null;
+  return input?.type === "file" && !disabledControl(input) && (count === 1 || input.multiple) ? input : null;
 }

@@ -32,6 +32,8 @@ import { selectAllContents, selectAllRange } from "./editing/select-all.js";
 import { selectedRange } from "./editing/typing.js";
 import { clickedText, moveWord } from "./editing/words.js";
 import { renderedInnerText } from "./inner-text.js";
+import { sameFile } from "./disk.js";
+import { blobData } from "./fetch.js";
 import type { DOMFile } from "./file-list.js";
 import { AbortController, AbortSignal } from "./abort.js";
 import { hasTransientActivation } from "./activation.js";
@@ -3286,19 +3288,20 @@ export class HTMLInputElement extends HTMLElement {
       const accept = this.accept.split(",").map(type => type.trim()).filter(Boolean);
       const multiple = this.multiple;
       const result = await open(accept, multiple);
-      if (this.type !== "file") return;
-      if (result === null || result.length === 0) {
-        dispatchTrustedEvent(this, new Event("cancel", { bubbles: true }));
-        return;
-      }
-      this[takeFiles](result);
+      if (this.type === "file") this[takeFiles](result ?? []);
     } finally {
       this.#fileDialogPending = false;
     }
   }
 
-  [takeFiles](files: readonly DOMFile[], time?: number): void {
-    this.#files = fileList(this.multiple ? [...files] : files.slice(0, 1));
+  [takeFiles](chosen: readonly DOMFile[], time?: number): void {
+    const files = this.multiple ? [...chosen] : chosen.slice(0, 1);
+    if (files.length === 0 || files.length === this.files!.length && files.every((file, i) => sameFile(blobData(file), blobData(this.files![i])))) {
+      // As in Chromium, choosing the same files again counts as choosing none.
+      dispatchTrustedEvent(this, new Event("cancel", { bubbles: true }), time);
+      return;
+    }
+    this.#files = fileList(files);
     syncControl(this, "set");
     writeValue(this, textOf(this));
     formHooks.touched(this, true);
