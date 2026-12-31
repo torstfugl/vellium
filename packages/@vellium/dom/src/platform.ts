@@ -291,7 +291,7 @@ export function installPlatform(global: Record<PropertyKey, unknown>, document: 
       const files: DOMFile[] = [];
       try {
         // Batches keep a folder with very many files from holding up the page.
-        await listFolder(fileOf(blobData(folder))!, batch => {
+        await listFolder(fileOf(blobData(folder))!, true, batch => {
           for (const info of batch) files.push(diskFile(global, info));
         });
       } catch {

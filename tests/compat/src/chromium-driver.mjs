@@ -250,6 +250,27 @@ export class ChromiumDriver extends AppDriver {
     await this._devtools("Input.insertText", { text });
   }
 
+  /** Answers the dialog of a file input, which takes the path of a folder too. */
+  async chooseFiles(selector, paths) {
+    const { root } = await this._devtools("DOM.getDocument");
+    const { nodeId } = await this._devtools("DOM.querySelector", { nodeId: root.nodeId, selector });
+    await this._devtools("DOM.setFileInputFiles", { nodeId, files: paths });
+  }
+
+  async dropHover(x, y, paths) {
+    await this._drag(["dragEnter", "dragOver"], x, y, paths);
+  }
+
+  async dropFiles(x, y, paths) {
+    await this._drag(["dragEnter", "dragOver", "drop"], x, y, paths);
+  }
+
+  async _drag(types, x, y, files) {
+    for (const type of types) {
+      await this._devtools("Input.dispatchDragEvent", { type, x, y, data: { items: [], files, dragOperationsMask: 1 } });
+    }
+  }
+
   async _devtools(method, params) {
     this._session ??= await this._context.newCDPSession(this._page);
     return this._session.send(method, params);

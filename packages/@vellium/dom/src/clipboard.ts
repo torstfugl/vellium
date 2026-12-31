@@ -3,10 +3,11 @@
 import { DOMException, Event } from "./events.js";
 import { fileList, updateFileList } from "./file-list.js";
 import type { DOMFile } from "./file-list.js";
+import type { FileSystemEntry } from "./file-entries.js";
 import { blobData } from "./fetch.js";
 import type { NetworkBlob } from "./fetch.js";
 
-type TransferEntry = { type: string; value: string | DOMFile | null };
+type TransferEntry = { type: string; value: string | DOMFile | null; entry?: () => FileSystemEntry };
 const transferToken = Symbol("DataTransfer item constructor");
 
 function format(type: string): string {
@@ -28,6 +29,10 @@ export class DataTransferItem {
     if (itemStores.get(this)?.protected) return null;
     const value = this.#entry.value;
     return typeof value === "string" ? null : value;
+  }
+  /** Only what the user dropped is in a file system. */
+  webkitGetAsEntry(): FileSystemEntry | null {
+    return itemStores.get(this)?.protected ? null : this.#entry.entry?.() ?? null;
   }
   getAsString(callback: ((text: string) => void) | null): void {
     const store = itemStores.get(this);
@@ -143,9 +148,9 @@ export const dragTransfer = {
     store.entries = mimes.map(mime => ({ type: String(mime).toLowerCase(), value: null }));
     transfer.items[updateItems]();
   },
-  setFiles(transfer: DataTransfer, files: readonly DOMFile[]): void {
+  setFiles(transfer: DataTransfer, files: readonly DOMFile[], entries: readonly (() => FileSystemEntry)[]): void {
     const store = transferStores.get(transfer)!;
-    store.entries = files.map(file => ({ type: file.type, value: file }));
+    store.entries = files.map((file, index) => ({ type: file.type, value: file, entry: entries[index] }));
     transfer.items[updateItems]();
   },
 };

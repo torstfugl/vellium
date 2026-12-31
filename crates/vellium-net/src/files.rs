@@ -25,7 +25,7 @@ const READS: usize = 8;
 #[derive(Debug)]
 pub struct Listed {
     pub file: Arc<DiskFile>,
-    /// Its path from the folder that the user chose.
+    /// Its path from the folder that the user chose, when it was asked for.
     pub path: String,
 }
 
@@ -112,15 +112,30 @@ impl Transport {
         });
     }
 
-    /// Sends every file below a folder in several events, as there can be very
-    /// many. Each further one waits until the page asks for it with a credit,
-    /// so it can do other things between.
-    pub fn list_folder(&mut self, id: u32, folder: Arc<DiskFile>) {
+    /// Sends a file again as it is now.
+    pub fn renew_file(&mut self, id: u32, file: Arc<DiskFile>) {
+        self.start(id, move |events, _| async move {
+            let event = match on_disk(move || file.again()).await {
+                Ok(file) => Event::Listed(vec![Listed {
+                    file: file.into(),
+                    path: String::new(),
+                }]),
+                Err(error) => Event::Unreadable(error),
+            };
+            let _ = events.send((id, event));
+            let _ = events.send((id, Event::End));
+        });
+    }
+
+    /// Sends what a folder holds, or with `deep` every file below it, in
+    /// several events, as there can be very many. Each further one waits until
+    /// the page asks for it with a credit, so it can do other things between.
+    pub fn list_folder(&mut self, id: u32, folder: Arc<DiskFile>, deep: bool) {
         self.start(id, move |events, mut commands| async move {
             let sender = events.clone();
             let listed = on_disk(move || {
                 let mut batch = Vec::new();
-                folder.walk(|file, path| {
+                let mut found = |file: DiskFile, path| {
                     batch.push(Listed {
                         file: file.into(),
                         path,
@@ -130,7 +145,16 @@ impl Transport {
                         sender.send((id, Event::Listed(files))).is_ok()
                             && commands.blocking_recv().is_some()
                     }
-                })?;
+                };
+                if deep {
+                    folder.walk(found)?;
+                } else {
+                    for entry in folder.entries()? {
+                        if !found(entry, String::new()) {
+                            break;
+                        }
+                    }
+                }
                 if !batch.is_empty() {
                     let _ = sender.send((id, Event::Listed(batch)));
                 }
@@ -203,23 +227,26 @@ mod tests {
         let (sender, events) = mpsc::channel();
         let mut transport = Transport::new(Allowlist::default(), sender);
         let given = Arc::new(DiskFile::new(&root).unwrap());
-        transport.list_folder(1, given);
-        let mut sizes = Vec::new();
-        loop {
-            match next(&events) {
-                Event::Listed(files) => {
-                    sizes.push(files.len());
-                    if files.len() == LISTED {
-                        let next = events.recv_timeout(Duration::from_millis(20));
-                        assert!(next.is_err(), "the next batch waits");
-                        transport.credit(1, 1);
+        for deep in [false, true] {
+            transport.list_folder(1, given.clone(), deep);
+            let mut sizes = Vec::new();
+            loop {
+                match next(&events) {
+                    Event::Listed(files) => {
+                        assert!(files.iter().all(|listed| listed.path.is_empty() != deep));
+                        sizes.push(files.len());
+                        if files.len() == LISTED {
+                            let next = events.recv_timeout(Duration::from_millis(20));
+                            assert!(next.is_err(), "the next batch waits");
+                            transport.credit(1, 1);
+                        }
                     }
+                    Event::End => break,
+                    other => panic!("{other:?}"),
                 }
-                Event::End => break,
-                other => panic!("{other:?}"),
             }
+            assert_eq!(sizes, [LISTED, 3]);
         }
-        assert_eq!(sizes, [LISTED, 3]);
 
         let path = root.join("2.txt");
         fs::write(&path, "0123456789").unwrap();
@@ -261,7 +288,7 @@ mod tests {
         assert_eq!(body, b"1234567");
 
         fs::remove_file(&path).unwrap();
-        transport.read_file(5, file, 0, 1);
+        transport.renew_file(5, file);
         assert!(matches!(
             next(&events),
             Event::Unreadable(FileError::NotFound)

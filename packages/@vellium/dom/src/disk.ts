@@ -17,7 +17,8 @@ export type DiskHost = {
   fetchCredit(id: number, amount: number): void;
   /** Each of these answers through the listener of `id`. */
   fileRead?(id: number, file: FileHandle, start: number, end: number): void;
-  folderList?(id: number, folder: FileHandle): void;
+  fileRenew?(id: number, file: FileHandle): void;
+  folderList?(id: number, folder: FileHandle, deep: boolean): void;
   fileSame?(a: FileHandle, b: FileHandle): boolean;
 };
 type Subscribe = (listener: (kind: string, payload: unknown) => void) => number;
@@ -63,16 +64,26 @@ async function readRange([file, start, end]: Range): Promise<Bytes> {
   return bytes!;
 }
 
-/** Every file below a folder, given in batches. */
-export function listFolder(folder: FileHandle, each: (files: FileInfo[]) => void): Promise<void> {
+/** The files and folders in a folder, or every file below it, given in batches. */
+export function listFolder(folder: FileHandle, deep: boolean, each: (files: FileInfo[]) => void): Promise<void> {
   let id: number;
-  return request(request => host.folderList(id = request, folder), (kind, payload) => {
+  return request(request => host.folderList(id = request, folder, deep), (kind, payload) => {
     if (kind === "listed") {
       each(payload as FileInfo[]);
       host.fetchCredit(id, 1);
     }
     return kind === "end";
   });
+}
+
+/** A file as it is now. */
+export async function renewFile(file: FileHandle): Promise<FileInfo> {
+  let info: FileInfo;
+  await request(id => host.fileRenew(id, file), (kind, payload) => {
+    if (kind === "listed") [info] = payload as FileInfo[];
+    return kind === "end";
+  });
+  return info!;
 }
 
 /** The file that data is the whole of, if it is just one. */

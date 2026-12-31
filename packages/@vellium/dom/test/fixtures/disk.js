@@ -49,9 +49,13 @@ export function installDisk(global, document) {
       else if (typeof file.contents !== "string") answer(id, ["unreadable", "NotFoundError"]);
       else answer(id, ["read", new TextEncoder().encode(file.contents.slice(start, end))]);
     },
-    folderList(id, node) {
+    fileRenew(id, file) {
+      if (file.contents instanceof Error) answer(id, ["unreadable", file.contents.name]);
+      else answer(id, ["listed", [info(file)]], ["end"]);
+    },
+    folderList(id, node, deep) {
       if (!info(node)[5]) return answer(id, ["unreadable", "NotFoundError"]);
-      const files = walk(node, node.name);
+      const files = deep ? walk(node, node.name) : children(node).map(child => info(child));
       const batches = [];
       for (let i = 0; i < files.length; i += 60) batches.push(["listed", files.slice(i, i + 60)]);
       answer(id, ...batches, ["end"]);

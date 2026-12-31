@@ -34,6 +34,7 @@ import { clickedText, moveWord } from "./editing/words.js";
 import { renderedInnerText } from "./inner-text.js";
 import { sameFile } from "./disk.js";
 import { blobData } from "./fetch.js";
+import type { FileSystemEntry } from "./file-entries.js";
 import type { DOMFile } from "./file-list.js";
 import { AbortController, AbortSignal } from "./abort.js";
 import { hasTransientActivation } from "./activation.js";
@@ -3224,6 +3225,7 @@ export class HTMLInputElement extends HTMLElement {
   #checked: boolean | null = null;
   #indeterminate = false;
   #files: FileList | null = null;
+  #entries: readonly FileSystemEntry[] = [];
   #fileDialogPending = false;
 
   declare name: string;
@@ -3263,6 +3265,7 @@ export class HTMLInputElement extends HTMLElement {
     if (type === "file") {
       if (value !== "") fail("InvalidStateError", "File value can only be cleared");
       this.#files = null;
+      this.#entries = [];
       syncControl(this, "set");
       writeValue(this, "");
       formHooks.changed(this, false);
@@ -3298,17 +3301,21 @@ export class HTMLInputElement extends HTMLElement {
     }
   }
 
-  async [takeFiles](chosen: readonly DOMFile[], time?: number): Promise<void> {
+  /** What was dropped, for an input that takes files. */
+  get webkitEntries(): readonly FileSystemEntry[] { return this.type === "file" ? this.#entries : Object.freeze([]); }
+
+  async [takeFiles](chosen: readonly DOMFile[], entries: readonly FileSystemEntry[] = [], time?: number): Promise<void> {
     let files = this.multiple ? [...chosen] : chosen.slice(0, 1);
     if (this.webkitdirectory && chosen.length !== 0) {
       const below = await documents.get(this.ownerDocument)!.platform?.filesBelow?.(chosen[0]) ?? null;
       if (this.type !== "file") return;
-      [files, time] = [below ?? [], undefined];
+      [files, entries, time] = [below ?? [], [], undefined];
       if (below === null) return this.#cancelled();
     } else if (files.length === 0 || files.length === this.files!.length && files.every((file, i) => sameFile(blobData(file), blobData(this.files![i])))) {
       return this.#cancelled(time);
     }
     this.#files = fileList(files);
+    this.#entries = Object.freeze([...entries]);
     syncControl(this, "set");
     writeValue(this, textOf(this));
     formHooks.touched(this, true);
@@ -4031,8 +4038,8 @@ export function writeByUser(input: HTMLInputElement, text: string, time?: number
 }
 
 /** Gives a file input what was dropped on it. */
-export function dropFiles(input: HTMLInputElement, files: readonly DOMFile[], time?: number): void {
-  void input[takeFiles](files, time).catch(error => documents.get(input.ownerDocument)!.platform?.report(error));
+export function dropFiles(input: HTMLInputElement, files: readonly DOMFile[], entries: readonly (() => FileSystemEntry)[], time?: number): void {
+  void input[takeFiles](files, entries.map(entry => entry()), time).catch(error => documents.get(input.ownerDocument)!.platform?.report(error));
 }
 
 function keyClick(element: HTMLElement, time: number): void {

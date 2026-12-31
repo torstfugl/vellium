@@ -158,6 +158,7 @@ test("choosing the same file again is a cancel", async () => {
     await drained();
   }
   assert.deepEqual(events, ["input true true 1", "change true false 1", "cancel true false 1", "input true true 1", "change true false 1"]);
+  assert.deepEqual(input.webkitEntries, []);
 });
 
 test("folders and files dropped on file inputs", async () => {
@@ -173,16 +174,97 @@ test("folders and files dropped on file inputs", async () => {
 
   assert.equal(await drop(directory.input, folder, file), true);
   assert.equal(directory.paths().length, 4);
+  assert.deepEqual(directory.input.webkitEntries, []);
   await drop(directory.input, file, folder);
   assert.deepEqual(directory.events, ["input true true 4", "change true false 4", "cancel true false 4"]);
 
   assert.equal(await drop(one.input, file, folder), false, "one input takes one file");
   assert.deepEqual(one.events, []);
   assert.equal(await drop(one.input, folder), true);
-  assert.deepEqual([one.paths(), one.input.files[0].size], [["tree"], 4096]);
+  assert.deepEqual([one.paths(), one.input.files[0].size, one.input.webkitEntries.map(entry => entry.fullPath)], [["tree"], 4096, ["/tree"]]);
   await assert.rejects(one.input.files[0].text(), { name: "NotFoundError" });
   await drop(many.input, file, folder);
-  assert.deepEqual(many.paths(), ["f.txt", "tree"]);
+  assert.deepEqual([many.paths(), many.input.webkitEntries.map(entry => entry.isFile)], [["f.txt", "tree"], [true, false]]);
+});
+
+function dropped(scope, ...nodes) {
+  const zone = scope.document.body.appendChild(scope.document.createElement("div"));
+  const seen = {};
+  zone.addEventListener("dragover", event => {
+    event.preventDefault();
+    seen.over = [...event.dataTransfer.items].map(item => [item.kind, item.type, item.webkitGetAsEntry()]);
+  });
+  zone.addEventListener("drop", event => {
+    event.preventDefault();
+    [seen.item] = event.dataTransfer.items;
+    seen.fresh = seen.item.webkitGetAsEntry() !== seen.item.webkitGetAsEntry();
+    seen.entries = [...event.dataTransfer.items].map(item => item.webkitGetAsEntry());
+  });
+  scope.controller.externalDrop(zone, nodes.map(node => scope.disk.info(node)), { clientX: 1, clientY: 1 }, 1);
+  return seen;
+}
+const call = (target, method, ...args) => new Promise((resolve, reject) => target[method](...args, resolve, reject));
+
+test("entries of dropped files and folders live on after the drop", async () => {
+  const scope = page();
+  const { global: { DataTransfer, File } } = scope;
+  const { item, entries: [file, folder], over, fresh } = dropped(scope, { name: "f.txt", contents: "f" }, { name: "tree", contents: tree });
+  assert.deepEqual(over, [["file", "text/plain", null], ["file", "", null]]);
+  assert.deepEqual([fresh, item.webkitGetAsEntry()], [true, null]);
+  const transfer = new DataTransfer();
+  assert.equal(transfer.items.add("text", "text/plain").webkitGetAsEntry(), null);
+  assert.equal(transfer.items.add(new File([], "own")).webkitGetAsEntry(), null);
+
+  assert.deepEqual([file, folder].map(entry => [String(entry), entry.name, entry.fullPath, entry.isFile, entry.isDirectory]),
+    [["[object FileEntry]", "f.txt", "/f.txt", true, false], ["[object DirectoryEntry]", "tree", "/tree", false, true]]);
+  assert.equal(file.constructor, Object);
+  assert.equal(file.filesystem, folder.filesystem);
+  assert.match(file.filesystem.name, /:Isolated_[0-9A-F]{32}$/);
+  const got = await call(file, "file");
+  assert.deepEqual([got.name, got.webkitRelativePath, await got.text()], ["f.txt", "", "f"]);
+  const { root } = file.filesystem;
+  assert.deepEqual([root.name, root.fullPath, root.isDirectory], ["", "/", true]);
+  assert.deepEqual((await call(root.createReader(), "readEntries")).map(entry => entry.fullPath), ["/f.txt", "/tree"]);
+  assert.equal((await call(folder, "getParent")).fullPath, "/");
+  assert.equal((await call(root, "getParent")).fullPath, "/");
+  assert.throws(() => file.file(), TypeError);
+  assert.throws(() => folder.createReader().readEntries(), TypeError);
+
+  const order = [];
+  await new Promise(resolve => {
+    folder.createReader().readEntries(() => { order.push("callback"); resolve(); });
+    order.push("after the call");
+  });
+  assert.deepEqual(order, ["after the call", "callback"]);
+});
+
+test("paths in dropped folders lead only to what was dropped", async () => {
+  const scope = page();
+  const { entries: [, folder] } = dropped(scope, { name: "f.txt", contents: "f" }, { name: "tree", contents: tree });
+  const find = (method, path, flags = {}) => call(folder, method, path, flags).then(entry => entry.fullPath, error => error.name);
+  for (const [method, path, expected] of [
+    ["getFile", "sub/one.js", "/tree/sub/one.js"], ["getDirectory", "sub/deep", "/tree/sub/deep"],
+    ["getDirectory", "sub/", "/tree/sub"], ["getDirectory", "./sub/../sub", "/tree/sub"], ["getFile", "/tree/a.txt", "/tree/a.txt"],
+    ["getFile", "../f.txt", "/f.txt"], ["getFile", "../../../f.txt", "/f.txt"], ["getDirectory", "../../..", "/"],
+    ["getDirectory", "", "/tree"], ["getDirectory", null, "/tree"], ["getDirectory", undefined, "/tree"],
+    ["getFile", "nope", "NotFoundError"], ["getFile", "a.txt/x", "NotFoundError"], ["getFile", "SUB/one.js", "NotFoundError"],
+    ["getFile", "sub", "TypeMismatchError"], ["getDirectory", "a.txt", "TypeMismatchError"],
+    ["getFile", "/etc/passwd", "EncodingError"], ["getFile", "../../etc/passwd", "EncodingError"],
+  ]) assert.equal(await find(method, path), expected, `${method} ${path}`);
+  assert.equal(await find("getFile", "new.txt", { create: true }), "SecurityError");
+  assert.equal(folder.getFile("a.txt"), undefined);
+});
+
+test("a reader gives entries in batches of 100 until an empty one", async () => {
+  const scope = page();
+  const contents = Object.fromEntries(Array.from({ length: 250 }, (_, i) => [`${i}.txt`, ""]));
+  const { entries: [folder] } = dropped(scope, { name: "big", contents });
+  const reader = folder.createReader();
+  const first = call(reader, "readEntries"), second = call(reader, "readEntries");
+  await assert.rejects(second, { name: "InvalidStateError" });
+  const sizes = [(await first).length];
+  for (let i = 0; i < 4; i++) sizes.push((await call(reader, "readEntries")).length);
+  assert.deepEqual(sizes, [100, 100, 50, 0, 0]);
 });
 
 test("a WebSocket sends files in their place among other messages", async () => {

@@ -537,6 +537,12 @@ export class VelliumDriver extends AppDriver {
     });
   }
 
+  /** Answers the dialog of a file input with one file or folder. */
+  async chooseFiles(selector, [path]) {
+    await this.request("fileDialog.queue", { kind: "open", path });
+    await this.click(selector);
+  }
+
   async dropHover(x, y, paths = []) {
     await this.request("input.drop", {
       kind: "hover",

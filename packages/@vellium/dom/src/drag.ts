@@ -18,6 +18,8 @@ import { dispatchTrustedEvent, MouseEvent } from "./events.js";
 import type { MouseInit } from "./events.js";
 import type { FileInfo } from "./disk.js";
 import { diskFile } from "./fetch.js";
+import { DOMFileSystem } from "./file-entries.js";
+import type { EntryScope } from "./file-entries.js";
 
 type DragEventInit = MouseInit & { dataTransfer?: DataTransfer | null };
 
@@ -361,16 +363,17 @@ export class DragController {
     let handled = false;
     if (operation.effect !== "none" && operation.under?.isConnected) {
       state.dropEffect = operation.effect;
-      const view = this.#document.defaultView as unknown as { File?: unknown } | null;
-      const scope = view?.File === undefined ? globalThis as { File?: unknown } : view;
+      const view = this.#document.defaultView as unknown as EntryScope & { origin?: string } | null;
+      const scope = view?.File === undefined ? globalThis as EntryScope : view;
       const files = dropped.map(info => diskFile(scope, info));
-      dragTransfer.setFiles(operation.transfer, files);
+      const entries = DOMFileSystem.dropped(dropped, scope, String(view?.origin ?? "null"));
+      dragTransfer.setFiles(operation.transfer, files, entries);
       dragTransfer.mode(operation.transfer, "readonly");
       handled = !this.#event("drop", operation.under, init, true, time);
       dragTransfer.mode(operation.transfer, "protected");
       const input = handled || files.length === 0 ? null : dropTarget(elementChain(operation.under), files.length);
       if (input?.isConnected) {
-        dropFiles(input, files, time);
+        dropFiles(input, files, entries, time);
         handled = true;
       }
     } else if (operation.under?.isConnected) {

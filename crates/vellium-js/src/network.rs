@@ -148,6 +148,7 @@ pub(crate) fn install(
     binding!("fetchCredit", fetch_credit);
     binding!("fetchCancel", cancel);
     binding!("fileRead", file_read);
+    binding!("fileRenew", file_renew);
     binding!("fileSame", file_same);
     binding!("folderList", folder_list);
     binding!("socketOpen", socket_open);
@@ -566,7 +567,20 @@ fn file_read(
     }
 }
 
-/// `(id, handle)`: answers with every file below a folder.
+/// `(id, handle)`: answers with the file as it is now.
+fn file_renew(
+    scope: &mut PinScope<'_, '_>,
+    args: FunctionCallbackArguments<'_>,
+    _: ReturnValue<'_>,
+) {
+    if let Some(id) = unsigned(args.get(0))
+        && let Some(file) = crate::files::file(scope, args.get(1))
+    {
+        network(scope).transport.renew_file(id, file);
+    }
+}
+
+/// `(id, handle, deep)`: answers with what is in a folder.
 fn folder_list(
     scope: &mut PinScope<'_, '_>,
     args: FunctionCallbackArguments<'_>,
@@ -575,7 +589,8 @@ fn folder_list(
     if let Some(id) = unsigned(args.get(0))
         && let Some(folder) = crate::files::file(scope, args.get(1))
     {
-        network(scope).transport.list_folder(id, folder);
+        let deep = args.get(2).is_true();
+        network(scope).transport.list_folder(id, folder, deep);
     }
 }
 
