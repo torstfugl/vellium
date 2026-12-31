@@ -43,7 +43,7 @@ export class CSSAnimation extends Animation {
   override get [Symbol.toStringTag](): string { return "CSSAnimation"; }
 }
 
-type Wrapper = { animation: CSSTransition | CSSAnimation; renderer: CssRenderer; start: number | null };
+type Wrapper = { animation: CSSTransition | CSSAnimation; renderer: CssRenderer; start: number | null; timing: string };
 const wrappers = new WeakMap<Element, Map<string, Wrapper>>();
 
 function keyOf({ kind, name, pseudo }: CssIdentity): string { return `${kind} ${pseudo ?? ""} ${name}`; }
@@ -59,6 +59,7 @@ function wrap(target: Element, running: Running): Animation {
   if (known === undefined) wrappers.set(target, known = new Map());
   const key = keyOf(running);
   const { kind, name, pseudo, start, hold, timing, keyframes } = running;
+  const given = { ...timing, iterations: timing.iterations ?? Infinity }, text = JSON.stringify(timing);
   let wrapper = known.get(key);
   // One that was reversed or started again is a new one, under the same name.
   if (wrapper !== undefined && (wrapper.renderer.steered ? !continues(wrapper, running) : kind === "transition" && wrapper.start !== start)) {
@@ -70,16 +71,17 @@ function wrap(target: Element, running: Running): Animation {
     const frames = keyframes.map(({ offset, easing, ...values }) => ({
       offset, easing, ...Object.fromEntries(Object.entries(values).map(([name, value]) => [attributeName(name), value])),
     }));
-    const effect = new KeyframeEffect(target, frames, {
-      ...timing, iterations: timing.iterations ?? Infinity, pseudoElement: pseudo === null ? null : `::${pseudo}`,
-    });
+    const effect = new KeyframeEffect(target, frames, { ...given, pseudoElement: pseudo === null ? null : `::${pseudo}` });
     const renderer = new CssRenderer(target, { kind, name, pseudo });
     const animation = new (kind === "transition" ? CSSTransition : CSSAnimation)(internal, effect, name, renderer);
-    known.set(key, wrapper = { animation, renderer, start: null });
+    known.set(key, wrapper = { animation, renderer, start: null, timing: text });
   }
   const { animation, renderer } = wrapper;
   if (!renderer.steered) {
     renderer.quiet = true;
+    // The style can give a running one another timing.
+    if (wrapper.timing !== text) animation.effect!.updateTiming(given);
+    wrapper.timing = text;
     if (hold !== null) {
       animation.startTime = null;
       animation.currentTime = hold;

@@ -1,0 +1,5 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<!-- The option that a new select has picked. -->
+<meta charset=utf-8>
+<div id=h></div><select id=z><option>P</select><script>h.innerHTML="<select><option>One<option>Two</select>";const s=h.firstChild;const r=[s.value,s.selectedIndex];const t=document.createElement("select");t.append(new Option("x"),new Option("y"));r.push(t.value,z.value);z.append(new Option("Q"));r.push(z.value);setTimeout(()=>{r.push(z.value);window.result=r},50)</script>

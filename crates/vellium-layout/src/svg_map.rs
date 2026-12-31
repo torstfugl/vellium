@@ -77,6 +77,7 @@ fn hits(css: &ComputedValues, kind: &str) -> Hits {
     let filled = is_box || !matches!(css.get_fill().kind, SVGPaintKind::None);
     let stroked = !matches!(css.get_stroke().kind, SVGPaintKind::None);
     let (fill, stroke) = match css.get_pointer_events() {
+        _ if crate::paint::is_inert(css) => (false, false),
         On::None => (false, false),
         On::Auto | On::Visiblepainted => (is_visible && filled, is_visible && stroked),
         On::Visiblefill => (is_visible, false),
@@ -108,6 +109,7 @@ pub(crate) fn takes_pointer(document: &Document, node: NodeId) -> bool {
     children.iter().any(|&child| {
         document.computed_style(child).is_some_and(|css| {
             *css.get_pointer_events() != style::values::specified::ui::PointerEvents::None
+                && !crate::paint::is_inert(&css)
         }) || takes_pointer(document, child)
     })
 }

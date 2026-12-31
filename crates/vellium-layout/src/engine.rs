@@ -29,7 +29,7 @@ use vellium_types::{
         DisplayKind, Fragment, FragmentContent, FragmentId, FragmentKind, FragmentTree, MirrorRead,
         PaintValues,
     },
-    journal::{Opcode, Record, SELECTION_KEEP_SCROLL},
+    journal::{FOCUS_BLUR, FOCUS_PREVENT_SCROLL, Opcode, Record, SELECTION_KEEP_SCROLL},
     render::{FrameDemand, ResourceSender, ResourceUpdate, Viewport},
 };
 
@@ -74,7 +74,8 @@ pub struct StaticDocument<'pack> {
     edited_textareas: BTreeSet<NodeId>,
     caret_edit_revision: u64,
     cascade_dirty: bool,
-    reveal_caret: BTreeSet<NodeId>,
+    /// The fields to scroll to their caret, and to its middle where a focus asks for it.
+    reveal_caret: BTreeMap<NodeId, bool>,
     editing_platform: crate::EditingPlatform,
     observers: crate::observers::Observers,
     /// By outer SVG, for the page as it is laid out now.
@@ -216,7 +217,7 @@ impl<'pack> StaticDocument<'pack> {
             edited_textareas: BTreeSet::new(),
             caret_edit_revision: 0,
             cascade_dirty: true,
-            reveal_caret: BTreeSet::new(),
+            reveal_caret: BTreeMap::new(),
             editing_platform: Default::default(),
             observers: Default::default(),
             svg_maps: Default::default(),
@@ -1234,8 +1235,10 @@ impl<'pack> StaticDocument<'pack> {
             self.scroll.restore_offsets(&mut self.snapshot);
         }
         if let Some(node) = self.document.focused()
-            && self.reveal_caret.contains(&node)
+            && let Some(&centered) = self.reveal_caret.get(&node)
             && let Some(field) = self.layout.out.editing.get(&node)
+            // As in Chromium, a focus shows a caret but not a selection.
+            && (!centered || field.positions.is_collapsed())
             && let Some(fragment) = self.snapshot.nodes.get(&field.fragment)
             && let Some(scroll) = fragment.scroll.as_deref()
         {
@@ -1246,7 +1249,10 @@ impl<'pack> StaticDocument<'pack> {
                 scroll.scrollport
             };
             let reveal = |start, end, view_start, view_end, offset: f32| {
-                if start < view_start + offset {
+                let hidden = start < view_start + offset || end > view_end + offset;
+                if hidden && centered {
+                    f32::midpoint(start, end) - f32::midpoint(view_start, view_end)
+                } else if start < view_start + offset {
                     start - view_start
                 } else if end > view_end + offset {
                     end - view_end
@@ -1385,10 +1391,20 @@ impl DocumentEngine for StaticDocument<'_> {
                         | Opcode::DocumentSelection
                 );
             }
-            let kept =
-                record.op == Opcode::SetSelection && record.flags & SELECTION_KEEP_SCROLL != 0;
-            if edit && !kept || record.op == Opcode::Focus {
-                self.reveal_caret.insert(owner);
+            match record.op {
+                Opcode::SetSelection if record.flags & SELECTION_KEEP_SCROLL != 0 => {
+                    // The caret was elsewhere when the focus came.
+                    if self.reveal_caret.get(&owner) == Some(&true) {
+                        self.reveal_caret.remove(&owner);
+                    }
+                }
+                Opcode::SetSelection | Opcode::SetPreedit => {
+                    self.reveal_caret.insert(owner, false);
+                }
+                Opcode::Focus if record.b & (FOCUS_BLUR | FOCUS_PREVENT_SCROLL) == 0 => {
+                    self.reveal_caret.insert(owner, true);
+                }
+                _ => {}
             }
         }
         if restart_blink {

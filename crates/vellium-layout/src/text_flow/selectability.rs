@@ -84,6 +84,9 @@ fn used(document: &Document, node: NodeId, editing: bool) -> Used {
         let Some(css) = document.computed_style(n) else {
             continue;
         };
+        if crate::paint::is_inert(&css) {
+            return Used::None(n);
+        }
         match (css.get_user_select(), result) {
             (UserSelect::Auto, _) => {}
             (UserSelect::None, Used::Text | Used::None(_)) => result = Used::None(n),

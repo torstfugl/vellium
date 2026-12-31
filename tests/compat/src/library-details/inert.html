@@ -1,0 +1,5 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<!-- The inert attribute and property, and what a point hits there. -->
+<meta charset=utf-8>
+<style>body{margin:0;font:14px/20px Liberation Sans}</style><div id=a style="height:40px;background:#eee"><div id=b inert style="height:30px"><button id=c style="pointer-events:auto">x</button></div></div><svg id=s width=40 height=40><rect id=r width=40 height=40 /></svg><script>addEventListener("load",()=>{const at=(x,y)=>document.elementFromPoint(x,y)?.id;const o=[at(5,5),"inert" in b,b.inert,c.inert];b.inert=false;o.push(at(5,5),b.hasAttribute("inert"));b.inert=1;o.push(at(5,5),getComputedStyle(c).pointerEvents);window.result=o})</script>

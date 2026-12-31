@@ -23,6 +23,7 @@ const PAGE = `<!doctype html><meta charset=utf-8>
 <script>
 globalThis.targets = [];
 addEventListener("contextmenu", event => targets.push(event.target.id || event.target.localName));
+for (const type of ["pointerdown", "mousedown"]) addEventListener(type, event => { if (globalThis.prevented === type) event.preventDefault(); });
 document.addEventListener("pointerdown", () => { document.body.style.pointerEvents = ""; });
 </script>`;
 
@@ -46,6 +47,19 @@ async function run(driver) {
     await click(id);
     await driver.press("Tab", { shift });
     seen.push([id, shift, await active()]);
+  }
+  // A press that a listener prevented moves no focus, and Tab goes on from it.
+  for (const type of ["pointerdown", "mousedown"]) {
+    await driver.eval(`document.activeElement.blur(); prevented = "${type}"`);
+    await click("p");
+    await driver.press("Tab");
+    seen.push([type, await active()]);
+  }
+  // Past the last one it leaves the page, and starts over from the first.
+  await driver.eval("prevented = null; c.focus()");
+  for (let turn = 0; turn < 3; turn++) {
+    await driver.press("Tab");
+    seen.push(["around", await active()]);
   }
   await driver.eval("b.focus(); b.blur()");
   await driver.press("Tab");

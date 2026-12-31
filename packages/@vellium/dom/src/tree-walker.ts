@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-import { implementsNode, Node } from "./document.js";
+import { firstOf, implementsNode, lastOf, nextOf, Node, parentOf, previousOf } from "./document.js";
 import { DOMException } from "./events.js";
 
 const token = Symbol("TreeWalker constructor");
@@ -52,8 +52,8 @@ export class TreeWalker {
 
   parentNode(): Node | null {
     let node = this.#current;
-    while (node !== this.#root && node.parentNode !== null) {
-      node = node.parentNode;
+    while (node !== this.#root && parentOf(node) !== null) {
+      node = parentOf(node)!;
       if (this.#accept(node) === NodeFilter.FILTER_ACCEPT) return this.#current = node;
     }
     return null;
@@ -64,14 +64,14 @@ export class TreeWalker {
     while (node !== null) {
       const result = this.#accept(node);
       if (result === NodeFilter.FILTER_ACCEPT) return node;
-      const child = forward ? node.firstChild : node.lastChild;
+      const child = forward ? firstOf(node) : lastOf(node);
       if (result === NodeFilter.FILTER_SKIP && child !== null) {
         node = child;
       } else {
         while (node !== null && node !== top) {
-          const sibling: Node | null = forward ? node.nextSibling : node.previousSibling;
+          const sibling: Node | null = forward ? nextOf(node) : previousOf(node);
           if (sibling !== null) { node = sibling; break; }
-          node = node.parentNode;
+          node = parentOf(node)!;
         }
         if (node === top) return null;
       }
@@ -80,20 +80,20 @@ export class TreeWalker {
   }
 
   firstChild(): Node | null {
-    const node = this.#branch(this.#current.firstChild, this.#current, true);
+    const node = this.#branch(firstOf(this.#current), this.#current, true);
     return node === null ? null : this.#current = node;
   }
 
   lastChild(): Node | null {
-    const node = this.#branch(this.#current.lastChild, this.#current, false);
+    const node = this.#branch(lastOf(this.#current), this.#current, false);
     return node === null ? null : this.#current = node;
   }
 
   #sibling(forward: boolean): Node | null {
-    for (let node = this.#current; node !== this.#root && node.parentNode !== null; node = node.parentNode) {
-      const candidate = this.#branch(forward ? node.nextSibling : node.previousSibling, node.parentNode, forward);
+    for (let node = this.#current; node !== this.#root && parentOf(node) !== null; node = parentOf(node)!) {
+      const candidate = this.#branch(forward ? nextOf(node) : previousOf(node), parentOf(node)!, forward);
       if (candidate !== null) return this.#current = candidate;
-      if (node.parentNode === this.#root || this.#accept(node.parentNode) === NodeFilter.FILTER_ACCEPT) break;
+      if (parentOf(node) === this.#root || this.#accept(parentOf(node)!) === NodeFilter.FILTER_ACCEPT) break;
     }
     return null;
   }
@@ -105,12 +105,12 @@ export class TreeWalker {
     let node = this.#current;
     let result: number = NodeFilter.FILTER_ACCEPT;
     for (;;) {
-      if (result !== NodeFilter.FILTER_REJECT && node.firstChild !== null) {
-        node = node.firstChild;
+      if (result !== NodeFilter.FILTER_REJECT && firstOf(node) !== null) {
+        node = firstOf(node)!;
       } else {
-        while (node !== this.#root && node.nextSibling === null && node.parentNode !== null) node = node.parentNode;
-        if (node === this.#root || node.nextSibling === null) return null;
-        node = node.nextSibling;
+        while (node !== this.#root && nextOf(node) === null && parentOf(node) !== null) node = parentOf(node)!;
+        if (node === this.#root || nextOf(node) === null) return null;
+        node = nextOf(node)!;
       }
       result = this.#accept(node);
       if (result === NodeFilter.FILTER_ACCEPT) return this.#current = node;
@@ -120,19 +120,19 @@ export class TreeWalker {
   previousNode(): Node | null {
     let node = this.#current;
     while (node !== this.#root) {
-      let sibling = node.previousSibling;
+      let sibling = previousOf(node)!;
       while (sibling !== null) {
         node = sibling;
         let result = this.#accept(node);
-        while (result !== NodeFilter.FILTER_REJECT && node.lastChild !== null) {
-          node = node.lastChild;
+        while (result !== NodeFilter.FILTER_REJECT && lastOf(node) !== null) {
+          node = lastOf(node)!;
           result = this.#accept(node);
         }
         if (result === NodeFilter.FILTER_ACCEPT) return this.#current = node;
-        sibling = node.previousSibling;
+        sibling = previousOf(node)!;
       }
-      if (node === this.#root || node.parentNode === null) return null;
-      node = node.parentNode;
+      if (node === this.#root || parentOf(node) === null) return null;
+      node = parentOf(node)!;
       if (this.#accept(node) === NodeFilter.FILTER_ACCEPT) return this.#current = node;
     }
     return null;
@@ -149,18 +149,18 @@ function nodeDocument(node: Node): Node { return node.ownerDocument ?? node; }
 
 /** The node after `node` in tree order inside `root`, skipping `node`'s descendants when `skipChildren`. */
 function following(node: Node, root: Node, skipChildren: boolean): Node | null {
-  if (!skipChildren && node.firstChild !== null) return node.firstChild;
-  for (let current: Node | null = node; current !== null && current !== root; current = current.parentNode) {
-    if (current.nextSibling !== null) return current.nextSibling;
+  if (!skipChildren && firstOf(node) !== null) return firstOf(node);
+  for (let current: Node | null = node; current !== null && current !== root; current = parentOf(current)) {
+    if (nextOf(current) !== null) return nextOf(current);
   }
   return null;
 }
 
 function preceding(node: Node, root: Node): Node | null {
   if (node === root) return null;
-  let previous = node.previousSibling;
-  if (previous === null) return node.parentNode;
-  while (previous.lastChild !== null) previous = previous.lastChild;
+  let previous = previousOf(node)!;
+  if (previous === null) return parentOf(node);
+  while (lastOf(previous) !== null) previous = lastOf(previous)!;
   return previous;
 }
 
@@ -173,9 +173,9 @@ function retarget(position: Position, removed: Node, root: Node): Position {
     const next = following(removed, root, true);
     if (next !== null) return { node: next, before: true };
   }
-  let node = removed.previousSibling;
-  if (node === null) return { node: removed.parentNode!, before: false };
-  while (node.lastChild !== null) node = node.lastChild;
+  let node = previousOf(removed)!;
+  if (node === null) return { node: parentOf(removed)!, before: false };
+  while (lastOf(node) !== null) node = lastOf(node)!;
   return { node, before: false };
 }
 

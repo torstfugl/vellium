@@ -280,6 +280,10 @@ impl TextPositions {
         self.edit.value_offset(self.unit_from_byte(byte))
     }
 
+    pub fn is_collapsed(&self) -> bool {
+        self.edit.selection.is_empty()
+    }
+
     /// Logical UTF-8 offsets of the displayed anchor and focus. During
     /// composition both point to the provisional caret within the preedit.
     pub fn selection_bytes(&self) -> (usize, usize) {

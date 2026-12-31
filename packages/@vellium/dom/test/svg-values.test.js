@@ -44,3 +44,11 @@ test("the class name of an SVG element is an object, and its list still writes t
   element.className.baseVal = "c";
   assert.equal(element.classList.contains("c"), true);
 });
+
+test("inert is a boolean attribute", () => {
+  const element = document.createElement("div");
+  element.inert = 1;
+  assert.deepEqual([element.inert, element.getAttribute("inert")], [true, ""]);
+  element.inert = false;
+  assert.equal(element.hasAttribute("inert"), false);
+});

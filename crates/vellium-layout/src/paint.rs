@@ -732,10 +732,17 @@ pub(crate) fn text(css: &ComputedValues) -> PaintValues {
     }
 }
 
+/// Whether the element or one around it is `inert`, so that it is not there for
+/// the pointer and its text cannot be selected.
+pub(crate) fn is_inert(css: &ComputedValues) -> bool {
+    css.get_inherited_ui().slow_clone__moz_inert() == style::values::specified::ui::Inert::Inert
+}
+
 fn interaction(css: &ComputedValues) -> InteractionValues {
     use style::values::specified::ui::{CursorKind, PointerEvents as CssPointerEvents};
     InteractionValues {
         pointer_events: match css.get_pointer_events() {
+            _ if is_inert(css) => PointerEvents::None,
             CssPointerEvents::None => PointerEvents::None,
             CssPointerEvents::Auto
             | CssPointerEvents::Visiblepainted

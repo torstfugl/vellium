@@ -37,7 +37,8 @@ test("a press hides the focus ring only where it moves the focus", {
     }));
     drivers.push(await ChromiumDriver.launch({ distDir: work }));
     for (const [selector, action] of cases) {
-      for (const key of [false, true]) {
+      // With Tab an element has the focus before the click.
+      for (const key of [null, "x", "Tab"]) {
         const results = [];
         for (const driver of drivers) {
           await driver.eval(`(() => {
@@ -49,7 +50,7 @@ test("a press hides the focus ring only where it moves the focus", {
           await driver.click("#a");
           await driver.eval("document.activeElement.blur()");
           if (selector === "#a") await driver.waitForIdle(1);
-          if (key) await driver.press("x");
+          if (key) await driver.press(key);
           if (await driver.queryRect(selector)) await driver.click(selector);
           results.push(await driver.eval("document.activeElement.id + ' ' + document.activeElement.matches(':focus-visible')"));
         }

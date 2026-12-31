@@ -451,6 +451,7 @@ type DocumentState = {
   executing?: boolean;
   modalDialogs?: HTMLDialogElement[];
   packedEditingRoots?: Element[];
+  packedSelects?: HTMLSelectElement[];
   journal: Journal | null;
   allocator: Allocator | null;
   quirks: QuirksMode;
@@ -476,11 +477,15 @@ type DocumentState = {
   focusChain: Element[];
   focusRevision: number;
   focusVisible: boolean;
+  /** A script focused the element and asked for no focus ring, so keys do not show it either. */
+  focusHidden?: boolean;
   /** The host window has focus (true until the host says otherwise). */
   windowFocused?: boolean;
   /** The host window is shown and not occluded or minimised. */
   windowVisible?: boolean;
   keyboardModality: boolean;
+  /** Whether a press was what focused an element last, and not Tab. */
+  focusedByPress: boolean;
   inputDetached?: (child: Node) => void;
   inputWindowBlur?: () => void;
   url: string;
@@ -536,6 +541,14 @@ function knownChildren(node: Node): readonly Node[] {
   const { children = noChildren } = nodeState(node);
   return children;
 }
+
+// The links between nodes for vellium-dom itself. React Aria, for one, puts a getter
+// of its own in place of `firstChild` of templates.
+export function firstOf(node: Node): Node | null { return childrenOf(node)[0] ?? null; }
+export function lastOf(node: Node): Node | null { return childrenOf(node).at(-1) ?? null; }
+export function nextOf(node: Node): Node | null { return sibling(node, 1); }
+export function previousOf(node: Node): Node | null { return sibling(node, -1); }
+export function parentOf(node: Node): Node | null { return nodeState(node).parent; }
 
 const NEAR = 32;
 /** A node's index among the children of its parent, which it must have. */
@@ -900,8 +913,8 @@ export class Node extends EventTarget {
     return locateNamespace(this, null) === (namespace === "" || namespace === null ? null : String(namespace));
   }
   get parentElement(): Element | null { return implementsNode(this.parentNode, Element) ? this.parentNode : null; }
-  get firstChild(): Node | null { return childrenOf(this)[0] ?? null; }
-  get lastChild(): Node | null { return childrenOf(this).at(-1) ?? null; }
+  get firstChild(): Node | null { return firstOf(this); }
+  get lastChild(): Node | null { return lastOf(this); }
   get nextSibling(): Node | null { return sibling(this, 1); }
   get previousSibling(): Node | null { return sibling(this, -1); }
   get baseURI(): string {
@@ -2477,7 +2490,8 @@ function setLocalFocus(document: Document, next: FocusTarget | null, preventScro
   }
   if (next !== null && allowed(next)) {
     state.active = state.tabStart = next;
-    state.focusVisible = askedFocusVisible.get(next) ?? (state.keyboardModality || textControl(next) || isEditingHost(next));
+    state.focusHidden = askedFocusVisible.get(next) === false;
+    state.focusVisible = askedFocusVisible.get(next) ?? (state.keyboardModality || !state.focusedByPress || textControl(next) || isEditingHost(next));
     stateOn(next, ElementState.Focus | (state.focusVisible ? ElementState.FocusVisible : 0), true);
     for (const host of focusHosts(next)) stateOn(host, ElementState.Focus, true);
     journalFor(next)?.record(Opcode.Focus, nodeId(next), preventScroll ? FocusFlags.PreventScroll : 0, 0);
@@ -2617,8 +2631,17 @@ export function focusFromPointer(document: Document, target: Element | null, tim
   if (hit !== null) setTextSelection(next as TextControl, hit.offset, hit.offset, undefined, false);
   // A press that moves no focus leaves the keyboard in charge of the focus ring.
   const state = documents.get(document)!;
-  if (next !== null && next !== state.active) state.keyboardModality = false;
+  if (next !== state.active) {
+    state.keyboardModality = false;
+    if (next !== null) state.focusedByPress = true;
+  }
   focus(document, next, preventScroll, time);
+  startTabAt(document, target);
+}
+
+/** Tab goes on from where a press was, also from one that a listener prevented. */
+export function startTabAt(document: Document, target: Element | null): void {
+  const state = documents.get(document)!;
   if (state.active === null) state.tabStart = target;
 }
 
@@ -2698,7 +2721,7 @@ export function endPointerSelection({ control }: PointerSelection): void {
 export function noteKeyboardModality(document: Document): void {
   const state = documents.get(document)!;
   state.keyboardModality = true;
-  if (state.active !== null && !state.focusVisible) {
+  if (state.active !== null && !state.focusVisible && !state.focusHidden) {
     state.focusVisible = true;
     stateOn(state.active, ElementState.FocusVisible, true);
   }
@@ -2809,6 +2832,8 @@ export function moveTabFocus(document: Document, backwards: boolean, time: numbe
     next = stops[index < 0 && backwards ? stops.length - 1 : index + step] ?? null;
   }
   const destination = next?.ownerDocument ?? root;
+  // Past the last one, the next Tab starts over.
+  if (next === null) documents.get(root)!.tabStart = documents.get(document)!.tabStart = null;
   const enter = documents.get(destination)!.frames?.tabFocus ?? tabFocus;
   enter(destination, next, time);
 }
@@ -2818,6 +2843,7 @@ function tabFocus(document: Document, next: FocusTarget | null, time: number): v
   const field = next !== null && implementsNode(next, HTMLInputElement) && textControl(next) ? next : null;
   const selected = field !== null && placeSelection(field, 0, textOf(field).length);
   noteKeyboardModality(document);
+  documents.get(document)!.focusedByPress = false;
   focus(document, next, false, time);
   if (selected) notifySelect(field);
 }
@@ -3010,7 +3036,7 @@ export class HTMLElement extends Element {
   }
 }
 reflect(HTMLElement.prototype, { title: "title", lang: "lang", dir: "dir", accessKey: "accesskey" });
-reflect(HTMLElement.prototype, { hidden: "hidden" }, true);
+reflect(HTMLElement.prototype, { hidden: "hidden", inert: "inert" }, true);
 // GlobalEventHandlers: HTML and SVG elements, documents and windows share them.
 const globalEventHandlers = ["click", "dblclick", "input", "change", "toggle", "beforetoggle", "focus", "blur", "error", "load", "reset", "submit", "beforeinput",
   "contextmenu", "auxclick", "close", "invalid", "formdata", "scroll", "scrollend",
@@ -3056,12 +3082,25 @@ type CaretState = {
 };
 const caretStates = new WeakMap<TextControl, CaretState>();
 
+let scripted = false;
+
+/** Changes the text or the selection of a field for a script, which scrolls nothing. */
+function byScript<T>(change: () => T): T {
+  const outer = scripted;
+  scripted = true;
+  try {
+    return change();
+  } finally {
+    scripted = outer;
+  }
+}
+
 function writeSelection(element: TextControl, selection: ControlSelection): void {
   const caret = caretStates.get(element);
   // The words or lines a click takes may end out of view, which moves nothing under the pointer.
   journalFor(element)?.record(Opcode.SetSelection, nodeId(element), selection.start, selection.end,
     (selection.direction === "backward" ? SELECTION_BACKWARD : 0) | (caret?.upstream ? SELECTION_UPSTREAM : 0) |
-    (caret?.press ? SELECTION_KEEP_SCROLL : 0));
+    (scripted || caret?.press ? SELECTION_KEEP_SCROLL : 0));
 }
 
 /** What the user selected is told at once, before the selectionchange. */
@@ -3136,13 +3175,13 @@ export function selectRange(element: TextControl, start: number, end: number, di
   if (implementsNode(element, HTMLInputElement) && !selectionTypes.has(element.type)) {
     fail("InvalidStateError", "The input type does not support selection");
   }
-  setTextSelection(element, start >>> 0, end >>> 0, direction);
+  byScript(() => setTextSelection(element, start >>> 0, end >>> 0, direction));
 }
 
 function selectAll(element: TextControl): void {
   if (!textControl(element)) return;
   element.focus();
-  setTextSelection(element, 0, textOf(element).length);
+  byScript(() => setTextSelection(element, 0, textOf(element).length));
 }
 
 function moveCaret(element: TextControl, value: string): void {
@@ -3213,7 +3252,7 @@ export class HTMLInputElement extends HTMLElement {
       formHooks.changed(this, false);
       return;
     }
-    if (this[userValue](type === "number" ? this.#sanitize(value) : value)) editingHistory.delete(this);
+    if (byScript(() => this[userValue](type === "number" ? this.#sanitize(value) : value))) editingHistory.delete(this);
     formHooks.changed(this, false);
   }
 
@@ -3389,7 +3428,7 @@ export class HTMLTextAreaElement extends HTMLElement {
   get type(): string { return "textarea"; }
   get value(): string { return this.#value ?? this.defaultValue.replace(/\r\n?/g, "\n"); }
   set value(value: string) {
-    if (this[userValue](String(value ?? ""))) editingHistory.delete(this);
+    if (byScript(() => this[userValue](String(value ?? "")))) editingHistory.delete(this);
     formHooks.changed(this, false);
   }
 
@@ -6074,7 +6113,7 @@ export class Document extends ParentNode {
     documents.set(this, {
       journal, quirks, allocator: slots, html, contentType: contentType ?? (html ? "text/html" : "application/xml"),
       view: null, active: null, tabStart: null, focusChain: [], focusRevision: 0, focusVisible: false,
-      keyboardModality: true, url: "about:blank", ready: "complete", sheetOwners: new Map(),
+      keyboardModality: true, focusedByPress: false, url: "about:blank", ready: "complete", sheetOwners: new Map(),
     });
   }
 
@@ -6300,7 +6339,7 @@ export class Document extends ParentNode {
       const now = (globalThis as { performance?: { now(): number } }).performance?.now() ?? 0;
       if (!textControl(focused)) return focused !== null && runTextCommand(focused, edit, value, now);
       if (!editable(focused)) return false;
-      editControl(focused, edit.key, now, edit.key === "" ? value : null, true);
+      byScript(() => editControl(focused, edit.key, now, edit.key === "" ? value : null, true));
       return true;
     }
     const command = clipboardCommand(this, commandId);
@@ -7515,6 +7554,7 @@ export function bootstrapDocument(
     if (implementsNode(item, Element) && item.namespaceURI === HTML_NAMESPACE && item.hasAttribute("contenteditable")) {
       (documents.get(document)!.packedEditingRoots ??= []).push(item);
     }
+    if (implementsNode(item, HTMLSelectElement)) (documents.get(document)!.packedSelects ??= []).push(item);
   }
   journal.restoreAtoms(atoms);
   return document;
@@ -7546,6 +7586,8 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
     for (const root of state.packedEditingRoots) updateEditability(root, isEditable(root.parentElement));
     delete state.packedEditingRoots;
   }
+  for (const select of state.packedSelects ?? []) select.updateSelection();
+  delete state.packedSelects;
   observeListenerFlags(state.view, flags => state.journal?.record(Opcode.Listeners, 0, flags, 0));
   if (options?.url !== undefined) state.url = options.url;
   state.frameServiceBase = options?.fallbackBase;

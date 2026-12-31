@@ -21,7 +21,7 @@ import { documentSelection, moveDocumentSelection, selectionMoves } from "./sele
 import type { DragHost } from "./drag.js";
 import {
   beginPointerSelection, changeStateChain, connectedInputTarget, dismissModal, disabledControl, Document, documentJournal, Element, elementChain, flatTreeContains, hasLayout, nativeRead, pointedAt,
-  flushDocument, focusedElement, focusFromPointer, implementsNode, inputComposition, isComposing, keyboardDefault, nodeId, noteKeyboardModality,
+  flushDocument, focusedElement, focusFromPointer, implementsNode, inputComposition, isComposing, keyboardDefault, nodeId, noteKeyboardModality, startTabAt,
   textControl,
   onInputDetach, onInputWindowBlur, popoverHooks, shadowIncludingContains, pressedOnSelection, spaceActivates, SVGElement, updatePointerSelection, endPointerSelection,
 } from "./document.js";
@@ -414,6 +414,7 @@ class InputController {
       if (gripped) pointer.grip = pressGrip(target, fields.x, fields.y);
       if (pointer.grip === null) focusFromPointer(this.document, target, time);
     }
+    if (pressed && canceled && !touch && target?.isConnected) startTabAt(this.document, target);
     // Windows opens the context menu on release. macOS also recognizes a
     // Control-primary press and keeps its original button and modifier fields.
     if (pressed && this.os !== "windows" && (controlClick || fields.button === CONTEXT_MENU_BUTTON)) {

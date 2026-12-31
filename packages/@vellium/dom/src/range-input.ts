@@ -25,6 +25,8 @@ function build(input: HTMLInputElement): Slider {
     return element;
   };
   const container = part("-vellium-slider-container", controlShadow(input));
+  // As nearly all are, so that a script that measures it at once gets its height.
+  container.setAttribute("native", "");
   const track = part("-webkit-slider-runnable-track", container);
   const [before, thumb, after] = ["-vellium-slider-before", "-webkit-slider-thumb", "-vellium-slider-after"].map(name => part(name, track));
   return { container, before, thumb, after, checking: false };
