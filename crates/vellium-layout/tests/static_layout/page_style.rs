@@ -221,7 +221,7 @@ fn inline_boxes_take_new_colors_around_others_that_have_their_own() {
 /// rules for its scrollbars. `VELLIUM_LAYOUT_SEEDS=100..200` runs other seeds.
 #[test]
 fn styles_of_the_body_reach_the_viewport() {
-    const VALUES: [(&str, &[&str]); 20] = [
+    const VALUES: [(&str, &[&str]); 21] = [
         ("background-color", &["red", "transparent"]),
         ("background-image", &["linear-gradient(red, blue)"]),
         ("overflow", &["hidden", "scroll", "clip"]),
@@ -240,6 +240,7 @@ fn styles_of_the_body_reach_the_viewport() {
         ("scrollbar-gutter", &["stable"]),
         ("color", &["green"]),
         ("cursor", &["pointer"]),
+        ("pointer-events", &["none"]),
         ("opacity", &["0.5"]),
         ("user-select", &["none"]),
     ];
@@ -261,8 +262,18 @@ fn styles_of_the_body_reach_the_viewport() {
         let mut updated = engine(&pack);
         let mut reference = engine(&pack).with_full_layout(true);
         let mut edits = Edits::new();
-        let blocks = random.pick(&[3, 16, 80]);
-        page(&mut edits, blocks, seed % 2 == 0);
+        let blocks = random.pick(&[3, 16, 80, 300]);
+        let around = page(&mut edits, blocks, seed % 2 == 0);
+        if blocks == 300 && random.below(3) == 0 {
+            // No segment can hold what goes up like this at its start.
+            let up = edits.create("div");
+            edits.attribute(up, "style", "height: 5px; margin: -30px 0 3px");
+            edits.insert(around, up, 0);
+            for index in 0..40 {
+                let after = edits.element(around, "p", &[]);
+                edits.text(after, &sentence(index, 3));
+            }
+        }
         edits.element(BODY, "div", &[("class", "out")]);
         let mut log = String::new();
         for _ in 0..30 {
@@ -282,7 +293,11 @@ fn styles_of_the_body_reach_the_viewport() {
                     log += &format!("{node} class {class}\n");
                     continue;
                 }
-                let (name, values) = random.pick(&VALUES);
+                let (name, values) = match random.below(4) {
+                    // As menus lock the page.
+                    0 => ("overflow", &["hidden"][..]),
+                    _ => random.pick(&VALUES),
+                };
                 let value = if random.below(2) == 0 {
                     ""
                 } else {
@@ -295,12 +310,59 @@ fn styles_of_the_body_reach_the_viewport() {
             updated.update_layout(&frame).unwrap();
             reference.update_layout(&frame).unwrap();
             let shown = dump(updated.snapshot().0);
-            assert_eq!(shown, dump(reference.snapshot().0), "seed {seed}\n{log}");
+            let expected = dump(reference.snapshot().0);
+            let apart = shown.lines().zip(expected.lines()).find(|(a, b)| a != b);
+            assert!(shown == expected, "seed {seed}\n{log}{apart:#?}");
             let work = |of: &StaticDocument<'_>| of.layout_counts().boxes_visited;
             kept += usize::from(work(&updated) * 2 < work(&reference));
         }
     }
     assert!(kept > 40, "{kept}");
+}
+
+/// A menu that locks the page takes its scrollbar away and gives the body a margin
+/// of the same width. That lays out no line anew, nor does the way back, for which
+/// the first lines tell that the page needs the scrollbar.
+#[test]
+fn a_locked_page_keeps_its_layout() {
+    let pack = Fixture::new(CSS).pack();
+    let frame = input();
+    for (blocks, wrapped) in [(1000, true), (1000, false), (4000, true)] {
+        let mut updated = engine(&pack);
+        let mut reference = engine(&pack).with_full_layout(true);
+        let mut edits = Edits::new();
+        page(&mut edits, blocks, wrapped);
+        for step in ["load", "lock", "unlock", "lock", "unlock"] {
+            if step != "load" {
+                let on = step == "lock";
+                let styles = [
+                    ("overflow", "hidden"),
+                    ("margin-right", "15px"),
+                    ("pointer-events", "none"),
+                    ("position", "relative"),
+                ];
+                // Another position gives the body a new box, with a look at each child.
+                for (name, value) in styles.into_iter().take(3 + usize::from(wrapped)) {
+                    edits.inline_style(BODY, name, if on { value } else { "" });
+                }
+            }
+            edits.flush(&mut [&mut updated, &mut reference]);
+            updated.update_layout(&frame).unwrap();
+            reference.update_layout(&frame).unwrap();
+            let shown = dump(updated.snapshot().0);
+            let expected = dump(reference.snapshot().0);
+            assert!(shown == expected, "{blocks} blocks, {wrapped}: {step}");
+            let counts = updated.layout_counts();
+            let laid_out = counts.layouts_recomputed + counts.segments_recomputed;
+            let most = match step {
+                "load" => u64::MAX,
+                "lock" => 40,
+                // The probe goes a little past the window.
+                _ => 250,
+            };
+            assert!(laid_out < most, "{blocks} blocks, {step}: {counts}");
+        }
+    }
 }
 
 #[test]

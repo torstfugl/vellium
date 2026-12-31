@@ -3,6 +3,7 @@
 use std::rc::Rc;
 
 mod appearance;
+mod probe;
 
 use style::{
     selector_parser::{PseudoElement, ScrollbarState},
@@ -215,6 +216,13 @@ pub(crate) struct Bars(FxHashMap<Id, Candidate>);
 impl Bars {
     pub fn remove(&mut self, id: Id) {
         self.0.remove(&id);
+    }
+
+    /// Notes the new style of a box that keeps its scrollbars.
+    pub fn restyle(&mut self, id: Id, css: &crate::Css) {
+        if let Some(bar) = self.0.get_mut(&id) {
+            bar.css = css.clone();
+        }
     }
 
     /// Whether the rules for the scrollbars of an element apply to one of
@@ -620,7 +628,27 @@ fn viewport_style(
         tree[element].owner,
         body.map(|id| tree[id].owner),
     );
-    use_overflow(&mut tree[source], [Overflow::Visible; 2]);
+    // The other one of the two can have been the source before.
+    for id in [Some(element), body].into_iter().flatten() {
+        let old = tree[id].style.overflow;
+        if id == source {
+            use_overflow(&mut tree[id], [Overflow::Visible; 2]);
+        } else if let Some(css) = tree[id]
+            .css
+            .clone()
+            .filter(|_| tree[id].used_overflow.is_some())
+        {
+            use_overflow(
+                &mut tree[id],
+                [*css.get_overflow_x(), *css.get_overflow_y()],
+            );
+            tree[id].used_overflow = None;
+        }
+        if tree[id].style.overflow != old {
+            tree.boxes.invalidate(id);
+            tree.boxes.mark_stale(id);
+        }
+    }
     use_overflow(&mut tree[root], axes);
     let direction = tree[element].style.direction;
     let style = Rc::make_mut(&mut tree[root].style);
@@ -675,6 +703,7 @@ pub(crate) fn layout(
     viewport: Size,
     theme: Option<ScrollbarTheme>,
     full: bool,
+    restyles_viewport: bool,
     carried: &Carried,
     keep: bool,
 ) {
@@ -700,9 +729,37 @@ pub(crate) fn layout(
         tree.mark_last_lines();
         return;
     };
-    let viewport_style = full
+    let viewport_style = (full || restyles_viewport)
         .then(|| viewport_style(tree, root, document, cascade))
         .flatten();
+    // These can stay where their scrollbars change: the viewport, and the root
+    // element and the body, one of which scrolls the viewport and the other one
+    // itself.
+    let mut kept_scrollers = Vec::new();
+    if restyles_viewport && !full {
+        let element = tree[root].children.first().copied();
+        let inside = element.map(|element| tree[element].children.clone());
+        let body = inside
+            .into_iter()
+            .flatten()
+            .find(|&id| document.html_element(tree[id].owner) == Some("body"));
+        let new: FxHashSet<Id> = fresh.iter().copied().collect();
+        for id in [Some(root), element, body].into_iter().flatten() {
+            if new.contains(&id) {
+                continue;
+            }
+            let had = axes(tree[id].gutter);
+            if let Some(bar) = bars.0.remove(&id) {
+                bar.apply(tree, Edges::default());
+            }
+            if tree[id].scrollbars.is_some() {
+                tree[id].scrollbars = None;
+            }
+            tree.boxes.invalidate(id);
+            tree.boxes.mark_stale(id);
+            kept_scrollers.push((id, had));
+        }
+    }
     for id in std::mem::take(&mut tree.bordered) {
         let Some(bar) = bars.0.get_mut(&id) else {
             continue;
@@ -726,7 +783,11 @@ pub(crate) fn layout(
             }
         }
     }
-    for &id in fresh {
+    for id in fresh
+        .iter()
+        .copied()
+        .chain(kept_scrollers.iter().map(|&(id, _)| id))
+    {
         let node = &mut tree[id];
         if let Content::Control(control) = &mut node.content {
             let css = node.css.as_ref().expect("styled control");
@@ -758,7 +819,9 @@ pub(crate) fn layout(
             .gone
             .get(&(node.owner, node.kind as u8))
             .filter(|_| !carried.resets(document, node.owner));
-        let edges = bar.edges(tree, viewport, false, kept.copied().unwrap_or_default());
+        let had = kept_scrollers.iter().find(|&&(kept, _)| kept == id);
+        let kept = had.map(|&(_, had)| had).or(kept.copied());
+        let edges = bar.edges(tree, viewport, false, kept.unwrap_or_default());
         if edges != Edges::default() {
             bar.apply(tree, edges);
             // The box around it holds its borders, whatever size it answers.
@@ -776,11 +839,30 @@ pub(crate) fn layout(
     let mut narrowed: FxHashSet<Id> = FxHashSet::default();
     // Boxes that start with scrollbars of the full width, as new ones do.
     let mut started: FxHashSet<Id> = fresh.iter().copied().collect();
+    started.extend(kept_scrollers.iter().map(|&(id, _)| id));
     // Each candidate can lose and get a scrollbar on two axes, plus those two
     // steps. Nested ones start over with the box around them, which must not
     // keep the document thread in layout.
     let mut remaining = bars.0.len().saturating_mul(6);
-    relayout(tree, rebuilt);
+    if kept_scrollers.is_empty() {
+        relayout(tree, rebuilt);
+    } else {
+        // The width of the page can be another one, so none of them is laid out as
+        // it was asked before.
+        for &id in rebuilt {
+            tree.boxes.invalidate(id);
+        }
+    }
+    if !kept_scrollers.is_empty()
+        && let Some(bar) = bars.0.get(&root)
+        && bar.overflow[1] == Overflow::Auto
+        && tree[root].gutter == Edges::default()
+        && probe::is_longer(tree, root, viewport.height, layout_root)
+    {
+        let edges = bar.edges(tree, viewport, false, [false, true]);
+        bar.apply(tree, edges);
+        grown.insert(root, [false, true]);
+    }
     let mut again = false;
     loop {
         if std::mem::replace(&mut again, true)

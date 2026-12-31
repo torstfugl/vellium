@@ -107,6 +107,7 @@ impl LayoutEngine {
             tree.anchors = std::mem::take(&mut old.anchors);
             kept_root = Some(old.root);
         }
+        let mut restyles_viewport = false;
         let dirty = match (&retained, changes) {
             (Some(_), Some(changes)) if !tree.calcs.is_crowded() => {
                 let mut dirty = Dirty {
@@ -121,8 +122,9 @@ impl LayoutEngine {
                     rejected: Default::default(),
                     seen: FxHashSet::default(),
                     canvas: false,
+                    viewport: false,
                     recolored: BTreeMap::new(),
-                    recolored_tops: Vec::new(),
+                    recolored_apart: Vec::new(),
                     takes_styles: FxHashMap::default(),
                 };
                 let keeps = dirty.collect(changes);
@@ -132,11 +134,13 @@ impl LayoutEngine {
                     parts,
                     splices,
                     canvas,
+                    viewport,
                     recolored,
-                    recolored_tops,
+                    recolored_apart,
                     ..
                 } = dirty;
-                let repainted = Repainted(&changes.repainted, recolored_tops);
+                restyles_viewport = viewport;
+                let repainted = Repainted(&changes.repainted, recolored_apart);
                 keeps.then_some((units, parts, splices, canvas, recolored, repainted, changes))
             }
             _ => None,
@@ -253,6 +257,7 @@ impl LayoutEngine {
                 viewport,
                 theme,
                 full,
+                restyles_viewport,
                 &carried,
                 self.keep_scrollbars,
             );
@@ -502,8 +507,8 @@ fn mark_subtree_stale(boxes: &mut Boxes, id: Id) {
     }
 }
 
-/// The elements whose boxes are painted again where they are, with the root
-/// element and the body apart.
+/// The elements whose boxes are painted again where they are, with those apart that
+/// have rules of their own for scrollbars.
 struct Repainted<'a>(&'a BTreeSet<NodeId>, Vec<NodeId>);
 
 impl Repainted<'_> {
@@ -530,20 +535,22 @@ struct Dirty<'a, 'c> {
     seen: FxHashSet<NodeId>,
     /// Whether the viewport can have another background.
     canvas: bool,
+    /// Whether the viewport can scroll in another way, or have other scrollbars.
+    viewport: bool,
     /// Elements whose boxes take new styles for themselves or the elements in
     /// them without boxes, without another layout, and whether one of those in
     /// them is painted in another way.
     recolored: BTreeMap<NodeId, bool>,
-    /// The root element and the body, if they are among those.
-    recolored_tops: Vec<NodeId>,
+    /// Those of them that `LayoutChanges::repainted` leaves out, as the rules for
+    /// their scrollbars could be others.
+    recolored_apart: Vec<NodeId>,
     /// Whether a box can do that.
     takes_styles: FxHashMap<Id, bool>,
 }
 
 impl<'c> Dirty<'_, 'c> {
     /// Returns whether the update can keep the tree. The styles of the root
-    /// element reach the viewport, so they start it over, as do those of the
-    /// body that change how the viewport scrolls.
+    /// element and the body reach the viewport, so some of them start it over.
     fn collect(&mut self, changes: &'c LayoutChanges) -> bool {
         let root = self.document.root();
         if changes.content.contains(&root) || changes.children.contains_key(&root) {
@@ -592,21 +599,17 @@ impl<'c> Dirty<'_, 'c> {
             let is_top = self.document.html_element(node) == Some("html")
                 || self.document.parent(node) == Some(root);
             let is_body = self.document.html_element(node) == Some("body");
-            if (is_top || is_body)
-                && changes.alike_but_parts.contains(&node)
+            if changes.alike_but_parts.contains(&node)
                 && self.document.top_layer_order(node).is_none()
-                && self.keeps_bars(node)
+                && self.keeps_bars(node, is_top || is_body)
                 && self.recolors(node) == Some(node)
             {
                 self.recolored.entry(node).or_default();
-                self.recolored_tops.push(node);
-                self.canvas = true;
+                self.recolored_apart.push(node);
+                self.canvas |= is_top || is_body;
                 continue;
             }
-            if is_top {
-                return false;
-            }
-            if is_body {
+            if is_top || is_body {
                 if !self.keeps_viewport(node) {
                     return false;
                 }
@@ -624,11 +627,17 @@ impl<'c> Dirty<'_, 'c> {
                 }
             }
         }
-        // A new box for the root element gives the body a new one as well, and
-        // the viewport takes its background from either.
+        // The viewport takes its background and how it scrolls from the root
+        // element or the body.
         let top = self.document.children(root).unwrap_or_default();
-        if top.iter().any(|node| self.units.contains(node)) {
-            return false;
+        for &node in top {
+            if self.units.contains(&node) {
+                if !self.keeps_viewport(node) {
+                    return false;
+                }
+                self.canvas = true;
+                self.viewport = true;
+            }
         }
         let planned = self.splices.len();
         self.splices.retain(|node, _| !self.units.contains(node));
@@ -658,26 +667,39 @@ impl<'c> Dirty<'_, 'c> {
         takes.then_some(around)
     }
 
-    /// Whether the scrollbars of the viewport do not depend on what is new in
-    /// the style of the root element or the body, which moves nothing.
-    fn keeps_bars(&self, node: NodeId) -> bool {
-        let css = self.document.computed_style(node);
-        css.is_some_and(|css| matches!(css.get_scrollbar_color(), ScrollbarColor::Auto))
+    /// Whether the scrollbars of an element, or of the viewport for the root
+    /// element and the body, do not depend on what is new in its style, which moves
+    /// nothing.
+    fn keeps_bars(&self, node: NodeId, is_viewport: bool) -> bool {
+        let old = self.principals.get(&node).map(|&id| &self.boxes[id]);
+        let old = old.and_then(|old| old.css.as_ref());
+        let (Some(old), Some(css)) = (old, self.document.computed_style(node)) else {
+            return false;
+        };
+        let scheme = |css: &Css| css.get_inherited_ui().color_scheme.clone();
+        matches!(css.get_scrollbar_color(), ScrollbarColor::Auto)
+            && (is_viewport || scheme(old) == scheme(&css))
             && !self.bars.are_styled_by(self.document, self.cascade, node)
     }
 
-    /// Whether the viewport scrolls as it did before the body got its style.
-    fn keeps_viewport(&self, body: NodeId) -> bool {
-        let old = self.principals.get(&body).map(|&id| &self.boxes[id]);
+    /// Whether the viewport can take what it has from the new style of the root
+    /// element or the body in its place, which it notes if there is any.
+    fn keeps_viewport(&mut self, node: NodeId) -> bool {
+        let old = self.principals.get(&node).map(|&id| &self.boxes[id]);
         let old = old.and_then(|old| old.css.as_ref());
-        let (Some(old), Some(new)) = (old, self.document.computed_style(body)) else {
+        let (Some(old), Some(new)) = (old, self.document.computed_style(node)) else {
             return false;
         };
+        let is_body = self.document.html_element(node) == Some("body");
         let (a, b) = (old.get_box(), new.get_box());
-        a.overflow_x == b.overflow_x
-            && a.overflow_y == b.overflow_y
-            && crate::css::effective_contain(old) == crate::css::effective_contain(&new)
-            && !self.bars.are_styled_by(self.document, self.cascade, body)
+        if crate::css::effective_contain(old) != crate::css::effective_contain(&new)
+            || !is_body && !(same_placement(old, &new) && old.writing_mode == new.writing_mode)
+            || self.bars.are_styled_by(self.document, self.cascade, node)
+        {
+            return false;
+        }
+        self.viewport |= !is_body || a.overflow_x != b.overflow_x || a.overflow_y != b.overflow_y;
+        true
     }
 
     /// The changed child lists. An element whose new style puts its box in
@@ -979,6 +1001,9 @@ impl Update<'_> {
             let mut builder = self.builder(tree, units);
             let new = builder.make_box(owner, css);
             let parent = builder.tree[id].parent;
+            if parent.is_some_and(|parent| builder.tree[parent].kind == FragmentKind::Viewport) {
+                builder.tree.keep_margins_in(new);
+            }
             if let Some(parent) = parent {
                 builder.fit_into(new, parent);
             }
@@ -1093,6 +1118,7 @@ impl Update<'_> {
             };
             // A new box has them already.
             if tree[id].built != tree.boxes.epoch {
+                self.bars.restyle(id, &css);
                 self.recolor_box(tree, id, css, repainted);
                 // A drawing is made from the styles of the shapes in it.
                 if inside

@@ -760,6 +760,14 @@ impl<'a> BoxTree<'a> {
         }
     }
 
+    /// Has the margins of the body stay in the root element, which has this box.
+    pub fn keep_margins_in(&mut self, id: Id) {
+        let node = &mut self[id];
+        if node.style.display == taffy::Display::Block {
+            Rc::make_mut(&mut node.style).display = taffy::Display::FlowRoot;
+        }
+    }
+
     pub fn add(
         &mut self,
         owner: NodeId,
