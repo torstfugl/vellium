@@ -26,7 +26,7 @@ const cases = {
   "near the bottom": [page, [60, 60], [70, 60], [70, 145]],
   "past the top": [page, [60, 120], [70, 120], [70, 40], { a: 500 }],
   "near the top": [page, [60, 120], [70, 120], [70, 62], { a: 500 }],
-  "inside": [page, [60, 60], [70, 60], [70, 100], { a: 100 }],
+  "inside": [page, [60, 60], [70, 100], [72, 100], { a: 100 }],
   "near the edge from the start": [page, [60, 140], [70, 140], [72, 140]],
   "a scroller in another": [nested, [60, 60], [70, 60], [70, 270]],
   "a scroller and the page": [page, [60, 60], [70, 60], [70, 610]],
