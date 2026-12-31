@@ -1,0 +1,7 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<!-- Lengths, transforms and matrices of SVG elements. -->
+<meta charset=utf-8>
+<body style="margin:0"><div style="transform:scale(2);width:300px;padding:10px"><svg id=s width=200 height=100 viewBox="0 0 100 100" style="padding:5px;border:2px solid;font-size:20px"><g id=g transform="translate(10 20) rotate(45)"><rect id=r x=1 y=2 width=5 height=6 transform="scale(2)"/></g><svg id=n x=5 y=6 width=50% height=20 viewBox="0 0 10 10"><circle id=c r=1 /></svg></svg></div><svg id=e width=2em height=50%></svg><script>addEventListener("load",()=>{const f=m=>m&&[m.a,m.b,m.c,m.d,m.e,m.f].map(v=>+v.toFixed(2)).join(" ");const o=[];for(const i of ["s","g","r","n","c","e"]){const x=document.getElementById(i);o.push(i+" ctm "+f(x.getCTM())+" | screen "+f(x.getScreenCTM()))}
+const L=l=>[l.unitType,l.value,l.valueAsString,l.valueInSpecifiedUnits].join("/");for(const i of ["s","n","e"]){const x=document.getElementById(i);o.push(i+" "+[x.x,x.y,x.width,x.height].map(v=>L(v.baseVal)).join(" ")+" vb "+(x.viewBox.baseVal&&[x.viewBox.baseVal.x,x.viewBox.baseVal.y,x.viewBox.baseVal.width,x.viewBox.baseVal.height]))}
+const T=g.transform.baseVal;o.push(String(g.className), T.length,T.getItem(1).type,T.getItem(1).angle, f(T.consolidate().matrix), String(e.transform.baseVal.consolidate()), g.getAttribute("transform"));window.result=o})</script>

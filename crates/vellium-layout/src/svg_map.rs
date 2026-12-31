@@ -6,6 +6,7 @@ use kurbo::{BezPath, Cap, Join, ParamCurve, ParamCurveArclen, Shape, Stroke, Str
 use rustc_hash::{FxHashMap, FxHashSet};
 use style::properties::ComputedValues;
 use vellium_assets::SvgShape;
+use vellium_mirror::Document;
 use vellium_types::{
     NodeId, Point, Rect, Size,
     fragment::{LineCap, LineJoin, PathCommand},
@@ -99,6 +100,16 @@ struct Target {
     hits: Hits,
     shape: SvgShape,
     path: BezPath,
+}
+
+/// Whether something in an SVG can be hit, though the SVG itself cannot.
+pub(crate) fn takes_pointer(document: &Document, node: NodeId) -> bool {
+    let children = document.children(node).unwrap_or_default();
+    children.iter().any(|&child| {
+        document.computed_style(child).is_some_and(|css| {
+            *css.get_pointer_events() != style::values::specified::ui::PointerEvents::None
+        }) || takes_pointer(document, child)
+    })
 }
 
 #[derive(Debug)]

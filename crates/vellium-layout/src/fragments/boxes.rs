@@ -418,6 +418,14 @@ impl Emitter<'_, '_> {
                 style.stacking.atomic = context.atomic;
                 style.box_paint.background_propagated = self.out.propagation == Some(node);
                 style.stacking.top_layer_order = self.document.top_layer_order(owner);
+                if drawing.is_some()
+                    && style.interaction.pointer_events == PointerEvents::None
+                    && crate::svg_map::takes_pointer(self.document, owner)
+                {
+                    // The DOM asks which shape is hit, and goes on to what is
+                    // below if there is none.
+                    style.interaction.pointer_events = PointerEvents::Auto;
+                }
                 if data.anonymous && self.tree.has_captions(node) {
                     inner_table_paint(&mut style);
                 }

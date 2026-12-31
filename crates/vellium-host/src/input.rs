@@ -2,7 +2,7 @@
 
 use std::{collections::HashMap, time::Instant};
 
-use vellium_paint::{HitSnapshot, hit_test};
+use vellium_paint::{HitSnapshot, HitState, hit_test};
 use vellium_types::{
     DocumentId, DocumentNode, NodeId, Point,
     fragment::Cursor,
@@ -536,6 +536,9 @@ struct MouseState {
     target: DocumentNode,
     buttons: u16,
     pressure: f32,
+    /// What there was to hit when the document last found what of a drawing is
+    /// under the pointer.
+    drawing: Option<HitState>,
 }
 
 impl PresentedMouse {
@@ -563,6 +566,7 @@ impl PresentedMouse {
             target: task.document.node(task.target),
             buttons,
             pressure,
+            drawing: None,
         });
     }
 
@@ -577,7 +581,10 @@ impl PresentedMouse {
         // Where the regions leave out what is under the pointer, what is
         // there can change with every presented frame.
         let find_target = !snapshot.covers(css);
-        if target == mouse.target && !find_target {
+        let drawing = snapshot.drawing_at(css);
+        let same = target == mouse.target && drawing == mouse.drawing;
+        mouse.drawing = drawing;
+        if same && !find_target {
             return None;
         }
         let related = std::mem::replace(&mut mouse.target, target);

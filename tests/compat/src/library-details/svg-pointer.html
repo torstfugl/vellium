@@ -1,0 +1,5 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<!-- What a point hits in and below an SVG that only parts of take the pointer. -->
+<meta charset=utf-8>
+<style>body{margin:0}div,svg{position:absolute;left:0;top:0}</style><div id=under style="width:200px;height:200px"></div><svg id=s width=200 height=200 style="pointer-events:none"><rect id=r width=50 height=50 style="pointer-events:auto"/><rect id=q x=60 width=50 height=50 /><path id=p d="M0 100H200" stroke=red stroke-width=10 pointer-events=visibleStroke /></svg><svg id=t width=200 height=200 style="pointer-events:none;overflow:visible;left:0;top:200px"><g pointer-events=all><circle id=c cx=20 cy=20 r=10 /></g></svg><script>addEventListener("load",()=>{const f=(x,y)=>document.elementFromPoint(x,y)?.id+"/"+document.elementsFromPoint(x,y).map(e=>e.id||e.localName);window.result=[f(10,10),f(70,10),f(10,100),f(10,90),f(20,220),f(50,250)]})</script>

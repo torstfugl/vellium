@@ -63,6 +63,9 @@ import {
   StyleSheetList,
 } from "./stylesheet.js";
 import type { Constructed } from "./stylesheet.js";
+import { identity4, translation, type Matrix4 } from "./matrix.js";
+import { ownTransform, svgInterfaces, svgLength, svgMatrix, svgRect, svgString, svgTransforms, viewBoxTransform } from "./svg.js";
+import type { SVGAnimatedLength, SVGAnimatedRect, SVGAnimatedString, SVGAnimatedTransformList, SVGSource } from "./svg.js";
 
 const HTML_NAMESPACE = "http://www.w3.org/1999/xhtml";
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
@@ -1230,7 +1233,7 @@ function byClass(node: Node, names: string): HTMLCollection<Element> {
   return collection(node, "class:" + names, child => {
     const quirks = documents.get(ownerOf(node))!.quirks === 2;
     const normal = (value: string) => quirks ? lowerAscii(value) : value;
-    const available = new Set(split(child.className).map(normal));
+    const available = new Set(split(child.getAttributeNS(null, "class") ?? "").map(normal));
     return classes.length !== 0 && classes.every(name => available.has(normal(name)));
   });
 }
@@ -1646,6 +1649,9 @@ function nameOf(element: Element): ElementName {
   return nodeState(element).name ?? illegalInvocation();
 }
 
+/** An SVG element has another `className`, so its list writes the attribute. */
+const writeClasses = ceWrap(function (this: Element, value: string) { reflectAttribute(this, "class", value); });
+
 export class Element extends ParentNode {
   constructor(localName: string, namespace: string | null, id: number, owner: Document, prefix: string | null = null,
               named?: NamedProperty) {
@@ -1738,7 +1744,7 @@ export class Element extends ParentNode {
 
   get classList(): DOMTokenList {
     return viewsOf(this).classList ??= new DOMTokenList({
-      read: () => this.getAttributeNS(null, "class"), write: (value) => { this.className = value; },
+      read: () => this.getAttributeNS(null, "class"), write: (value) => writeClasses.call(this, value),
     });
   }
 
@@ -5821,10 +5827,103 @@ export class SVGElement extends Element {
   }
   get viewportElement(): SVGElement | null { return this.ownerSVGElement; }
 }
+// The other elements have text there.
+Object.defineProperty(SVGElement.prototype, "className", {
+  configurable: true, enumerable: true,
+  get(this: SVGElement): SVGAnimatedString { return svgString(svgSource(this), "class"); },
+});
+
+/** Reads a computed length, or 0 where there is none. */
+const pixelsOf = (element: SVGElement, property: string) =>
+  hasLayout(element) ? parseFloat(nativeRead(element, 4, { property, pseudo: null }) as string) || 0 : 0;
+
+/** The values of an element that its SVG objects read. */
+function svgSource(element: SVGElement): SVGSource {
+  return {
+    attribute: name => element.getAttributeNS(null, name),
+    write: (name, value) => element.setAttribute(name, value),
+    computed: property => pixelsOf(element, property),
+    viewport() {
+      const outer = element.ownerSVGElement;
+      if (outer !== null) {
+        const { width, height } = outer.viewBox.baseVal;
+        return width > 0 && height > 0 ? { width, height } : svgSize(outer);
+      }
+      return contentSize(element);
+    },
+  };
+}
+
+function clientSize(element: SVGElement): [number, number] {
+  if (!hasLayout(element)) return [0, 0];
+  const { clientWidth, clientHeight } = nativeRead(element, 3) as { clientWidth: number; clientHeight: number };
+  return [clientWidth, clientHeight];
+}
+
+/** The size of the content of an outermost `<svg>`. */
+function contentSize(element: SVGElement): { width: number; height: number } {
+  const without = (size: number, ...sides: string[]) =>
+    Math.max(sides.reduce((rest, side) => rest - pixelsOf(element, `padding-${side}`), size), 0);
+  const [width, height] = clientSize(element);
+  return { width: without(width, "left", "right"), height: without(height, "top", "bottom") };
+}
+const svgSize = (element: SVGSVGElement) =>
+  element.ownerSVGElement === null ? contentSize(element) : { width: element.width.baseVal.value, height: element.height.baseVal.value };
+
+/** What takes the coordinates in an element to those around it. */
+function svgStep(element: SVGElement): Matrix4[] {
+  const source = svgSource(element);
+  if (!implementsNode(element, SVGSVGElement)) return [ownTransform(source)];
+  const { width, height } = svgSize(element);
+  const inner = viewBoxTransform(source, width, height);
+  return element.ownerSVGElement === null ? [inner] :
+    [ownTransform(source), translation(element.x.baseVal.value, element.y.baseVal.value, 0), inner];
+}
+
+/** What takes the corner of the content of an outermost `<svg>` to the window. A turn in depth does not count. */
+function svgOnScreen(svg: SVGElement): Matrix4[] {
+  let turn = identity4 as Matrix4;
+  for (let node: Element | null = svg; node !== null; node = flatParentElement(node)) {
+    const own = nativeRead(node, 4, { property: "transform", pseudo: null }) as string;
+    if (own === "none" || own === "") continue;
+    const { a, b, c, d } = new DOMMatrix(own).multiply(flatMatrix(turn));
+    turn = [a, b, 0, 0, c, d, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+  }
+  const [left, right, top, bottom] = ["left", "right", "top", "bottom"].map(side => pixelsOf(svg, `border-${side}-width`));
+  // The middle of a box is the middle of what is around it once it is turned.
+  const box = nativeRead(svg, 1) as Rect;
+  const client = clientSize(svg);
+  const [width, height] = [client[0] + left + right, client[1] + top + bottom];
+  return [
+    translation(box.x + box.width / 2, box.y + box.height / 2, 0), turn,
+    translation(left + pixelsOf(svg, "padding-left") - width / 2, top + pixelsOf(svg, "padding-top") - height / 2, 0),
+  ];
+}
+const flatMatrix = (m: Matrix4) => new DOMMatrix([m[0], m[1], m[4], m[5], m[12], m[13]]);
 
 export class SVGGraphicsElement extends SVGElement {
+  get transform(): SVGAnimatedTransformList { return svgTransforms(svgSource(this)); }
   getBBox(): DOMRect {
     return DOMRect.fromRect(nativeRead(this, 7) as Rect);
+  }
+  /** From the coordinates of the element to those of the nearest `<svg>` around it. */
+  getCTM(): DOMMatrix {
+    const steps = svgStep(this);
+    for (let node = this.parentElement; node !== null && implementsNode(node, SVGElement); node = node.parentElement) {
+      steps.unshift(...svgStep(node));
+      if (implementsNode(node, SVGSVGElement)) break;
+    }
+    return svgMatrix(steps);
+  }
+  getScreenCTM(): DOMMatrix {
+    const steps: Matrix4[] = [];
+    let outermost: SVGElement = this;
+    for (let node: Element | null = this; node !== null && implementsNode(node, SVGElement); node = node.parentElement) {
+      steps.unshift(...svgStep(node));
+      outermost = node;
+    }
+    if (hasLayout(outermost)) steps.unshift(...svgOnScreen(outermost));
+    return svgMatrix(steps);
   }
 }
 
@@ -5837,7 +5936,16 @@ export class SVGGeometryElement extends SVGGraphicsElement {
   }
 }
 
-export class SVGSVGElement extends SVGGraphicsElement {}
+export class SVGSVGElement extends SVGGraphicsElement {
+  get x(): SVGAnimatedLength { return svgLength(svgSource(this), "x", "0"); }
+  get y(): SVGAnimatedLength { return svgLength(svgSource(this), "y", "0"); }
+  get width(): SVGAnimatedLength { return svgLength(svgSource(this), "width", "100%"); }
+  get height(): SVGAnimatedLength { return svgLength(svgSource(this), "height", "100%"); }
+  get viewBox(): SVGAnimatedRect { return svgRect(svgSource(this)); }
+  createSVGPoint(): DOMPoint { return new DOMPoint(); }
+  createSVGRect(): DOMRect { return new DOMRect(); }
+  createSVGMatrix(): DOMMatrix { return new DOMMatrix(); }
+}
 
 export class SVGTextContentElement extends SVGGraphicsElement {
   getComputedTextLength(): number {
@@ -7453,7 +7561,7 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
     CSSCounterStyleRule, CSSImportRule, CSSKeyframeRule, CSSKeyframesRule, CSSNamespaceRule, CSSNestedDeclarations, CSSPropertyRule,
     CSSScopeRule, CSSStartingStyleRule,
     CSSFontFaceRule, CSSStyleRule, CSSRuleList, StyleSheetList, HTMLStyleElement, HTMLLinkElement,
-    SVGElement, SVGGraphicsElement, SVGGeometryElement, SVGSVGElement, SVGTextContentElement, NodeFilter, TreeWalker, NodeIterator, DOMImplementation, Selection,
+    SVGElement, SVGGraphicsElement, SVGGeometryElement, SVGSVGElement, SVGTextContentElement, ...svgInterfaces, NodeFilter, TreeWalker, NodeIterator, DOMImplementation, Selection,
     AbstractRange, NodeRange, StaticRange, Range,
     AbortController, AbortSignal, DOMException, NodeList, HTMLCollection, DOMTokenList, MutationObserver, MutationRecord, CSSStyleDeclaration,
     HTMLElement, HTMLInputElement, HTMLTextAreaElement, HTMLSelectElement, HTMLOptionElement, HTMLBRElement,
@@ -8180,6 +8288,7 @@ export function installDocumentBindings(global: Record<PropertyKey, unknown>, do
     y = Number(y);
     if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
     const hit = lookupElement(this, nativeRead(ownerOf(this), 6, { x, y }) as number | null);
+    if (hit !== null && isDrawn(hit)) return elementsFromPoint.call(this, x, y)[0] ?? null;
     return hit === null ? null : retarget(hit, this) as Element;
   };
   method(Document.prototype, "elementFromPoint", elementFromPoint);
@@ -8194,8 +8303,10 @@ export function installDocumentBindings(global: Record<PropertyKey, unknown>, do
     const found: Element[] = [];
     for (const id of nativeRead(owner, 21, { x, y }) as number[]) {
       const hit = lookupElement(this, id);
-      const visible = hit === null ? null : retarget(hit, this) as Element;
-      if (visible !== null && !found.includes(visible)) found.push(visible);
+      for (const part of hit === null ? [] : isDrawn(hit) ? svgHits(hit, { x, y }) : [hit]) {
+        const visible = retarget(part, this) as Element;
+        if (!found.includes(visible)) found.push(visible);
+      }
     }
     // A point in the viewport always reaches the root element, last.
     const view = owner.defaultView as unknown as { innerWidth: number; innerHeight: number } | null;
@@ -8242,12 +8353,31 @@ export function connectedInputTarget(document: Document, id: number): Node | nul
   return modal && !flatTreeContains(modal, node) ? modal : node;
 }
 
-/** The node under the pointer. What draws knows an SVG as one box, so the engine tells which part of it is there. */
+const isDrawn = (node: Node | null): node is SVGSVGElement => implementsNode(node, SVGSVGElement) && hasLayout(node);
+
+/**
+ * What draws knows an SVG as one box, so the engine tells which parts of it are at a point.
+ * The SVG itself comes last, unless only its parts take the pointer.
+ */
+function svgHits(svg: SVGSVGElement, { x, y }: { x: number; y: number }): Element[] {
+  const parts = (nativeRead(svg, 27, { x, y }) as number[]).map(id => connectedNode(ownerOf(svg), id));
+  let through = nativeRead(svg, 4, { property: "pointer-events", pseudo: null }) === "none";
+  for (let node: Element | null = svg; node !== null && !through; node = flatParentElement(node)) through = node.hasAttribute("inert");
+  return [...parts, through ? null : svg].filter((part): part is Element => part !== null);
+}
+
+/** The node under the pointer. Where only parts of an SVG take the pointer, what is below the SVG gets it between them. */
 export function pointedAt(document: Document, id: number, { x, y }: { x: number; y: number }): Node | null {
   const node = connectedInputTarget(document, id);
-  if (!implementsNode(node, SVGSVGElement) || !hasLayout(node)) return node;
-  const [part] = nativeRead(node, 27, { x, y }) as number[];
-  return (part === undefined ? null : connectedInputTarget(document, part)) ?? node;
+  if (!isDrawn(node)) return node;
+  const [part] = svgHits(node, { x, y });
+  if (part !== undefined) return connectedInputTarget(document, nodeId(part));
+  for (const below of nativeRead(document, 21, { x, y }) as number[]) {
+    const other = connectedInputTarget(document, below);
+    const [hit] = isDrawn(other) ? svgHits(other, { x, y }) : [other];
+    if (hit !== undefined && hit !== null) return hit;
+  }
+  return document.documentElement;
 }
 
 export function onInputDetach(document: Document, handler: (node: Node) => void): void {

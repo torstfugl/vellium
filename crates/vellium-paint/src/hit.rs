@@ -45,6 +45,8 @@ pub struct HitRegion {
     /// The innermost scroller that moves what is inside the region.
     pub scroll: crate::ScrollId,
     pub scrollbar: Option<ScrollbarRegion>,
+    /// A drawing. Only the document knows what is where in it.
+    pub drawn: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -100,6 +102,16 @@ impl vellium_types::render::InputCoordinates for HitSnapshot {
     }
 }
 
+/// What there was to hit in a frame.
+#[derive(Clone, Debug)]
+pub struct HitState(Arc<[HitRegion]>, Arc<ResolvedHitProperties>);
+
+impl PartialEq for HitState {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) && self.1.world == other.1.world
+    }
+}
+
 impl HitSnapshot {
     /// Resolve the same transforms and scroll offsets used to render the frame.
     pub fn new(committed: &CommittedFrame) -> Self {
@@ -112,6 +124,14 @@ impl HitSnapshot {
             sampled_at: None,
             gaps: gaps(&committed.frame.property_trees),
         }
+    }
+
+    /// What there is to hit, if a drawing is at `css`. What is under a pointer
+    /// there can change without another box getting there.
+    pub fn drawing_at(&self, css: Point) -> Option<HitState> {
+        hit_region(&self.regions, &self.resolved, &self.scrolls, css)
+            .filter(|region| region.drawn)
+            .map(|_| HitState(self.regions.regions.clone(), self.resolved.clone()))
     }
 
     /// Whether the hit regions are complete at `css`, which they are unless

@@ -863,6 +863,7 @@ fn append_hit_regions(
                 listeners: mirror.path_listeners(target),
                 scroll,
                 scrollbar: Some(crate::ScrollbarRegion { bar, viewport }),
+                drawn: false,
             });
         }
         // Over the scrollbars and all content, as in Chromium.
@@ -947,6 +948,7 @@ fn build_hit_region(
         listeners: mirror.path_listeners(target),
         scroll: paint.content.scroll,
         scrollbar: None,
+        drawn: matches!(fragment.content, FragmentContent::Svg(_)),
     })
 }
 
