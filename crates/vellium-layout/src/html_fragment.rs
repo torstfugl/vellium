@@ -30,7 +30,7 @@ pub(crate) fn parse(
 ) -> Result<Vec<ParsedNode>, EngineError> {
     let start = measure_timings.then(std::time::Instant::now);
     let valid_input = String::from_utf16(html).ok();
-    let sink = Sink::new();
+    let sink = Sink::new(html);
     let (mut utf16, name, attrs, in_form) = match context {
         FragmentContext::Html { name, in_form } => {
             let utf16 = if valid_input.is_some() {
@@ -63,7 +63,7 @@ pub(crate) fn parse(
         html5ever::driver::parse_fragment_for_element(sink, opts, context_element, true, form)
             .one(input);
     let parsed = measure_timings.then(std::time::Instant::now);
-    let root = nodes[0].children[0];
+    let root = nodes[0].first.expect("the root of a fragment") as usize;
     let node_count = nodes.len();
     let result = export_children(&mut nodes, root, &utf16, &mut Names::default());
     if let (Some(start), Some(prepared), Some(parsed)) = (start, prepared, parsed) {
@@ -147,7 +147,7 @@ pub(crate) fn parse_document(
     let mut opts = ParseOpts::default();
     opts.tree_builder.scripting_enabled = false;
     let prepared = measure_timings.then(std::time::Instant::now);
-    let (mut nodes, quirks) = html5ever::parse_document(Sink::new(), opts).one(input);
+    let (mut nodes, quirks) = html5ever::parse_document(Sink::new(html), opts).one(input);
     let parsed = measure_timings.then(std::time::Instant::now);
     let node_count = nodes.len();
     let result = export_children(&mut nodes, 0, &utf16, &mut Names::default());
@@ -178,38 +178,42 @@ fn export_children(
     utf16: &Utf16,
     names: &mut Names,
 ) -> Vec<ParsedNode> {
-    std::mem::take(&mut nodes[id].children)
-        .into_iter()
-        .filter_map(
-            |child| match std::mem::replace(&mut nodes[child].data, Data::Root) {
-                Data::Text(text) => Some(ParsedNode::Text(utf16.decode(&text))),
-                Data::Comment(text) => Some(ParsedNode::Comment(utf16.decode(&text))),
+    let mut parsed = Vec::with_capacity(children(nodes, id).count());
+    let mut next = nodes[id].first;
+    while let Some(child) = next {
+        let child = child as usize;
+        next = nodes[child].next;
+        parsed.push(
+            match std::mem::replace(&mut nodes[child].data, Data::Root) {
+                Data::Text(text) => ParsedNode::Text(utf16.decode(&text)),
+                Data::Comment(text) => ParsedNode::Comment(utf16.decode(&text)),
                 Data::Doctype {
                     name,
                     public_id,
                     system_id,
-                } => Some(ParsedNode::Doctype {
+                } => ParsedNode::Doctype {
                     name: utf16.decode(&name),
                     public_id: utf16.decode(&public_id),
                     system_id: utf16.decode(&system_id),
-                }),
+                },
                 Data::Element {
                     name,
                     attrs,
                     template,
                     ..
-                } => Some(ParsedNode::Element {
+                } => ParsedNode::Element {
                     name: parsed_name(name, names),
                     attrs: attrs
                         .into_iter()
                         .map(|a| (parsed_name(a.name, names), utf16.decode(&a.value)))
                         .collect(),
                     children: export_children(nodes, template.unwrap_or(child), utf16, names),
-                }),
-                Data::Root | Data::Contents { .. } => None,
+                },
+                Data::Root | Data::Contents { .. } => continue,
             },
-        )
-        .collect()
+        );
+    }
+    parsed
 }
 
 /// The names in a document so far.
@@ -310,7 +314,11 @@ impl Utf16 {
 
     fn decode(&self, text: &str) -> Vec<u16> {
         if self.decoded.is_empty() {
-            return text.encode_utf16().collect();
+            // Most text is ASCII, for which the length is known.
+            return match text.is_ascii() {
+                true => text.bytes().map(u16::from).collect(),
+                false => text.encode_utf16().collect(),
+            };
         }
         let mut units = Vec::with_capacity(text.len());
         for c in text.chars() {
@@ -323,9 +331,14 @@ impl Utf16 {
     }
 }
 
+/// Links to other nodes by their index, as a list of children for each
+/// element would be most of what the parser allocates.
 struct Node {
-    parent: Option<usize>,
-    children: Vec<usize>,
+    parent: Option<u32>,
+    first: Option<u32>,
+    last: Option<u32>,
+    prev: Option<u32>,
+    next: Option<u32>,
     /// How many elements were open around it when it was inserted.
     depth: usize,
     data: Data,
@@ -335,7 +348,10 @@ impl Node {
     fn new(data: Data) -> Self {
         Self {
             parent: None,
-            children: Vec::new(),
+            first: None,
+            last: None,
+            prev: None,
+            next: None,
             depth: 0,
             data,
         }
@@ -361,6 +377,11 @@ enum Data {
         template: Option<usize>,
         integration_point: bool,
     },
+}
+
+fn children(nodes: &[Node], id: usize) -> impl Iterator<Item = usize> {
+    std::iter::successors(nodes[id].first, |&child| nodes[child as usize].next)
+        .map(|child| child as usize)
 }
 
 /// The element whose children go into `parent`: the template for its contents.
@@ -389,9 +410,13 @@ impl ElemName for ElementName {
 }
 
 impl Sink {
-    fn new() -> Self {
+    fn new(html: &[u16]) -> Self {
+        // There is a text or an element for most tags. A list that grows is copied again and again.
+        let tags = html.iter().filter(|&&unit| unit == u16::from(b'<')).count();
+        let mut nodes = Vec::with_capacity(tags + tags / 4 + 4);
+        nodes.push(Node::new(Data::Root));
         Self {
-            nodes: RefCell::new(vec![Node::new(Data::Root)]),
+            nodes: RefCell::new(nodes),
             quirks: Cell::new(QuirksMode::NoQuirks),
         }
     }
@@ -410,58 +435,67 @@ impl Sink {
         let owner = owner(&nodes, parent);
         if nodes[owner].depth <= MAX_PARSED_DEPTH
             || nodes[child].parent.is_some()
-            || !nodes[child].children.is_empty()
+            || nodes[child].first.is_some()
         {
             return parent;
         }
-        nodes[owner].parent.unwrap_or(parent)
+        nodes[owner].parent.map_or(parent, |parent| parent as usize)
     }
 
-    fn detach(&self, id: usize) {
-        let mut nodes = self.nodes.borrow_mut();
-        if let Some(parent) = nodes[id].parent.take() {
-            nodes[parent].children.retain(|child| *child != id);
+    fn detach(nodes: &mut [Node], id: usize) {
+        let Some(parent) = nodes[id].parent.take() else {
+            return;
+        };
+        let (prev, next) = (nodes[id].prev.take(), nodes[id].next.take());
+        match prev {
+            Some(prev) => nodes[prev as usize].next = next,
+            None => nodes[parent as usize].first = next,
+        }
+        match next {
+            Some(next) => nodes[next as usize].prev = prev,
+            None => nodes[parent as usize].last = prev,
         }
     }
 
     fn insert(&self, parent: usize, before: Option<usize>, child: NodeOrText<usize>) {
-        let mut nodes = self.nodes.borrow_mut();
+        let nodes = &mut *self.nodes.borrow_mut();
+        let before =
+            |nodes: &[Node]| before.filter(|&sibling| nodes[sibling].parent == Some(parent as u32));
         let child = match child {
             NodeOrText::AppendNode(id) => {
-                if let Some(old_parent) = nodes[id].parent.take() {
-                    nodes[old_parent].children.retain(|child| *child != id);
-                }
+                Self::detach(nodes, id);
                 id
             }
             NodeOrText::AppendText(text) => {
-                let siblings = &nodes[parent].children;
-                let previous = match before {
-                    Some(sibling) => siblings
-                        .iter()
-                        .position(|&id| id == sibling)
-                        .and_then(|i| i.checked_sub(1))
-                        .map(|i| siblings[i]),
-                    None => siblings.last().copied(),
+                let previous = match before(nodes) {
+                    Some(sibling) => nodes[sibling].prev,
+                    None => nodes[parent].last,
                 };
                 if let Some(previous) = previous
-                    && let Data::Text(existing) = &mut nodes[previous].data
+                    && let Data::Text(existing) = &mut nodes[previous as usize].data
                 {
                     existing.push_tendril(&text);
                     return;
                 }
-                let id = nodes.len();
                 nodes.push(Node::new(Data::Text(text)));
-                id
+                nodes.len() - 1
             }
         };
-        nodes[child].parent = Some(parent);
-        nodes[child].depth = nodes[owner(&nodes, parent)].depth + 1;
-        let children = &mut nodes[parent].children;
-        if let Some(at) = before.and_then(|sibling| children.iter().position(|id| *id == sibling)) {
-            children.insert(at, child);
-        } else {
-            children.push(child);
+        let next = before(nodes);
+        let prev = match next {
+            Some(next) => nodes[next].prev.replace(child as u32),
+            None => nodes[parent].last.replace(child as u32),
+        };
+        match prev {
+            Some(prev) => nodes[prev as usize].next = Some(child as u32),
+            None => nodes[parent].first = Some(child as u32),
         }
+        let depth = nodes[owner(nodes, parent)].depth + 1;
+        let node = &mut nodes[child];
+        node.parent = Some(parent as u32);
+        node.prev = prev;
+        node.next = next.map(|next| next as u32);
+        node.depth = depth;
     }
 }
 
@@ -515,7 +549,7 @@ impl TreeSink for Sink {
     fn append_based_on_parent_node(&self, element: &usize, prev: &usize, child: NodeOrText<usize>) {
         let parent = self.nodes.borrow()[*element].parent;
         match parent {
-            Some(parent) => self.insert(parent, Some(*element), child),
+            Some(parent) => self.insert(parent as usize, Some(*element), child),
             None => self.append(prev, child),
         }
     }
@@ -551,7 +585,7 @@ impl TreeSink for Sink {
     fn append_before_sibling(&self, sibling: &usize, child: NodeOrText<usize>) {
         let parent = self.nodes.borrow()[*sibling].parent;
         if let Some(parent) = parent {
-            self.insert(parent, Some(*sibling), child);
+            self.insert(parent as usize, Some(*sibling), child);
         }
     }
     fn add_attrs_if_missing(&self, target: &usize, attrs: Vec<Attribute>) {
@@ -569,11 +603,11 @@ impl TreeSink for Sink {
         }
     }
     fn remove_from_parent(&self, target: &usize) {
-        self.detach(*target);
+        Self::detach(&mut self.nodes.borrow_mut(), *target);
     }
     fn reparent_children(&self, node: &usize, new_parent: &usize) {
-        let children = std::mem::take(&mut self.nodes.borrow_mut()[*node].children);
-        for child in children {
+        let moved: Vec<_> = children(&self.nodes.borrow(), *node).collect();
+        for child in moved {
             self.append(new_parent, NodeOrText::AppendNode(child));
         }
     }
