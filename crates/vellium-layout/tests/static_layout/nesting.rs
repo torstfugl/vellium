@@ -81,6 +81,20 @@ fn panels_in_panels_cost_as_much_as_there_are() {
     }
 }
 
+#[test]
+fn flex_boxes_in_each_other_cost_as_much_as_there_are() {
+    for panel in [
+        "display: flex; flex-wrap: wrap",
+        "display: flex; flex-wrap: wrap; align-items: center",
+        "display: flex",
+    ] {
+        let [few, many] = [20, 160].map(|depth| laid_out(&[panel], depth, false));
+        for at in 0..2 {
+            assert!(many[at] < few[at] * 10, "{panel:?}: {few:?} {many:?}");
+        }
+    }
+}
+
 const SIZES: [&str; 20] = [
     "height: 100%",
     "height: 80px",
@@ -219,6 +233,32 @@ fn scrollers_that_reach_out_of_each_other_keep_their_scrollbars() {
     for id in scrollers {
         let scroll = find(engine.snapshot().0, id).scroll.as_deref().unwrap();
         assert_eq!((scroll.gutter.right, scroll.gutter.bottom), (15.0, 15.0));
+    }
+}
+
+/// What a flex box was asked before its item got a ratio had no heights in it.
+#[test]
+fn a_box_that_starts_to_go_by_its_height_gets_another_width() {
+    let pack = Fixture::new("body { margin: 0 }").pack();
+    let (mut engine, _updates) = engine(&pack);
+    let mut edits = Edits::new();
+    let outer = edits.element(BODY, "div", &[("style", "display: flex")]);
+    let inner = edits.element(outer, "div", &[("style", "display: flex; height: 80px")]);
+    let item = edits.element(inner, "div", &[]);
+    let frame = input(ScrollbarTheme::Fluent);
+    for (style, width) in [
+        ("overflow: auto", 0.0),
+        (
+            "display: flex; flex-direction: column; aspect-ratio: 3 / 2",
+            120.0,
+        ),
+        ("overflow: auto", 0.0),
+    ] {
+        edits.attribute(item, "style", style);
+        edits.flush(&mut [&mut engine]);
+        engine.update_layout(&frame).unwrap();
+        let size = find(engine.snapshot().0, inner).border_box.size;
+        assert_eq!(size.width, width, "{style}");
     }
 }
 

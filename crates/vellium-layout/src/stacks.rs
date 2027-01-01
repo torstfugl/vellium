@@ -167,6 +167,9 @@ pub(crate) struct Escapes {
     /// The height around the box can decide its height or place, or those of
     /// a box on one of its lines.
     pub percent: bool,
+    /// The width of the box, or of one in it, can depend on the height that it gets or
+    /// has around it.
+    pub heeds_height: bool,
     /// A float that boxes after this one can be beside.
     pub floats: bool,
     /// It is a float or has one in it, at any depth.
@@ -479,6 +482,7 @@ impl BoxTree<'_> {
     /// escapes the boxes changed.
     fn recheck(&mut self, mut id: Id, mut old: Escapes, fresh: &FxHashSet<Id>, enabled: bool) {
         self.draw_items_apart(id, old);
+        self.ask_with_height(id, old);
         while let Some(parent) = self[id].parent {
             let new = self[id].escapes;
             if !fresh.contains(&parent) {
@@ -520,7 +524,16 @@ impl BoxTree<'_> {
                 false => self.escapes_of_kept(parent),
             };
             self.draw_items_apart(parent, old);
+            self.ask_with_height(parent, old);
             id = parent;
+        }
+    }
+
+    /// Has the box around one ask it anew if heights matter to it from now on, as the
+    /// questions that it answered before have none.
+    fn ask_with_height(&mut self, id: Id, old: Escapes) {
+        if self[id].escapes.heeds_height && !old.heeds_height {
+            self[id].restyled = true;
         }
     }
 
@@ -1332,6 +1345,7 @@ fn escapes_with<'a>(tree: &BoxTree<'_>, id: Id, children: impl Iterator<Item = &
         inner.floats |= child.floats;
         inner.floating |= child.floating;
         inner.top_layer |= child.top_layer;
+        inner.heeds_height |= child.heeds_height;
     }
     let out_of_flow = style.position.is_out_of_flow();
     inner.absolute &= !node.claims.absolute;
@@ -1341,34 +1355,62 @@ fn escapes_with<'a>(tree: &BoxTree<'_>, id: Id, children: impl Iterator<Item = &
     let at_static_position =
         out_of_flow && style.inset.top.is_auto() && style.inset.bottom.is_auto();
     let fixed = style.position == taffy::Position::Fixed;
+    let percent = match node.content {
+        Content::Inline(ref inline) => {
+            node.children.iter().any(|&id| tree[id].escapes.percent)
+                || inline
+                    .relatives
+                    .iter()
+                    .any(|relative| relative.mover.takes_percent_of_height())
+        }
+        _ => {
+            takes_percent_of_height(style)
+                || node.limits.is_some_and(Limits::stretch_height)
+                || node
+                    .movers
+                    .iter()
+                    .any(|mover| mover.takes_percent_of_height())
+        }
+    };
     Escapes {
+        percent,
+        heeds_height: inner.heeds_height || percent || heeds_height(node),
         sticky: inner.sticky || style.position == taffy::Position::Sticky,
         absolute: inner.absolute || at_static_position && !fixed,
         fixed: inner.fixed || at_static_position && fixed,
         placed_absolute: inner.placed_absolute || out_of_flow && !fixed,
         placed_fixed: inner.placed_fixed || fixed,
         top_layer: inner.top_layer || node.in_top_layer,
-        percent: match node.content {
-            Content::Inline(ref inline) => {
-                node.children.iter().any(|&id| tree[id].escapes.percent)
-                    || inline
-                        .relatives
-                        .iter()
-                        .any(|relative| relative.mover.takes_percent_of_height())
-            }
-            _ => {
-                takes_percent_of_height(style)
-                    || node.limits.is_some_and(Limits::stretch_height)
-                    || node
-                        .movers
-                        .iter()
-                        .any(|mover| mover.takes_percent_of_height())
-            }
-        },
         floats: style.float.is_floated() || inner.floats && shares_floats(tree, node),
         floating: style.float.is_floated() || inner.floating,
         solid: solid(tree, id),
     }
+}
+
+/// Whether the height that a box gets can change its own width or what it asks the
+/// boxes in it, other than for their height. Of the items of a long stack not all are
+/// looked at, so such a one counts as well.
+fn heeds_height(node: &crate::tree::BoxNode) -> bool {
+    let style = &node.style;
+    let is_plain = match node.content {
+        Content::Inline(_) | Content::InlineEdge(_) | Content::InlineMark(_) => true,
+        Content::Container => match style.display {
+            taffy::Display::Block | taffy::Display::FlowRoot => true,
+            taffy::Display::Flex => matches!(
+                style.flex_direction,
+                taffy::FlexDirection::Row | taffy::FlexDirection::RowReverse
+            ),
+            _ => false,
+        },
+        _ => false,
+    };
+    !is_plain
+        || node.children.len() >= ENTER
+        || style.aspect_ratio.is_some()
+        || node.limits.is_some()
+        || node.clamps.is_some()
+        || node.is_fieldset
+        || (node.css.as_ref()).is_some_and(|css| css.writing_mode.is_vertical())
 }
 
 /// Whether floats in a box reach out of it.

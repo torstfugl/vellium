@@ -228,6 +228,20 @@ fn within_box(output: &LayoutOutput) -> LayoutOutput {
     }
 }
 
+/// Takes the heights out of a question that a box answers the same without. Flex boxes
+/// in each other ask the inner ones once for each height that the outer ones try.
+fn leave_out_height(input: &mut LayoutInput) {
+    if input.run_mode != taffy::RunMode::ComputeSize {
+        return;
+    }
+    input.available_space.height = taffy::AvailableSpace::MaxContent;
+    input.parent_size.height = None;
+    if input.axis == taffy::RequestedAxis::Horizontal {
+        input.known_dimensions.height = None;
+        input.known_dimensions_are_definite.height = true;
+    }
+}
+
 impl BoxTree<'_> {
     pub(crate) fn compute(
         &mut self,
@@ -250,6 +264,13 @@ impl BoxTree<'_> {
         }
         let lines = self.lines_for(id, &input);
         let subgrid = self.subgrid(id);
+        if lines.is_none()
+            && subgrid.is_none()
+            && !self[id].escapes.heeds_height
+            && !self.without_shortcuts
+        {
+            leave_out_height(&mut input);
+        }
         let in_block = block.as_ref().map(|block| block.place());
         let full = input.run_mode == taffy::RunMode::PerformLayout;
         self.counts.taffy_calls += 1;

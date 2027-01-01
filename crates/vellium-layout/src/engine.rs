@@ -896,8 +896,9 @@ impl<'pack> StaticDocument<'pack> {
         self.layout.start = Some(crate::scrollbars::Carried::new(bars));
     }
 
-    /// Settles the scrollbars of boxes in each other together, as by default, or with a
-    /// layout for each, to compare what both give.
+    /// Settles the scrollbars of boxes in each other together and asks boxes once for
+    /// all heights that change nothing, as by default, or not, to compare what both
+    /// give.
     pub fn with_nesting_shortcuts(mut self, shortcuts: bool) -> Self {
         self.layout.without_shortcuts = !shortcuts;
         self
