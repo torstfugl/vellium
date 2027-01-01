@@ -47,6 +47,8 @@ pub(crate) struct Builder<'a, 'b> {
     movers: Vec<Mover>,
     /// How the inline boxes around it align text in its block.
     align: VerticalAlign,
+    /// What gives the text in the inline boxes around it a direction, in its block.
+    bidi: Vec<&'static str>,
     /// Those in its block that the lines place by their content.
     groups: Vec<Grouped>,
     /// The inline boxes around it that need lines of another height than what
@@ -91,6 +93,7 @@ impl<'a, 'b> Builder<'a, 'b> {
             ordinals: HashMap::new(),
             movers: Vec::new(),
             align: VerticalAlign::BASELINE,
+            bidi: Vec::new(),
             groups: Vec::new(),
             struts: Struts::default(),
             tokens: Vec::new(),
@@ -201,12 +204,14 @@ impl<'a, 'b> Builder<'a, 'b> {
     fn new_box(&mut self, owner: NodeId, css: Css) -> Id {
         let movers = std::mem::take(&mut self.movers);
         let align = std::mem::replace(&mut self.align, VerticalAlign::BASELINE);
+        let bidi = std::mem::take(&mut self.bidi);
         let struts = std::mem::take(&mut self.struts);
         let groups = std::mem::take(&mut self.groups);
         let id = self.new_box_inside(owner, css);
         self.place_beside_anchors(id);
         self.movers = movers;
         self.align = align;
+        self.bidi = bidi;
         self.struts = struts;
         self.groups = groups;
         id
@@ -380,6 +385,16 @@ impl<'a, 'b> Builder<'a, 'b> {
             self.collect_children(owner, css, flex_or_grid, &mut tokens, id, false);
         }
         self.append_pseudo(id, owner, PseudoElement::After, &mut tokens, flex_or_grid);
+        if self.tree[id].children.is_empty()
+            && !tokens.iter().any(Token::makes_line)
+            && crate::text_flow::selectability::is_editing_host(self.document, owner)
+        {
+            // There is a line to type on.
+            tokens.push(Token::Break {
+                owner,
+                css: css.clone(),
+            });
+        }
         self.flush_inline(id, owner, css, &mut tokens);
         tokens.clear();
         self.tokens = tokens;
@@ -604,7 +619,10 @@ impl<'a, 'b> Builder<'a, 'b> {
             return;
         }
         if display.inside() == DisplayInside::Contents {
+            // What it generates is there in spite of that.
+            self.append_pseudo(parent, owner, PseudoElement::Before, tokens, flex_grid);
             self.collect_children(owner, &style, flex_grid, tokens, parent, inline);
+            self.append_pseudo(parent, owner, PseudoElement::After, tokens, flex_grid);
         } else if self.document.html_element(owner) == Some("br") {
             tokens.push(Token::Break { owner, css: style });
         } else if !flex_grid
@@ -657,8 +675,7 @@ impl<'a, 'b> Builder<'a, 'b> {
             let child = self.make_box(owner, style);
             tokens.push(self.atomic(child, css, self.is_replaced(owner).then_some(owner)));
         } else {
-            let relative = style.get_box().position
-                == style::computed_values::position::T::Relative
+            let relative = crate::relative::is_relative(&style)
                 || crate::paint::groups_inline(&style)
                 || is_noted(&style);
             if relative {
@@ -712,6 +729,7 @@ impl<'a, 'b> Builder<'a, 'b> {
             let controls = bidi_controls(&style);
             if let Some((enter, _)) = controls {
                 tokens.push(Token::Bidi(enter));
+                self.bidi.push(enter);
             }
             let edge_style =
                 crate::paint::has_inline_box(&style).then(|| self.tree.projected(&style));
@@ -772,6 +790,7 @@ impl<'a, 'b> Builder<'a, 'b> {
             });
             if let Some((_, exit)) = controls {
                 tokens.push(Token::Bidi(exit));
+                self.bidi.pop();
             }
             if relative {
                 self.movers.pop();
@@ -786,7 +805,10 @@ impl<'a, 'b> Builder<'a, 'b> {
     fn stays_on_line(&self, css: &Css, tokens: &[Token<'a>]) -> bool {
         !was_block(css)
             || self.movers.iter().any(Mover::is_relative)
-            || tokens.iter().any(Token::is_content)
+            || tokens.iter().any(|token| match token {
+                Token::Box { id, .. } => !self.generates_nothing(*id),
+                _ => token.is_content(),
+            })
     }
 
     /// Fits a finished child into the box around it.
@@ -982,7 +1004,8 @@ impl<'a, 'b> Builder<'a, 'b> {
     /// needs that goes on around the block.
     fn stand_on_line(&mut self, strut: &OpenStrut, tokens: &mut Vec<Token<'a>>) {
         let is_open = |token: &Token| matches!(token, Token::Open(owner) if *owner == strut.owner);
-        let is_carried = |token: &&Token| matches!(token, Token::Relative(_) | Token::Align(_));
+        let is_carried =
+            |token: &&Token| matches!(token, Token::Relative(_) | Token::Align(_) | Token::Bidi(_));
         let opened = tokens.iter().rposition(is_open);
         let start = opened.map_or_else(
             || tokens.iter().take_while(is_carried).count(),
@@ -1078,32 +1101,10 @@ impl<'a, 'b> Builder<'a, 'b> {
         tokens: &mut Vec<Token<'a>>,
         blockified: bool,
     ) {
-        let Some(css) = self.document.pseudo_style(owner, pseudo) else {
+        let Some(child) = self.make_pseudo(owner, pseudo) else {
             return;
         };
-        let CssContent::Items(content) = css.get_content() else {
-            return;
-        };
-        if css.get_display().is_none() {
-            return;
-        }
-        let text: String = content.items[..content.alt_start]
-            .iter()
-            .filter_map(|item| match item {
-                ContentItem::String(text) => Some(&**text),
-                ContentItem::OpenQuote => Some("“"),
-                ContentItem::CloseQuote => Some("”"),
-                _ => None,
-            })
-            .collect();
-        let kind = match pseudo {
-            PseudoElement::Before => FragmentKind::Before,
-            PseudoElement::After => FragmentKind::After,
-            _ => unreachable!("generated content slot"),
-        };
-        let tokens_of = Self::generated_text(owner, &css, &text);
-        let child = self.generated_box(owner, kind, &css, tokens_of);
-        self.place_beside_anchors(child);
+        let css = self.tree[child].css.clone().expect("a styled box");
         let floats = !blockified && (self.tree[parent].owner != owner || self.lets_float(parent));
         self.float_in(child, parent, floats);
         self.note_inline(child, true);
@@ -1124,8 +1125,70 @@ impl<'a, 'b> Builder<'a, 'b> {
                 Some(around) => self.atomic(child, around, None),
                 None => Token::plain_box(child),
             };
+            // Spaces at its ends collapse with those around it on the line, so they
+            // are there and not in the box.
+            let [first, last] = outer_spaces(&css);
+            let around = around.as_ref().unwrap_or(&css);
+            let space = |there: bool| {
+                there.then(|| Token::Text {
+                    owner: NodeId::NONE,
+                    style_owner: owner,
+                    css: around.clone(),
+                    units: (&[0x20]).into(),
+                    from: 0,
+                    letter: None,
+                })
+            };
+            tokens.extend(space(first));
             tokens.push(token);
+            tokens.extend(space(last));
         }
+    }
+
+    /// The box of a `::before` or `::after`, if there is one.
+    fn make_pseudo(&mut self, owner: NodeId, pseudo: PseudoElement) -> Option<Id> {
+        let css = self.document.pseudo_style(owner, pseudo)?;
+        let CssContent::Items(content) = css.get_content() else {
+            return None;
+        };
+        if css.get_display().is_none() {
+            return None;
+        }
+        let text = generated_string(&content.items[..content.alt_start]);
+        let kind = match pseudo {
+            PseudoElement::Before => FragmentKind::Before,
+            PseudoElement::After => FragmentKind::After,
+            _ => unreachable!("generated content slot"),
+        };
+        let mut tokens_of = Self::generated_text(owner, &css, &text);
+        let is_inline = is_inline(&css);
+        if is_inline && tokens_of.is_empty() {
+            let style = self.tree.projected(&css);
+            if has_edges(&style, true) {
+                // The line is as high as for text in it.
+                tokens_of.push(Token::Break {
+                    owner,
+                    css: css.clone(),
+                });
+            }
+        }
+        let child = self.generated_box(owner, kind, &css, tokens_of);
+        if is_inline {
+            // An inline box has no sizes, only margins at its sides, and does not clip.
+            let style = Rc::make_mut(&mut self.tree[child].style);
+            style.margin.top = taffy::LengthPercentageAuto::ZERO;
+            style.margin.bottom = taffy::LengthPercentageAuto::ZERO;
+            style.size = taffy::Size::AUTO;
+            style.min_size = taffy::Size::AUTO;
+            style.max_size = taffy::Size::AUTO;
+            style.aspect_ratio = None;
+            style.overflow = taffy::Point {
+                x: taffy::Overflow::Visible,
+                y: taffy::Overflow::Visible,
+            };
+        }
+        self.place_beside_anchors(child);
+        Some(child)
     }
 
     /// A box on a line, in inline boxes of which the innermost has the style
@@ -1162,6 +1225,7 @@ impl<'a, 'b> Builder<'a, 'b> {
     ) -> Id {
         let movers = std::mem::take(&mut self.movers);
         let align = std::mem::replace(&mut self.align, VerticalAlign::BASELINE);
+        let bidi = std::mem::take(&mut self.bidi);
         let struts = std::mem::take(&mut self.struts);
         let groups = std::mem::take(&mut self.groups);
         let style = self.tree.projected(css);
@@ -1171,9 +1235,72 @@ impl<'a, 'b> Builder<'a, 'b> {
         self.flush_inline(id, owner, css, &mut tokens);
         self.movers = movers;
         self.align = align;
+        self.bidi = bidi;
         self.struts = struts;
         self.groups = groups;
         id
+    }
+
+    /// Takes out generated content with nothing in it where nothing else makes a line.
+    fn leave_out_empty(&mut self, tokens: &mut Vec<Token>) {
+        let empty = |token: &Token| match token {
+            Token::Box { id, .. } if self.generates_nothing(*id) => Some(*id),
+            _ => None,
+        };
+        let makes_line = |token: &Token| token.makes_line() && empty(token).is_none();
+        if !tokens.iter().any(|token| empty(token).is_some()) || tokens.iter().any(makes_line) {
+            return;
+        }
+        let ids: Vec<_> = tokens.iter().filter_map(empty).collect();
+        tokens.retain(|token| !matches!(token, Token::Box { id, .. } if ids.contains(id)));
+        for id in ids {
+            self.tree.boxes.remove(id);
+        }
+    }
+
+    /// Whether inline generated content wraps with the text beside it as one word, and is
+    /// before that text. Chromium looks at all of it together, but this is a box.
+    fn joins_text(&self, id: Id) -> Option<bool> {
+        let node = &self.tree[id];
+        let is_first = match node.kind {
+            FragmentKind::Before => true,
+            FragmentKind::After => false,
+            _ => return None,
+        };
+        let css = node.css.as_ref().filter(|css| is_inline(css))?;
+        let CssContent::Items(content) = css.get_content() else {
+            return None;
+        };
+        let text = generated_string(&content.items[..content.alt_start]);
+        let mut chars = text.chars();
+        let beside = match is_first {
+            true => chars.last(),
+            false => chars.next(),
+        };
+        beside.is_none_or(joins_words).then_some(is_first)
+    }
+
+    /// Whether a box is an inline `::before` or `::after` with no content and no edges.
+    fn generates_nothing(&self, id: Id) -> bool {
+        let node = &self.tree[id];
+        matches!(node.kind, FragmentKind::Before | FragmentKind::After)
+            && node.children.is_empty()
+            && !has_edges(&node.style, true)
+            && node.css.as_ref().is_some_and(|css| {
+                let collapses = css.get_inherited_text().white_space_collapse
+                    == style::computed_values::white_space_collapse::T::Collapse;
+                let is_space = |text: &str| match collapses {
+                    true => text.chars().all(|ch| matches!(ch, ' ' | '\t' | '\n')),
+                    false => text.is_empty(),
+                };
+                let is_text = match css.get_content() {
+                    CssContent::Items(content) => content.items[..content.alt_start]
+                        .iter()
+                        .any(|item| !matches!(item, ContentItem::String(text) if is_space(text))),
+                    _ => false,
+                };
+                !is_text && is_inline(css)
+            })
     }
 
     fn flush_parent_inline(&mut self, parent: Id, tokens: &mut Vec<Token<'a>>) {
@@ -1191,17 +1318,20 @@ impl<'a, 'b> Builder<'a, 'b> {
             return;
         }
         self.part_first_letter(parent, owner, tokens);
+        self.leave_out_empty(tokens);
         self.stand_all_on_line(tokens);
         let took_floats = self.take_out_floats(parent, tokens);
         self.turn_edges(css, tokens);
         let mut inline = Inline::new(tokens);
+        inline.join_generated(|id| self.joins_text(id));
         let node = &self.tree[parent];
         let has_items = matches!(node.style.display, Display::Flex | Display::Grid);
         inline.continues = !has_items && !self.tree.split_children(parent).1.is_empty();
         inline.groups = self.take_groups();
         inline.is_measured = self.asks_for_width(owner, css);
-        // Relative inline boxes go on after the block that ends this line.
+        // The inline boxes go on after the block that ends this line.
         tokens.extend(self.movers.iter().cloned().map(Token::Relative));
+        tokens.extend(self.bidi.iter().copied().map(Token::Bidi));
         if self.align != VerticalAlign::BASELINE {
             tokens.push(Token::Align(self.align));
         }
@@ -1321,11 +1451,13 @@ impl<'a, 'b> Builder<'a, 'b> {
         self.tree[table].anonymous = true;
         let movers = std::mem::take(&mut self.movers);
         let align = std::mem::replace(&mut self.align, VerticalAlign::BASELINE);
+        let bidi = std::mem::take(&mut self.bidi);
         let struts = std::mem::take(&mut self.struts);
         let groups = std::mem::take(&mut self.groups);
         self.make_table(table, owner, run);
         self.movers = movers;
         self.align = align;
+        self.bidi = bidi;
         self.struts = struts;
         self.groups = groups;
         if inline {
@@ -1514,7 +1646,19 @@ impl<'a, 'b> Builder<'a, 'b> {
         };
         self.table_columns(&mut grid, &children);
         self.column_boxes(table, &grid);
+        let is_own = self
+            .document
+            .computed_style(owner)
+            .is_some_and(|css| css.get_display().inside() == DisplayInside::Table);
+        if is_own && header.is_none() {
+            let before = (owner, PseudoElement::Before);
+            self.generated_item(table, &mut grid, before, &css, Some(None));
+        }
         for node in ordered {
+            if is_own && Some(node) == footer {
+                let after = (owner, PseudoElement::After);
+                self.generated_item(table, &mut grid, after, &css, Some(None));
+            }
             match self.table_display(node) {
                 Some(
                     DisplayInside::TableRowGroup
@@ -1535,14 +1679,27 @@ impl<'a, 'b> Builder<'a, 'b> {
                     grid.hides_group = crate::paint::is_collapsed(&group_css);
                     let around = grid.around(table);
                     grid.group_box = self.part_box(&mut grid, group, node, &group_css, around);
+                    let generated = |pseudo| (node, pseudo);
+                    let before = generated(PseudoElement::Before);
+                    self.generated_item(table, &mut grid, before, &group_css, Some(Some(group)));
                     for child in self.table_children(node) {
                         self.table_item(table, &mut grid, child, node, &group_css, Some(group));
                     }
+                    let after = generated(PseudoElement::After);
+                    self.generated_item(table, &mut grid, after, &group_css, Some(Some(group)));
                     self.end_anonymous_cell(table, &mut grid);
                     grid.end_group();
                 }
                 _ => self.table_item(table, &mut grid, node, owner, &css, None),
             }
+            if is_own && Some(node) == header {
+                let before = (owner, PseudoElement::Before);
+                self.generated_item(table, &mut grid, before, &css, Some(None));
+            }
+        }
+        if is_own && footer.is_none() {
+            let after = (owner, PseudoElement::After);
+            self.generated_item(table, &mut grid, after, &css, Some(None));
         }
         self.end_anonymous_cell(table, &mut grid);
         grid.end_group();
@@ -1707,7 +1864,7 @@ impl<'a, 'b> Builder<'a, 'b> {
                     if grid.loose.is_empty() {
                         grid.loose_style = Some((owner, css.clone()));
                     }
-                    grid.loose.push(node);
+                    grid.loose.push(Loose::Node(node));
                 }
             }
         }
@@ -1725,6 +1882,7 @@ impl<'a, 'b> Builder<'a, 'b> {
             return;
         }
         grid.row_box = self.part_box(grid, part, row, &css, around);
+        self.generated_item(table, grid, (row, PseudoElement::Before), &css, None);
         for child in self.table_children(row) {
             if self.table_display(child) == Some(DisplayInside::TableCell) {
                 self.end_anonymous_cell(table, grid);
@@ -1733,10 +1891,48 @@ impl<'a, 'b> Builder<'a, 'b> {
                 if grid.loose.is_empty() {
                     grid.loose_style = Some((row, css.clone()));
                 }
-                grid.loose.push(child);
+                grid.loose.push(Loose::Node(child));
             }
         }
+        self.generated_item(table, grid, (row, PseudoElement::After), &css, None);
         self.end_anonymous_cell(table, grid);
+    }
+
+    /// Places the `::before` or `::after` of a table, a row group or a row like a child
+    /// there. `around` has the group of a row that it needs, unless it is in one.
+    fn generated_item(
+        &mut self,
+        table: Id,
+        grid: &mut TableGrid,
+        (owner, pseudo): (NodeId, PseudoElement),
+        css: &Css,
+        around: Option<Option<usize>>,
+    ) {
+        let Some(own) = self.document.pseudo_style(owner, pseudo) else {
+            return;
+        };
+        if own.get_display().is_none() || !matches!(own.get_content(), CssContent::Items(_)) {
+            return;
+        }
+        if let Some(group) = around
+            && !grid.anonymous_row
+        {
+            self.end_anonymous_cell(table, grid);
+            let is_hidden = crate::paint::is_collapsed(css);
+            grid.start_row(None, Dimension::AUTO, is_hidden, group);
+            grid.anonymous_row = true;
+        }
+        if own.get_display().inside() == DisplayInside::TableCell {
+            self.end_anonymous_cell(table, grid);
+            if let Some(cell) = self.make_pseudo(owner, pseudo) {
+                self.place_cell(table, grid, cell, 1, 1, cell_align(&own));
+            }
+            return;
+        }
+        if grid.loose.is_empty() {
+            grid.loose_style = Some((owner, css.clone()));
+        }
+        grid.loose.push(Loose::Generated(owner, pseudo));
     }
 
     /// Whether an animation from the page's script or its styles runs on it.
@@ -1895,18 +2091,27 @@ impl<'a, 'b> Builder<'a, 'b> {
         while index < nodes.len() {
             // Table parts among the content get an anonymous table of their
             // own inside the cell.
-            if self.is_table_part(nodes[index]) {
-                let end = nodes[index..]
-                    .iter()
-                    .position(|&node| !self.is_table_part(node))
-                    .map_or(nodes.len(), |offset| index + offset);
-                let run = nodes[index..end].to_vec();
+            let run: Vec<_> = nodes[index..]
+                .iter()
+                .map_while(|loose| match loose {
+                    Loose::Node(node) => self.is_table_part(*node).then_some(*node),
+                    Loose::Generated(..) => None,
+                })
+                .collect();
+            if !run.is_empty() {
+                index += run.len();
                 self.anonymous_table(owner, &css, run, &mut tokens, cell, false);
-                index = end;
-            } else {
-                self.collect(nodes[index], owner, &css, false, &mut tokens, cell, false);
-                index += 1;
+                continue;
             }
+            match nodes[index] {
+                Loose::Node(node) => {
+                    self.collect(node, owner, &css, false, &mut tokens, cell, false);
+                }
+                Loose::Generated(node, pseudo) => {
+                    self.append_pseudo(cell, node, pseudo, &mut tokens, false);
+                }
+            }
+            index += 1;
         }
         self.flush_inline(cell, owner, &css, &mut tokens);
         self.place_cell(table, grid, cell, 1, 1, crate::table::Align::Baseline);
@@ -2173,7 +2378,7 @@ struct TableGrid {
     anonymous_row: bool,
     /// Content of the current row that is not in a cell, waiting for an
     /// anonymous cell, and the element and style that cell inherits from.
-    loose: Vec<NodeId>,
+    loose: Vec<Loose>,
     loose_style: Option<(NodeId, Css)>,
 }
 
@@ -2312,6 +2517,14 @@ impl TableGrid {
     }
 }
 
+/// Content that is in no cell.
+#[derive(Clone, Copy)]
+enum Loose {
+    Node(NodeId),
+    /// The `::before` or `::after` of an element.
+    Generated(NodeId, PseudoElement),
+}
+
 /// A table cell's `vertical-align`, which Stylo stores as the
 /// `alignment-baseline` and `baseline-shift` longhands.
 pub(crate) fn cell_align(css: &Css) -> crate::table::Align {
@@ -2348,6 +2561,53 @@ fn is_from_right(unit: u16) -> bool {
             | 0xfb1d..=0xfdff
             | 0xfe70..=0xfeff
     )
+}
+
+const COLLAPSIBLE: [char; 3] = [' ', '\t', '\n'];
+
+/// The text of `content`, without the counters and images in it.
+fn generated_string<I>(items: &[ContentItem<I>]) -> String {
+    let texts = items.iter().filter_map(|item| match item {
+        ContentItem::String(text) => Some(&**text),
+        ContentItem::OpenQuote => Some("“"),
+        ContentItem::CloseQuote => Some("”"),
+        _ => None,
+    });
+    texts.collect()
+}
+
+/// Whether generated text starts and ends with spaces that collapse. One with nothing else
+/// only starts with them.
+fn outer_spaces(css: &Css) -> [bool; 2] {
+    use style::computed_values::white_space_collapse::T as Collapse;
+    let CssContent::Items(content) = css.get_content() else {
+        return [false; 2];
+    };
+    if !is_inline(css) || css.get_inherited_text().white_space_collapse != Collapse::Collapse {
+        return [false; 2];
+    }
+    let text = generated_string(&content.items[..content.alt_start]);
+    let is_empty = text.trim_matches(COLLAPSIBLE).is_empty();
+    [
+        text.starts_with(COLLAPSIBLE),
+        !is_empty && text.ends_with(COLLAPSIBLE),
+    ]
+}
+
+/// Whether a line cannot wrap between this and a letter: letters, digits, arrows and
+/// other signs, and those of icon fonts, but no spaces, punctuation or CJK.
+fn joins_words(ch: char) -> bool {
+    match ch {
+        '\u{2190}'..='\u{2bff}' | '\u{e000}'..='\u{f8ff}' => true,
+        '\u{2e80}'..='\u{a4cf}' | '\u{ac00}'..='\u{d7a3}' | '\u{f900}'.. => false,
+        _ => ch.is_alphanumeric(),
+    }
+}
+
+/// Whether a box is an inline one, which is no box of its own on the line.
+pub(crate) fn is_inline(css: &Css) -> bool {
+    let display = css.get_display();
+    display.outside() == DisplayOutside::Inline && display.inside() == DisplayInside::Flow
 }
 
 /// Whether a box was block-level before its position made it so.

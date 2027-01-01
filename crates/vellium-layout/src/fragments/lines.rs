@@ -564,13 +564,25 @@ impl Emitter<'_, '_> {
                     slices.text(self.document, inside, owner, space, baseline);
                 }
             }
+            // The inline box right around the `<br>` that ends the line.
+            let broken_in = || {
+                let end = line.text_range().end.saturating_sub(1);
+                let (_, source) = inline.sources.at_byte(end)?;
+                let node = source.range.node;
+                let is_break = self.document.html_element(node) == Some("br");
+                is_break.then(|| self.document.flat_parent(node)).flatten()
+            };
+            if line.break_reason() == parley::BreakReason::Explicit
+                && let Some(inside) = broken_in()
+                && inside != owner
+                && !slices.has(inside)
+            {
+                let end = kept[usize::from(!layout.is_rtl())];
+                slices.inside(self.document, inside, owner, end, 0.0);
+            }
             if let (Some((_, marker)), Some(x)) = (last_shown, marker_x) {
                 // A `<br>` counts as the last text.
-                let end = line.text_range().end.saturating_sub(1);
-                let source = inline.sources.at_byte(end);
-                let end = source.map(|(_, source)| source.range.node);
-                let end = end.filter(|&node| self.document.html_element(node) == Some("br"));
-                let inside = end.map_or(last_text, |node| self.document.flat_parent(node));
+                let inside = broken_in().or(last_text);
                 if let Some(inside) = inside {
                     let place = [x, marker.layout.width()];
                     slices.mark(self.document, inside, owner, place);
@@ -579,16 +591,22 @@ impl Emitter<'_, '_> {
             if line_index + 1 == line_count {
                 // A box positioned after a final line break is alone on the
                 // line past the last one painted. It still needs a fragment.
-                for item in layout
-                    .lines()
-                    .skip(line_count)
-                    .flat_map(|line| line.items())
-                {
+                let after = layout.lines().skip(line_count);
+                let after = after.flat_map(|line| {
+                    let top = line.metrics().block_min_coord;
+                    line.items().map(move |item| (item, top))
+                });
+                for (item, top) in after {
                     if let PositionedLayoutItem::InlineBox(item) = item
                         && item.kind != InlineBoxKind::InFlow
                     {
                         let child = Id::from(item.id as usize);
-                        if matches!(self.tree[child].content, Content::InlineMark(_)) {
+                        if let Content::InlineMark(mark) = &self.tree[child].content {
+                            if mark.empty {
+                                let inside = self.tree[child].owner;
+                                let place = [origin.x + item.x, origin.y + top];
+                                slices.below(self.document, inside, owner, place);
+                            }
                             continue;
                         }
                         self.visit_in_relative(child, inline, &mut parts, on_line);
@@ -852,6 +870,8 @@ impl Emitter<'_, '_> {
             FragmentKind::Before | FragmentKind::After | FragmentKind::FirstLetter => {
                 Some(data.owner)
             }
+            // One around loose parts of a table belongs to the element that they are in.
+            _ if data.anonymous => Some(data.owner),
             _ => self.document.flat_parent(data.owner),
         }
     }

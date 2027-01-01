@@ -457,7 +457,11 @@ impl<'a> Geometry<'a> {
     fn block_area(&self, node: NodeId, css: &ComputedValues, moved: Point) -> Option<Area<'a>> {
         use style::values::specified::box_::DisplayOutside;
         self.index.looked.set(self.index.looked.get() + 1);
-        if css.get_display().outside() == DisplayOutside::Inline {
+        // Parts of a table are in one on the line there.
+        if matches!(
+            css.get_display().outside(),
+            DisplayOutside::Inline | DisplayOutside::InternalTable | DisplayOutside::TableCaption
+        ) {
             return None;
         }
         let block = self.boxes(node).next()?;

@@ -190,7 +190,9 @@ fn the_last_of_the_anchors_with_a_name_counts() {
         let pack = Fixture::new(&format!("{CSS} body {{ line-height: 20px }} {css}")).pack();
         let style = "position-anchor: auto; left: anchor(--a left); top: anchor(--a top)";
         let mut page = Page::new(&pack, style);
-        assert_eq!(page.place(), place, "{css}");
+        // An inline box starts where its font does, a pixel or so into the line.
+        let [x, y] = page.place();
+        assert!(x == place[0] && (y - place[1]).abs() < 2.0, "{y} {css}");
     }
 }
 

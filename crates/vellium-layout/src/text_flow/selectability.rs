@@ -54,6 +54,12 @@ pub(crate) fn editing_host(document: &Document, node: NodeId) -> Option<NodeId> 
         .last()
 }
 
+/// Whether an element can be edited and is in none that can.
+pub(crate) fn is_editing_host(document: &Document, node: NodeId) -> bool {
+    document.attribute(node, "contenteditable").is_some()
+        && editing_host(document, node) == Some(node)
+}
+
 /// The position in its parent just before or after an element.
 pub(crate) fn beside_element(document: &Document, node: NodeId, after: bool) -> Option<Caret> {
     beside(document, node, after)

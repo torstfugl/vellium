@@ -6175,6 +6175,196 @@ fn an_ellipsis_stays_when_a_box_comes_after_the_lines_of_an_item() {
     ]);
 }
 
+/// A cell in a hidden row stays hidden when it gets another style.
+#[test]
+fn a_cell_in_a_hidden_row_stays_hidden_after_an_edit() {
+    check_edits(&[
+        Op::Rule(1, 0, "", ".f".into(), vec![("visibility", "collapse")]),
+        Op::Element(101, "div"),
+        Op::Attribute(101, "class", Some("f".into())),
+        Op::Insert(super::BODY, 101, 0),
+        Op::Element(1020, "td"),
+        Op::Insert(101, 1020, 0),
+        Op::Frame(true, true),
+        Op::Style(1020, "text-align", "right"),
+        Op::Frame(false, true),
+    ]);
+}
+
+/// Content that a rule generates in a row is a cell, so the table around it changes.
+#[test]
+fn a_row_of_a_long_table_gets_generated_content() {
+    let mut ops = vec![
+        Op::Rule(0, 0, "", ".a::before".into(), vec![("content", "'x'")]),
+        Op::Element(101, "table"),
+        Op::Insert(super::BODY, 101, 0),
+        Op::Element(102, "tbody"),
+        Op::Insert(101, 102, 0),
+    ];
+    for row in 0..80 {
+        let (row, cell, text) = (200 + row * 3, 201 + row * 3, 202 + row * 3);
+        ops.extend([
+            Op::Element(row, "tr"),
+            Op::Insert(102, row, 0),
+            Op::Element(cell, "td"),
+            Op::Insert(row, cell, 0),
+            Op::Text(text, "of note".into()),
+            Op::Insert(cell, text, 0),
+        ]);
+    }
+    ops.push(Op::Frame(true, true));
+    for class in [Some("a".to_owned()), None] {
+        ops.push(Op::Attribute(230, "class", class));
+        ops.push(Op::Frame(true, true));
+    }
+    check_edits(&ops);
+}
+
+/// The text of generated content is in its place however often its box is laid out.
+#[test]
+fn generated_text_stays_in_its_box_when_the_control_around_it_grows() {
+    check_edits(&[
+        Op::Rule(
+            1,
+            0,
+            "",
+            ":only-child::before".into(),
+            vec![("content", "'x'")],
+        ),
+        Op::Element(118, "fieldset"),
+        Op::Insert(super::BODY, 118, 0),
+        Op::Element(135, "input"),
+        Op::Attribute(135, "type", Some("date".into())),
+        Op::Shadow(136, 135),
+        Op::Element(137, "div"),
+        Op::Insert(136, 137, 0),
+        Op::Text(146, String::new()),
+        Op::Insert(137, 146, 0),
+        Op::Insert(118, 135, 0),
+        Op::Style(135, "line-height", "2"),
+        Op::Frame(true, false),
+        Op::SetText(146, "every".into()),
+        Op::Frame(true, true),
+    ]);
+}
+
+/// Generated content with nothing in it puts no positioned box on a line.
+#[test]
+fn a_positioned_box_comes_after_empty_generated_content() {
+    check_edits(&[
+        Op::Rule(0, 1, "", ".f".into(), vec![("position", "fixed")]),
+        Op::Rule(0, 3, "", ".g::before".into(), vec![("content", "''")]),
+        Op::Element(108, "div"),
+        Op::Attribute(108, "class", Some("g".into())),
+        Op::Insert(super::BODY, 108, 0),
+        Op::Element(121, "div"),
+        Op::Insert(108, 121, 0),
+        Op::Frame(true, true),
+        Op::Element(119, "div"),
+        Op::Attribute(119, "class", Some("f".into())),
+        Op::Insert(108, 119, 121),
+        Op::Frame(true, true),
+    ]);
+}
+
+/// A fixed box stays where it is once the box that contained it no longer does, also for
+/// assistive technology.
+#[test]
+fn a_fixed_box_stops_scrolling_when_nothing_contains_it() {
+    check_edits(&[
+        Op::Rule(
+            0,
+            0,
+            "@media (min-width: 600px)",
+            ".g".into(),
+            vec![("will-change", "transform")],
+        ),
+        Op::Style(super::BODY, "width", "1000px"),
+        Op::Style(super::BODY, "height", "1000px"),
+        Op::Element(102, "div"),
+        Op::Attribute(102, "class", Some("g".into())),
+        Op::Insert(super::BODY, 102, 0),
+        Op::Element(977, "div"),
+        Op::Text(978, "a".into()),
+        Op::Insert(977, 978, 0),
+        Op::Style(977, "position", "fixed"),
+        Op::Insert(102, 977, 0),
+        Op::Frame(true, true),
+        Op::Resize(446.0, 480.0),
+        Op::Scroll(2, 22.0, 53.25),
+        Op::Frame(true, true),
+    ]);
+}
+
+/// What is in a box with a ratio is measured without moving, here in a button that
+/// centers it.
+#[test]
+fn text_in_a_box_with_a_ratio_stays_in_the_middle() {
+    check_edits(&[
+        Op::Rule(
+            1,
+            0,
+            "",
+            ":only-child::before".into(),
+            vec![("content", "'x'")],
+        ),
+        Op::Rule(
+            1,
+            2,
+            "",
+            ":nth-child(2n + 1)".into(),
+            vec![("aspect-ratio", "2")],
+        ),
+        Op::Element(101, "button"),
+        Op::Insert(super::BODY, 101, 0),
+        Op::Element(102, "div"),
+        Op::Insert(101, 102, 0),
+        Op::Text(104, "block layout".into()),
+        Op::Insert(101, 104, 0),
+        Op::Element(105, "ul"),
+        Op::Element(107, "div"),
+        Op::Insert(101, 107, 0),
+        Op::Element(126, "li"),
+        Op::Insert(107, 126, 0),
+        Op::Frame(true, false),
+        Op::Insert(102, 105, 103),
+        Op::Frame(true, true),
+    ]);
+}
+
+/// The lines that a clamped box cuts are those of the width it has now.
+#[test]
+fn a_clamped_box_keeps_its_baselines_when_the_window_gets_wider() {
+    check_edits(&[
+        Op::Rule(0, 0, "", ":not(:has(.b))".into(), vec![("max-height", "min-content")]),
+        Op::Element(101, "div"),
+        Op::Insert(super::BODY, 101, 0),
+        Op::Element(107, "div"),
+        Op::Insert(101, 107, 0),
+        Op::Element(113, "slot"),
+        Op::Insert(107, 113, 0),
+        Op::Element(138, "div"),
+        Op::Element(153, "div"),
+        Op::Insert(138, 153, 0),
+        Op::Style(153, "display", "grid"),
+        Op::Element(156, "div"),
+        Op::Insert(153, 156, 0),
+        Op::Style(156, "display", "-webkit-box"),
+        Op::Style(156, "-webkit-box-orient", "vertical"),
+        Op::Style(156, "-webkit-line-clamp", "2"),
+        Op::Text(157, "order a typing order order typing a order keeps a a keeps order a typing order order typing a order keeps a a menneskerettigheter".into()),
+        Op::Insert(156, 157, 0),
+        Op::Insert(113, 138, 0),
+        Op::Element(158, "details"),
+        Op::Element(162, "summary"),
+        Op::Insert(158, 162, 0),
+        Op::Insert(156, 158, 0),
+        Op::Frame(true, true),
+        Op::Resize(631.0, 480.0),
+        Op::Frame(true, true),
+    ]);
+}
+
 /// A table answers first how wide it is beside the float, and goes by it or not.
 #[test]
 fn a_table_beside_a_float_gets_the_width_that_it_has_there_anew() {
@@ -6368,118 +6558,4 @@ fn pseudo_elements_come_when_a_container_query_goes_by_the_window() {
         ]);
         check_edits(&ops);
     }
-}
-
-/// The lines that a clamped box cuts are those of the width it has now.
-#[test]
-fn a_clamped_box_keeps_its_baselines_when_the_window_gets_wider() {
-    check_edits(&[
-        Op::Rule(0, 0, "", ":not(:has(.b))".into(), vec![("max-height", "min-content")]),
-        Op::Element(101, "div"),
-        Op::Insert(super::BODY, 101, 0),
-        Op::Element(107, "div"),
-        Op::Insert(101, 107, 0),
-        Op::Element(113, "slot"),
-        Op::Insert(107, 113, 0),
-        Op::Element(138, "div"),
-        Op::Element(153, "div"),
-        Op::Insert(138, 153, 0),
-        Op::Style(153, "display", "grid"),
-        Op::Element(156, "div"),
-        Op::Insert(153, 156, 0),
-        Op::Style(156, "display", "-webkit-box"),
-        Op::Style(156, "-webkit-box-orient", "vertical"),
-        Op::Style(156, "-webkit-line-clamp", "2"),
-        Op::Text(157, "order a typing order order typing a order keeps a a keeps order a typing order order typing a order keeps a a menneskerettigheter".into()),
-        Op::Insert(156, 157, 0),
-        Op::Insert(113, 138, 0),
-        Op::Element(158, "details"),
-        Op::Element(162, "summary"),
-        Op::Insert(158, 162, 0),
-        Op::Insert(156, 158, 0),
-        Op::Frame(true, true),
-        Op::Resize(631.0, 480.0),
-        Op::Frame(true, true),
-    ]);
-}
-
-/// A fixed box stays where it is once the box that contained it no longer does, also for
-/// assistive technology.
-#[test]
-fn a_fixed_box_stops_scrolling_when_nothing_contains_it() {
-    check_edits(&[
-        Op::Rule(
-            0,
-            0,
-            "@media (min-width: 600px)",
-            ".g".into(),
-            vec![("will-change", "transform")],
-        ),
-        Op::Style(super::BODY, "width", "1000px"),
-        Op::Style(super::BODY, "height", "1000px"),
-        Op::Element(102, "div"),
-        Op::Attribute(102, "class", Some("g".into())),
-        Op::Insert(super::BODY, 102, 0),
-        Op::Element(977, "div"),
-        Op::Text(978, "a".into()),
-        Op::Insert(977, 978, 0),
-        Op::Style(977, "position", "fixed"),
-        Op::Insert(102, 977, 0),
-        Op::Frame(true, true),
-        Op::Resize(446.0, 480.0),
-        Op::Scroll(2, 22.0, 53.25),
-        Op::Frame(true, true),
-    ]);
-}
-
-/// A cell in a hidden row stays hidden when it gets another style.
-#[test]
-fn a_cell_in_a_hidden_row_stays_hidden_after_an_edit() {
-    check_edits(&[
-        Op::Rule(1, 0, "", ".f".into(), vec![("visibility", "collapse")]),
-        Op::Element(101, "div"),
-        Op::Attribute(101, "class", Some("f".into())),
-        Op::Insert(super::BODY, 101, 0),
-        Op::Element(1020, "td"),
-        Op::Insert(101, 1020, 0),
-        Op::Frame(true, true),
-        Op::Style(1020, "text-align", "right"),
-        Op::Frame(false, true),
-    ]);
-}
-
-/// What is in a box with a ratio is measured without moving, here in a button that
-/// centers it.
-#[test]
-fn text_in_a_box_with_a_ratio_stays_in_the_middle() {
-    check_edits(&[
-        Op::Rule(
-            1,
-            0,
-            "",
-            ":only-child::before".into(),
-            vec![("content", "'x'")],
-        ),
-        Op::Rule(
-            1,
-            2,
-            "",
-            ":nth-child(2n + 1)".into(),
-            vec![("aspect-ratio", "2")],
-        ),
-        Op::Element(101, "button"),
-        Op::Insert(super::BODY, 101, 0),
-        Op::Element(102, "div"),
-        Op::Insert(101, 102, 0),
-        Op::Text(104, "block layout".into()),
-        Op::Insert(101, 104, 0),
-        Op::Element(105, "ul"),
-        Op::Element(107, "div"),
-        Op::Insert(101, 107, 0),
-        Op::Element(126, "li"),
-        Op::Insert(107, 126, 0),
-        Op::Frame(true, false),
-        Op::Insert(102, 105, 103),
-        Op::Frame(true, true),
-    ]);
 }

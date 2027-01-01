@@ -628,6 +628,27 @@ fn boxes_with_a_ratio_grow_with_their_content() {
     check_cases(include_str!("ratios.jsonl"));
 }
 
+/// Generated content with nothing in it makes no line, and a box after a line break or
+/// around one has a place.
+#[test]
+fn inline_boxes_with_little_in_them_are_where_chromium_has_them() {
+    check_cases(include_str!("empties.jsonl"));
+}
+
+/// An inline `::before` or `::after` has no sizes, takes no room above and below its text
+/// and wraps with the text beside it.
+#[test]
+fn generated_content_is_inline_as_in_chromium() {
+    check_cases(include_str!("generated.jsonl"));
+}
+
+/// Block elements that are inline keep the direction of their text to themselves,
+/// also after a block in them, and need no line when they are empty.
+#[test]
+fn inline_block_elements_keep_their_text_apart() {
+    check_cases(include_str!("isolates.jsonl"));
+}
+
 #[test]
 fn controls_and_boxes_stand_on_lines_as_in_chromium() {
     check_cases(include_str!("controls.jsonl"));

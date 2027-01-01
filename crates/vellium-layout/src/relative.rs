@@ -8,6 +8,7 @@
 use std::{collections::BTreeMap, rc::Rc};
 
 use parley::{InlineBoxKind, Layout as TextLayout, PositionedLayoutItem};
+use style::computed_values::position::T as Position;
 use taffy::{
     ContainingBlockClaims, LayoutContainingBlock, OofCandidate, OofCandidates, OofPositioningArea,
     Point, Rect, ResolveOrZero, Size,
@@ -22,6 +23,14 @@ use crate::{
     inline::{Inline, collapses_spaces},
     tree::{BoxTree, Content},
 };
+
+/// Whether an inline box with this style places the absolute boxes in it.
+pub(crate) fn is_relative(css: &style::properties::ComputedValues) -> bool {
+    matches!(
+        css.get_box().position,
+        Position::Relative | Position::Sticky
+    )
+}
 
 /// The element of a relative inline box, or one with an effect, with the style
 /// that moves it.
@@ -47,9 +56,13 @@ impl Mover {
         }
     }
 
-    /// Whether it places the absolute boxes in it.
+    /// Whether it places the absolute boxes in it, as a sticky one does as well.
     pub fn is_relative(&self) -> bool {
-        self.css.get_box().position == style::computed_values::position::T::Relative
+        is_relative(&self.css)
+    }
+
+    fn moves(&self) -> bool {
+        self.css.get_box().position == Position::Relative
     }
 
     /// The offset in a containing block of the size `basis`.
@@ -59,7 +72,7 @@ impl Mover {
         rtl: bool,
         calcs: &Calcs,
     ) -> vellium_types::Point {
-        if !self.is_relative() {
+        if !self.moves() {
             return vellium_types::Point::default();
         }
         let Point { x, y } = crate::relative_offset(&self.style, basis, rtl, calcs);
@@ -68,7 +81,7 @@ impl Mover {
 
     pub fn takes_percent_of_height(&self) -> bool {
         let inset = self.style.inset;
-        self.is_relative()
+        self.moves()
             && (crate::stacks::is_percent(inset.top) || crate::stacks::is_percent(inset.bottom))
     }
 

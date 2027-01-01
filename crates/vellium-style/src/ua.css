@@ -22,6 +22,12 @@ slot { display: contents; }
 [inert] { -moz-inert: inert; }
 [hidden]:not([hidden="until-found"]), input[type=hidden] { display: none; }
 
+/* Blocks stay apart from the text around them when a page makes them inline. */
+address, article, aside, blockquote, caption, center, col, colgroup, dd, dir, div, dl, dt,
+figcaption, figure, footer, form, h1, h2, h3, h4, h5, h6, header, hgroup, hr, legend, li,
+listing, main, menu, nav, ol, output, p, plaintext, pre, search, section, summary, table,
+tbody, td, tfoot, th, thead, tr, ul, xmp { unicode-bidi: isolate; }
+
 /* The Popover API's defaults, as the HTML rendering section gives them: a
    showing popover is a fixed box centered in the viewport, and a closed one
    is not rendered. */

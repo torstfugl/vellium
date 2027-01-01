@@ -120,6 +120,23 @@ impl<'a> Slices<'a> {
         });
     }
 
+    /// Adds the place of an empty inline box after the last line break, where no line
+    /// gives it a height. Those around it that are on a line stay there.
+    pub fn below(
+        &mut self,
+        document: &Document,
+        owner: NodeId,
+        container: NodeId,
+        [x, y]: [f32; 2],
+    ) {
+        self.include(document, owner, container, |slice, _| {
+            if slice.x[0] > slice.x[1] {
+                slice.extend_x(x, 0.0);
+                slice.y = Some([y; 2]);
+            }
+        });
+    }
+
     /// Adds the ellipsis after the last text of a clamped box, which is in the
     /// inline box `owner`. It is right in the paragraph, but Chromium makes no
     /// box for an inline box without a height of its own and takes the ellipsis

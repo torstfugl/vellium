@@ -668,6 +668,9 @@ impl BoxTree<'_> {
             tree[id].open_height =
                 contained_height.is_some() || !input.known_dimensions_are_definite.height;
         }
+        if tree.is_inline_generated(id) {
+            tree.fit_to_text(id, &input, &mut output);
+        }
         output
     }
 

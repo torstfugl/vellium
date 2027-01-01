@@ -916,8 +916,15 @@ impl<'c> Dirty<'_, 'c> {
             // The table shares them out if it collapses its borders.
             && (!collapses || crate::paint::collapsed_sides(old) == crate::paint::collapsed_sides(new))
             && [&a.top, &a.right, &a.bottom, &a.left] == [&b.top, &b.right, &b.bottom, &b.left]
-            // An anonymous cell takes its style from the part.
-            && !part.children.iter().any(|&child| self.boxes[child].anonymous)
+            // An anonymous cell takes its style from the part, and generated content is in
+            // one or is a cell.
+            && !part.children.iter().any(|&child| {
+                let child = &self.boxes[child];
+                child.anonymous || matches!(child.kind, FragmentKind::Before | FragmentKind::After)
+            })
+            && ![PseudoElement::Before, PseudoElement::After]
+                .into_iter()
+                .any(|pseudo| self.document.pseudo_style(node, pseudo).is_some())
     }
 
     /// The box of an element that is a table cell.

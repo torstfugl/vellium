@@ -244,6 +244,9 @@ struct Object {
     opens: Option<parley::Opens>,
     /// For the edge of an inline box, whether the box starts there.
     edge: Option<bool>,
+    /// Whether it is generated text that wraps with what is beside it as if it were not
+    /// there: text that comes first, or last.
+    joins: Option<bool>,
 }
 
 #[derive(Debug)]
@@ -577,6 +580,12 @@ fn starts_word(before: bool, ch: char) -> bool {
         _ if ch.is_ascii_alphanumeric() => false,
         // They can be in the middle of a word.
         '\'' | '\u{2019}' | '\u{b7}' | '_' | '\u{ad}' | '\u{300}'..='\u{36f}' => before,
+        // Every one of these can be a word, as for Chromium.
+        '\u{3041}'..='\u{30ff}'
+        | '\u{3400}'..='\u{9fff}'
+        | '\u{ac00}'..='\u{d7a3}'
+        | '\u{f900}'..='\u{faff}'
+        | '\u{20000}'..='\u{3ffff}' => true,
         _ => !ch.is_alphanumeric(),
     }
 }
@@ -1175,6 +1184,17 @@ impl Inline {
         }
         result.clears = clears.into();
         let out_of_flow = |object: &Object| object.kind != InlineBoxKind::InFlow;
+        if result.sources.is_empty()
+            && !result.text.is_empty()
+            && result.objects.iter().all(out_of_flow)
+        {
+            // Bidi controls around nothing make no line.
+            result.text_mut().clear();
+            result.wraps_after.clear();
+            for object in &mut result.objects {
+                object.index = 0;
+            }
+        }
         if !result.relatives.is_empty() || result.objects.iter().any(out_of_flow) {
             let objects = result.objects.iter().enumerate();
             let places = objects.map(|(place, object)| (object.id, place)).collect();
@@ -1235,6 +1255,7 @@ impl Inline {
             opened: false,
             opens: None,
             edge: None,
+            joins: None,
         });
     }
 
@@ -1392,6 +1413,15 @@ impl Inline {
     /// Whether a part of the text has the style of a `::first-letter`.
     pub(crate) fn has_letter(&self) -> bool {
         self.segments.iter().any(|segment| segment.letter.is_some())
+    }
+
+    /// Finds the boxes that `joins` says wrap with the text beside them.
+    pub(crate) fn join_generated(&mut self, joins: impl Fn(Id) -> Option<bool>) {
+        for object in &mut self.objects {
+            if object.kind == InlineBoxKind::InFlow && object.edge.is_none() {
+                object.joins = joins(object.id);
+            }
+        }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -1585,7 +1615,7 @@ impl Inline {
         self.set_wraps_around(&mut spans, &root, css);
         let edges = self.objects.iter();
         let edges: Vec<_> = edges
-            .filter_map(|object| Some((object.index, object.edge?)))
+            .filter_map(|object| Some((object.index, object.edge.or(object.joins)?)))
             .collect();
         let hyphens = self.hyphenates.then(|| {
             Arc::new(WordHyphens {
@@ -1995,6 +2025,75 @@ impl BoxTree<'_> {
         line.group_baseline(mark.align.group) - shift_of(mark.align)
     }
 
+    /// Whether a box on a line stands for a `::before` or `::after` that is inline.
+    pub(crate) fn is_inline_generated(&self, id: Id) -> bool {
+        use vellium_types::fragment::FragmentKind;
+        let node = &self[id];
+        matches!(node.kind, FragmentKind::Before | FragmentKind::After)
+            && node.css.as_ref().is_some_and(crate::boxes::is_inline)
+    }
+
+    /// How much higher the line of text with this style is than the text, above and below.
+    fn half_leading(&mut self, css: &Css) -> [f32; 2] {
+        let strut = self.strut(css);
+        [0, 1].map(|side| strut.line[side] - strut.extent[side])
+    }
+
+    /// Makes the box of inline generated content as high as its text and edges, whatever
+    /// the height of its line is.
+    pub(crate) fn fit_to_text(
+        &mut self,
+        id: Id,
+        input: &LayoutInput,
+        output: &mut taffy::LayoutOutput,
+    ) {
+        if self[id].children.is_empty() {
+            return;
+        }
+        let css = self[id]
+            .css
+            .clone()
+            .expect("the style of generated content");
+        let [over, under] = self.half_leading(&css);
+        let basis = input.parent_size.width;
+        let style = &self[id].style;
+        let resolve = |calc, basis| self.calcs.resolve(calc, basis);
+        let border = style.border.resolve_or_zero(basis, resolve);
+        let top = style.padding.top.resolve_or_zero(basis, resolve) + border.top;
+        let inside = output.size.height - border.top - border.bottom;
+        output.size.height = (output.size.height - over - under).max(0.0);
+        let Baselines { first, last } = output.baselines;
+        output.baselines = Baselines {
+            first: first.map(|first| first - over),
+            last: last.map(|last| last - over),
+        };
+        if input.run_mode != RunMode::PerformLayout {
+            return;
+        }
+        self[id].baselines = output.baselines;
+        let overflow = output.scrollable_overflow_rect;
+        let reach = overflow.rect();
+        output.scrollable_overflow_rect = taffy::ScrollableOverflow::new(
+            Rect {
+                top: if reach.top < 0.0 {
+                    (reach.top - over).min(0.0)
+                } else {
+                    0.0
+                },
+                bottom: if reach.bottom > inside {
+                    (reach.bottom - over).max(0.0)
+                } else {
+                    (inside - over - under).max(0.0)
+                },
+                ..reach
+            },
+            overflow.is_reversed(),
+        );
+        for line in self[id].children.clone() {
+            self[line].layout.location.y = top - over;
+        }
+    }
+
     /// What makes a line as high as an inline box without text of its own.
     fn strut_object(
         &mut self,
@@ -2340,9 +2439,23 @@ impl BoxTree<'_> {
                 continue;
             }
             let style = self[child].style.clone();
-            let margin = style
-                .margin
-                .resolve_or_zero(basis, |calc, basis| self.calcs.resolve(calc, basis));
+            let resolve = |calc, basis| self.calcs.resolve(calc, basis);
+            let mut margin = style.margin.resolve_or_zero(basis, resolve);
+            if self.is_inline_generated(child) {
+                // What is above and below the text of an inline box takes no room on its line.
+                let edges = style.padding.resolve_or_zero(basis, resolve)
+                    + style.border.resolve_or_zero(basis, resolve);
+                (margin.top, margin.bottom) = (-edges.top, -edges.bottom);
+                if !self[child].children.is_empty() {
+                    let css = self[child]
+                        .css
+                        .clone()
+                        .expect("the style of generated content");
+                    let [over, under] = self.half_leading(&css);
+                    margin.top += over;
+                    margin.bottom += under;
+                }
+            }
             let available = Size {
                 width: available
                     .width
