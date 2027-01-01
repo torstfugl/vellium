@@ -118,18 +118,39 @@ impl BoxIndex {
         }
         for owner in reordered {
             let boxes = self.boxes.get_mut(&owner).expect("an indexed element");
-            let mut ways: Vec<_> = boxes.iter().map(|&id| (way_to(tree, id), id)).collect();
+            let mut ways = ways_to(tree, boxes);
             ways.sort_by(|(a, _), (b, _)| in_tree_order(tree, a, b));
             *boxes = ways.into_iter().map(|(_, id)| id).collect();
         }
     }
 }
 
-/// The fragments on the way from the root to `id`.
-fn way_to(tree: &FragmentTree, id: FragmentId) -> Vec<FragmentId> {
-    let mut way: Vec<_> = std::iter::successors(Some(id), |id| tree.nodes[id].parent).collect();
-    way.reverse();
-    way
+/// The fragments on the way to each of some others, from one that is around all of
+/// them.
+fn ways_to(tree: &FragmentTree, ids: &[FragmentId]) -> Vec<(Vec<FragmentId>, FragmentId)> {
+    let mut ways: Vec<_> = ids.iter().map(|&id| (vec![id], id)).collect();
+    // The parts of an inline box are as deep as each other, and mostly in the lines of
+    // one paragraph. The ways of others go on up to the root.
+    loop {
+        let mut goes_on = false;
+        for (way, _) in &mut ways {
+            if let Some(parent) = tree.nodes[&way[way.len() - 1]].parent {
+                way.push(parent);
+                goes_on = true;
+            }
+        }
+        let meet = ways.windows(2).all(|pair| {
+            let [a, b] = [&pair[0].0, &pair[1].0];
+            a.len() == b.len() && a.last() == b.last()
+        });
+        if meet || !goes_on {
+            break;
+        }
+    }
+    for (way, _) in &mut ways {
+        way.reverse();
+    }
+    ways
 }
 
 /// Orders two fragments by where their ways part. The children there can be all
@@ -709,6 +730,8 @@ impl<'a> Geometry<'a> {
     ) -> euclid::default::Transform3D<f32> {
         use euclid::default::Transform3D;
         let mut transform = Transform3D::<f32>::identity();
+        // Where the space starts that the boxes up to the next group are in.
+        let mut start = None;
         let flatten = |transform: &mut Transform3D<f32>| {
             (transform.m13, transform.m23, transform.m33, transform.m43) = (0.0, 0.0, 1.0, 0.0);
         };
@@ -716,6 +739,16 @@ impl<'a> Geometry<'a> {
             .chain(self.ancestors(fragment))
             .enumerate()
         {
+            // To find it takes a walk up the tree, and few boxes need it.
+            if item.kind == FragmentKind::Group {
+                start = None;
+            }
+            let mut resolve = |rect: Rect| Rect {
+                origin: start
+                    .get_or_insert_with(|| self.tree.origin(item.id))
+                    .offset(rect.origin),
+                size: rect.size,
+            };
             if index > 0 {
                 if let Some(scroll) = &item.scroll {
                     let point = scroll.offset;
@@ -728,7 +761,7 @@ impl<'a> Geometry<'a> {
                     .filter(|depth| *depth > 0.0)
                 {
                     let origin = reference_point(
-                        self.tree.resolve(item.id, item.border_box),
+                        resolve(item.border_box),
                         item.style.properties.perspective_origin,
                     );
                     transform = transform
@@ -745,9 +778,8 @@ impl<'a> Geometry<'a> {
             }
             if takes_transform(item) {
                 let props = &item.style.properties;
-                // Few boxes have one, and where they are takes a walk up the tree.
                 if !props.transform.is_empty() {
-                    let reference = self.tree.resolve(item.id, transform_reference_box(item));
+                    let reference = resolve(transform_reference_box(item));
                     let origin = reference_point(reference, props.transform_origin);
                     let shift = euclid::vec3(origin.x, origin.y, props.transform_origin_z);
                     let local = own_transform(item);

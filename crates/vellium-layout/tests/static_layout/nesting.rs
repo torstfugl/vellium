@@ -5,7 +5,8 @@ use std::{ops::Range, sync::mpsc::Receiver};
 use vellium_assets::Pack;
 use vellium_layout::StaticDocument;
 use vellium_types::{
-    engine::{DocumentEngine, ScrollbarTheme},
+    NodeId, Rect,
+    engine::{DocumentEngine, Query, QueryValue, ScrollbarTheme},
     fragment::FragmentTree,
     render::{ResourceMessage, resource_channel},
 };
@@ -328,4 +329,83 @@ fn the_shortcuts_give_what_the_full_work_gives() {
     assert!(failed.is_empty(), "seeds {failed:?}");
     assert!(fewer > 0);
     assert!(narrow * 100 <= count, "{narrow} of {count}");
+}
+
+/// The groups that a long list is in have spaces of their own, which the boxes around
+/// them are not in.
+#[test]
+fn transforms_around_a_long_list_show_its_items_where_a_flat_one_does() {
+    let pack = Fixture::new("body { margin: 0 } p { margin: 0; height: 10px }").pack();
+    let (mut grouped, _first) = engine(&pack);
+    let (flat, _second) = engine(&pack);
+    let mut flat = flat.with_stack_segments(false);
+    let mut edits = Edits::new();
+    let mut parent = BODY;
+    let mut items = Vec::new();
+    for style in [
+        "perspective: 800px",
+        "transform: rotateY(20deg) translateX(9px)",
+        "perspective: 500px; perspective-origin: 10px 20px",
+        "transform: scale(0.9) rotateX(10deg)",
+    ] {
+        parent = edits.element(parent, "div", &[("style", style)]);
+        let list: Vec<_> = (0..200)
+            .map(|_| edits.element(parent, "p", &[("style", "transform: rotate(5deg)")]))
+            .collect();
+        items.push(list[150]);
+        parent = edits.element(parent, "div", &[]);
+    }
+    edits.flush(&mut [&mut grouped, &mut flat]);
+    let frame = input(ScrollbarTheme::Fluent);
+    for item in items {
+        let rect = |engine: &mut StaticDocument<'_>| {
+            let query = Query::BoundingRect(NodeId::from_raw(item));
+            let QueryValue::Rect(Rect { origin, size }) = engine.query(&frame, query).unwrap()
+            else {
+                panic!("a rect");
+            };
+            [origin.x, origin.y, size.width, size.height]
+        };
+        let (a, b) = (rect(&mut grouped), rect(&mut flat));
+        let near = a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.05);
+        assert!(near, "{a:?} {b:?}");
+    }
+    assert!(grouped.layout_counts().stacks_segmented > 0);
+}
+
+#[test]
+fn the_parts_of_an_inline_box_stay_in_order_in_many_boxes() {
+    let pack =
+        Fixture::new("body { margin: 0; width: 200px; font: 14px 'Liberation Sans' }").pack();
+    let (mut engine, _updates) = engine(&pack);
+    let mut edits = Edits::new();
+    let mut parent = BODY;
+    for _ in 0..40 {
+        parent = edits.element(parent, "div", &[]);
+    }
+    let inline = edits.element(parent, "span", &[("style", "border: 1px solid")]);
+    let text = edits.text(inline, "some words that need more than one line of it");
+    // A block in an inline box has the parts after it in another box.
+    edits.element(inline, "div", &[("style", "height: 9px")]);
+    edits.text(
+        inline,
+        "and others after a block that are on a few lines too",
+    );
+    let frame = input(ScrollbarTheme::Fluent);
+    for words in [
+        "some words",
+        "other words that need more than one line of it, or even three",
+    ] {
+        edits.flush(&mut [&mut engine]);
+        let query = Query::ClientRects(NodeId::from_raw(inline));
+        let QueryValue::Rects(rects) = engine.query(&frame, query).unwrap() else {
+            panic!("rects");
+        };
+        assert!(rects.len() > 3, "{rects:?}");
+        assert!(
+            rects.is_sorted_by(|a, b| a.origin.y < b.origin.y),
+            "{rects:?}"
+        );
+        edits.set_text(text, words);
+    }
 }
