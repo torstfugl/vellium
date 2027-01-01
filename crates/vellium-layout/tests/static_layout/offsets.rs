@@ -142,6 +142,31 @@ fn offsets_count_the_place_of_a_body_that_is_not_positioned() {
 }
 
 #[test]
+fn a_sticky_box_keeps_its_margins_in_the_box_around_it() {
+    let base =
+        "body { margin: 0 } #sc { width: 200px; height: 150px; overflow: auto; position: relative }
+        #i { height: 20px; position: sticky }";
+    let markup = r#"<div id="sc"><div style="height: 40px"></div><div style="height: 100px; display: flow-root"><div id="i"></div></div><div style="height: 400px"></div></div>"#;
+    for (css, tops) in [
+        ("top: 5px; margin: 7px 0 13px", [47., 5., -13.]),
+        ("top: 5px; margin: -9px 0 auto", [31., 5., 0.]),
+        ("bottom: 5px; margin: 7px 0 13px", [47., -13., -73.]),
+    ] {
+        let mut fixture = Fixture::new(&format!("{base} #i {{ {css} }}"));
+        let built = build(&mut fixture, markup);
+        let pack = fixture.pack();
+        let mut page = Page::open(&pack, built);
+        let mut edits = Edits::new();
+        let seen = [0f32, 60., 120.].map(|y| {
+            edits.record(Opcode::ScrollTo, page.ids["sc"], 0, y.to_bits());
+            edits.flush(&mut [&mut page.engine]);
+            top(&mut page, "i")
+        });
+        assert_eq!(seen, tops, "{css}");
+    }
+}
+
+#[test]
 fn more_to_scroll_past_a_sticky_box_draws_only_what_changed() {
     use vellium_paint::{ProjectionCache, SelectionPaint, build_window_frame_with_overlays};
     use vellium_types::{

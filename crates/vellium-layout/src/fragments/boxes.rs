@@ -343,9 +343,20 @@ impl Emitter<'_, '_> {
                 .and_then(|parent| Some((parent, parent.scroll.as_deref()?)))
                 .filter(|(_, scroll)| scroll.owner == context.scroll_owner)
                 .map(|(parent, scroll)| inset(scroll.content, parent.padding));
+            // Its margins stay in there too, but not the room that `auto` takes.
+            let set = data.style.margin;
+            let held = |style: taffy::LengthPercentageAuto, used: f32| {
+                if style.is_auto() { 0.0 } else { used }
+            };
+            let margins = Edges {
+                top: held(set.top, margin.top),
+                right: held(set.right, margin.right),
+                bottom: held(set.bottom, margin.bottom),
+                left: held(set.left, margin.left),
+            };
             Box::new(StickyConstraints {
                 scroll_owner: context.scroll_owner,
-                containing_rect: scrolled.unwrap_or(context.content),
+                containing_rect: inset(scrolled.unwrap_or(context.content), margins),
                 insets: Edges {
                     top: resolve(data.style.inset.top, target.height).map(|top| top + padding.top),
                     bottom: resolve(data.style.inset.bottom, target.height)
