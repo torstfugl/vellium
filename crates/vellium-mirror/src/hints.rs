@@ -558,11 +558,11 @@ fn cells(out: &mut Declarations<'_>, table: &Element) {
 
 /// The language that a `<meta http-equiv="content-language">` gives the page.
 pub(super) fn content_language(element: &Element) -> Option<&str> {
-    let is_meta = element.namespace == ns!(html) && &*element.name == "meta";
+    if element.name != markup5ever::local_name!("meta") || element.namespace != ns!(html) {
+        return None;
+    }
     let names = |name: &&str| name.eq_ignore_ascii_case("content-language");
-    value(element, "http-equiv")
-        .filter(|_| is_meta)
-        .filter(names)?;
+    value(element, "http-equiv").filter(names)?;
     value(element, "content").filter(|language| !language.is_empty())
 }
 

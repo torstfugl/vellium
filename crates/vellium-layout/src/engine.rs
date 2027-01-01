@@ -1381,6 +1381,9 @@ impl<'pack> StaticDocument<'pack> {
 }
 
 /// A fragment tree generation no other tree in the process has had.
+/// How many released nodes to free between two looks at the clock.
+const NODES_AT_ONCE: usize = 128;
+
 fn next_generation() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
@@ -1623,7 +1626,7 @@ impl DocumentEngine for StaticDocument<'_> {
     }
 
     fn has_idle_work(&self) -> bool {
-        self.has_late_fragments() || !self.layout.leftovers.is_empty()
+        self.has_late_fragments() || !self.layout.leftovers.is_empty() || self.document.has_gone()
     }
 
     fn make_late_fragments(&mut self, groups: Option<&[FragmentId]>) -> Result<(), EngineError> {
@@ -1639,6 +1642,10 @@ impl DocumentEngine for StaticDocument<'_> {
         // An update can come before all of it is free.
         if !self.layout.leftovers.is_empty() {
             self.layout.leftovers.free_part();
+            return Ok(self.has_idle_work());
+        }
+        if self.document.has_gone() {
+            self.document.free_gone(NODES_AT_ONCE);
             return Ok(self.has_idle_work());
         }
         let is_done = !self.changed && !self.cascade_dirty && !self.layout.outdated;

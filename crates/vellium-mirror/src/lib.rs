@@ -48,6 +48,9 @@ pub struct Document {
     quirks: QuirksMode,
     is_html: bool,
     slots: Arena<Slot<Box<Node>>>,
+    /// Released nodes that are not freed yet.
+    #[expect(clippy::vec_box, reason = "the nodes are boxed already")]
+    gone: Vec<Box<Node>>,
     atoms: BTreeMap<u32, Atom>,
     sheets: BTreeMap<u32, Vec<Box<[u16]>>>,
     window_listeners: u8,
@@ -767,6 +770,19 @@ impl Element {
 }
 
 impl Document {
+    /// Whether there are released nodes to free.
+    pub fn has_gone(&self) -> bool {
+        !self.gone.is_empty()
+    }
+
+    /// Frees some released nodes, which takes a while for those of a long list.
+    pub fn free_gone(&mut self, count: usize) {
+        self.gone.truncate(self.gone.len().saturating_sub(count));
+        if self.gone.is_empty() {
+            self.gone = Vec::new();
+        }
+    }
+
     /// Keeps the lists of `Awaiting` short while nodes that nothing restyles
     /// come and go.
     fn forget_released(&mut self) {
@@ -838,6 +854,7 @@ impl Document {
             motion: Default::default(),
             shadow_styles: BTreeMap::new(),
             scoped_slots: Vec::new(),
+            gone: Vec::new(),
             counter_styles: Vec::new(),
             shadow_counter_styles: Vec::new(),
             position_tries: Vec::new(),

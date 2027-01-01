@@ -20,6 +20,12 @@ use super::{
 
 pub use vellium_types::engine::FlushReport;
 
+/// How many nodes are freed as soon as they are released.
+const FEW: usize = 64;
+
+/// How many can wait for the caller to free them.
+const MOST: usize = 16_384;
+
 /// The states that nothing but styles reads.
 const INTERACTION: u32 = ElementState::HOVER.bits()
     | ElementState::ACTIVE.bits()
@@ -125,6 +131,9 @@ struct Changes<'a> {
     scroll_commands: Vec<ScrollCommand>,
     image_sources: Vec<ImageSource>,
     released: Vec<NodeId>,
+    /// The children of released nodes. Those that are not released as well lose their
+    /// links at the end, and until then nothing is at the other end of these.
+    orphans: Vec<NodeId>,
     child_lists: BTreeMap<NodeId, ChildListChanges>,
     children: BTreeMap<NodeId, ChildChanges>,
     relocated: BTreeSet<NodeId>,
@@ -188,6 +197,7 @@ impl Document {
             scroll_commands: Vec::new(),
             image_sources: Vec::new(),
             released: Vec::new(),
+            orphans: Vec::new(),
             child_lists: BTreeMap::new(),
             children: BTreeMap::new(),
             last_index: 0,
@@ -263,6 +273,7 @@ impl Document {
                 _ => {}
             }
         }
+        changes.cut_off_orphans()?;
         // A compound DOM edit can cross a batch boundary before its repaired
         // projection arrives. Drop offsets and generations that ceased to exist.
         if recheck_selection
@@ -439,7 +450,15 @@ impl Document {
                 Slot::Vacant(generation) => Slot::Vacant(generation),
                 Slot::Retired => Slot::Retired,
             };
-            self.slots.insert(slot, entry);
+            if let Some(Slot::Live(old)) = self.slots.insert(slot, entry)
+                && self.gone.len() < MOST
+            {
+                self.gone.push(old);
+            }
+        }
+        // The caller frees them when it has time, if there are many.
+        if self.gone.len() < FEW {
+            self.gone = Vec::new();
         }
         self.forget_released();
         for id in &released {
@@ -1226,7 +1245,7 @@ impl Changes<'_> {
                 | NodeKind::Sheet { .. }
         ) || (matches!(child_node.kind, NodeKind::Doctype(_))
             && !matches!(parent_node.kind, NodeKind::Document))
-            || child_node.parent.is_some()
+            || self.parent(child_node).is_some()
         {
             return Err(ReplayError::InvalidInsert);
         }
@@ -1239,7 +1258,7 @@ impl Changes<'_> {
             if child_node.children.is_empty() {
                 break;
             }
-            ancestor = self.node(id)?.parent;
+            ancestor = self.parent(self.node(id)?);
         }
         let index = if before.is_none() {
             parent_node.children.len()
@@ -1366,7 +1385,7 @@ impl Changes<'_> {
 
     fn release(&mut self, id: NodeId) -> Result<(), ReplayError> {
         let node = self.node(id)?;
-        if id == self.document.root || node.parent.is_some() {
+        if id == self.document.root || self.parent(node).is_some() {
             return Err(ReplayError::InvalidRelease(id));
         }
         // A detached parent can be finalized before its children. Break the
@@ -1412,10 +1431,8 @@ impl Changes<'_> {
         // Layout has no use for what was in a node that is gone.
         let reports = self.document.accessibility.is_some();
         for child in children {
-            let node = self.node_mut(child)?;
-            node.parent = None;
-            node.prev = None;
-            node.next = None;
+            self.node(child)?;
+            self.orphans.push(child);
             if reports {
                 self.children.entry(id).or_default().remove(child);
             }
@@ -1431,6 +1448,26 @@ impl Changes<'_> {
         self.slots.insert(id.slot(), slot);
         self.focused = self.focused.filter(|&value| value != id);
         self.released.push(id);
+        Ok(())
+    }
+
+    /// The parent of a node, if that is still there.
+    fn parent(&self, node: &DomNode) -> Option<NodeId> {
+        node.parent.filter(|&parent| self.node(parent).is_ok())
+    }
+
+    fn cut_off_orphans(&mut self) -> Result<(), ReplayError> {
+        for id in std::mem::take(&mut self.orphans) {
+            if let Ok(node) = self.node(id)
+                && node.parent.is_some()
+                && self.parent(node).is_none()
+            {
+                let node = self.node_mut(id)?;
+                node.parent = None;
+                node.prev = None;
+                node.next = None;
+            }
+        }
         Ok(())
     }
 
@@ -2105,6 +2142,68 @@ mod tests {
             ],
         )
         .unwrap();
+    }
+
+    /// Edits in one batch leave the document as they do one by one, also where nodes
+    /// are released before what was in them.
+    #[test]
+    fn one_batch_does_what_many_do() {
+        // VELLIUM_BATCH_SEEDS=1000..2000 runs others.
+        let seeds = std::env::var("VELLIUM_BATCH_SEEDS").unwrap_or_else(|_| "0..300".into());
+        let (from, to) = seeds.split_once("..").expect("a range of seeds");
+        for seed in from.parse::<u64>().unwrap()..to.parse().unwrap() {
+            let mut state = seed + 1;
+            let mut below = |limit: usize| {
+                state = state.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(11);
+                (state >> 33) as usize % limit
+            };
+            let count = 12;
+            let mut parents = vec![0; count + 2];
+            let mut gone = vec![false; count + 2];
+            let mut setup = vec![(Opcode::DefineAtom, 8, Operand::from("div"), 1)];
+            let create = |id| (Opcode::CreateElement, id, Operand::from(8), 0);
+            setup.extend((2..count as u32 + 2).map(create));
+            let mut edits = Vec::new();
+            for _ in 0..40 {
+                let (a, b) = (2 + below(count), 2 + below(count));
+                let around = |id: usize| std::iter::successors(Some(id), |&id| Some(parents[id]));
+                let holds = around(a).take_while(|&id| id != 0).any(|id| id == b);
+                match below(4) {
+                    _ if gone[b] => {}
+                    0 if parents[b] == 0 => {
+                        gone[b] = true;
+                        edits.push((Opcode::Release, b as u32, 0.into(), 0));
+                        parents
+                            .iter_mut()
+                            .filter(|id| **id == b)
+                            .for_each(|id| *id = 0);
+                    }
+                    1 if parents[b] != 0 => {
+                        edits.push((Opcode::Remove, parents[b] as u32, (b as u32).into(), 0));
+                        parents[b] = 0;
+                    }
+                    _ if gone[a] || holds || parents[b] != 0 => {}
+                    _ => {
+                        edits.push((Opcode::Insert, a as u32, (b as u32).into(), 0));
+                        parents[b] = a;
+                    }
+                }
+            }
+            let run = |size: usize| {
+                let mut document = Document::new(NodeId::from_raw(ROOT), QuirksMode::NoQuirks);
+                let document = document.as_mut().unwrap();
+                let mut decoder = BatchDecoder::new(NodeId::from_raw(ROOT)).unwrap();
+                flush(document, &mut decoder, &setup).unwrap();
+                for part in edits.chunks(size) {
+                    flush(document, &mut decoder, part).unwrap();
+                }
+                let nodes = (2..count as u32 + 2).map(|id| document.node(NodeId::from_raw(id)));
+                let links =
+                    |node: &Node| (node.parent, node.prev, node.next, node.children.clone());
+                nodes.map(|node| node.map(links)).collect::<Vec<_>>()
+            };
+            assert_eq!(run(edits.len().max(1)), run(1), "seed {seed}");
+        }
     }
 
     #[test]

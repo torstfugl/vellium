@@ -27,14 +27,15 @@ impl<T> Arena<T> {
         self.pages.get_mut(index / PAGE)?.as_mut()?[index % PAGE].as_mut()
     }
 
-    pub fn insert(&mut self, slot: u32, value: T) {
+    /// Returns what was there.
+    pub fn insert(&mut self, slot: u32, value: T) -> Option<T> {
         let index = slot as usize;
         if self.pages.len() <= index / PAGE {
             self.pages.resize_with(index / PAGE + 1, || None);
         }
         let page = self.pages[index / PAGE]
             .get_or_insert_with(|| std::iter::repeat_with(|| None).take(PAGE).collect());
-        page[index % PAGE] = Some(value);
+        page[index % PAGE].replace(value)
     }
 
     /// How many values there is room for, which is close to how many there are.
