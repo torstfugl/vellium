@@ -229,15 +229,20 @@ impl BoxTree<'_> {
     ) -> LayoutOutput {
         self.clamp = Some(Clamp::new(self.lines_of(id, count)));
         let mut output = self.compute_uncached(id, input, block.as_deref_mut());
-        // Measuring the box for its ratio can have changed them.
-        let mut lines = self.lines_of(id, count);
-        let is_wrong = |Clamp { used, .. }| match lines.followed {
+        let is_wrong = |Clamp { given, used, .. }| match given.followed {
             true => used.ends && !used.more,
             false => used.overrun,
         };
-        if self.clamp.is_some_and(is_wrong) {
-            lines.followed = !lines.followed;
-            self[id].clamp_followed = lines.followed;
+        // Measuring the box for its height or its ratio can have found that out before.
+        let known = self.lines_of(id, count);
+        let clamp = self.clamp;
+        let is_known = clamp.is_some_and(|clamp| clamp.given != known);
+        if is_known || clamp.is_some_and(is_wrong) {
+            let mut lines = known;
+            if !is_known {
+                lines.followed = !lines.followed;
+                self[id].clamp_followed = lines.followed;
+            }
             self.clamp = Some(Clamp::new(lines));
             if let Some(block) = &mut block {
                 block.restart();

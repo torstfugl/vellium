@@ -54,6 +54,8 @@ pub(crate) struct Answer {
     pub floats: Option<Rc<FloatRecord>>,
     /// What it did with the lines in the question.
     pub used: Option<Used>,
+    /// Which layout of the box around asked, or none.
+    pub pass: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -160,6 +162,22 @@ impl Results {
     pub fn store(&mut self, answer: Answer, measures: bool) {
         match answer.question.input.run_mode {
             RunMode::PerformLayout => {
+                // A box that looks for a place beside floats can be asked for each that
+                // it does not fit in, and the box around goes by all of those answers.
+                let other = self.full.take_if(|full| {
+                    answer.pass > 0
+                        && full.pass == answer.pass
+                        && !full.question.is_like(&answer.question)
+                });
+                if let Some(other) = other {
+                    let is_kept = |size: &Answer| {
+                        size.question.input.run_mode == RunMode::PerformLayout
+                            && size.question.is_like(&other.question)
+                    };
+                    if !self.sizes.iter().any(is_kept) {
+                        self.store_size(*other);
+                    }
+                }
                 self.forgot |= self.loses_full(&answer.question);
                 self.measured = measures;
                 self.full = Some(Box::new(answer));

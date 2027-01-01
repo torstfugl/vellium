@@ -68,10 +68,12 @@ struct Role {
     resizes: bool,
     scrolls: bool,
     position: Option<PositionKind>,
+    /// Whether it is fixed in the viewport, and no box around it contains it.
+    in_viewport: bool,
 }
 
 impl Role {
-    fn of(fragment: &Fragment) -> Self {
+    fn of(fragment: &Fragment, tree: &FragmentTree) -> Self {
         let position = fragment.style.stacking.position;
         Self {
             bends: bends(fragment),
@@ -79,6 +81,8 @@ impl Role {
             scrolls: scrolls(fragment).is_some(),
             position: matches!(position, PositionKind::Absolute | PositionKind::Fixed)
                 .then_some(position),
+            in_viewport: position == PositionKind::Fixed
+                && fragment.containing_block == Some(tree.root),
         }
     }
 }
@@ -258,7 +262,7 @@ impl Projection {
             {
                 projection.grouped.insert(id, group);
             }
-            let role = Role::of(fragment);
+            let role = Role::of(fragment, geometry.tree);
             if role != Role::default() {
                 projection.roles.insert(id, (role, fragment.parent));
             }
@@ -421,7 +425,7 @@ impl Projection {
                 continue;
             };
             let owner = fragment.owner;
-            let role = Role::of(fragment);
+            let role = Role::of(fragment, geometry.tree);
             let (old, parent) = self.roles.get(&id).copied().unwrap_or_default();
             if role != old {
                 if !rebuilt.contains(&owner) {

@@ -495,13 +495,43 @@ fn moved_elsewhere(
         let new = document.computed_style(**node);
         match (old, new) {
             (Some(old), Some(new)) => old.get_box().display != new.get_box().display,
-            // One with `display: contents` has no box before and after.
-            (None, Some(new)) => !new.get_display().is_none() && !new.get_display().is_contents(),
+            // One with `display: contents` has no box before and after, and a row of a
+            // short table can have none either.
+            (None, Some(new)) => {
+                let display = new.get_display();
+                !display.is_none()
+                    && !display.is_contents()
+                    && !was_table_part(document, principals, boxes, **node)
+            }
             _ => false,
         }
     });
     let moved = changes.moved.iter();
     inserted.chain(moved).chain(restyled).copied().collect()
+}
+
+/// Whether an element without a box was a row or a row group with cells.
+fn was_table_part(
+    document: &Document,
+    principals: &Principals,
+    boxes: &Boxes,
+    node: NodeId,
+) -> bool {
+    let mut inside = vec![node];
+    let cell = loop {
+        let Some(next) = inside.pop() else {
+            return false;
+        };
+        if let Some(&id) = principals.get(&next) {
+            break id;
+        }
+        inside.extend(document.flat_children(next).iter().rev());
+    };
+    let table = boxes.table_of_cell(&boxes[cell]);
+    table.is_some_and(|table| match &boxes[table].content {
+        Content::Table(table) => table.parts.iter().any(|part| part.owner == node),
+        _ => false,
+    })
 }
 
 /// Marks all boxes in an element. One without a box of its own, such as a

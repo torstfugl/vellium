@@ -199,6 +199,10 @@ impl LayoutPartialTree for BoxTree<'_> {
     fn set_unrounded_layout(&mut self, id: Id, layout: &Layout) {
         let old = std::mem::replace(&mut self[id].layout, *layout);
         self.include_legend(id);
+        // Auto margins also take the space that comes or goes after a box.
+        if old.margin != layout.margin {
+            self.boxes.mark_stale(id);
+        }
         if !self.anchors.is_used() {
             return;
         }
@@ -316,8 +320,11 @@ impl BoxTree<'_> {
         }
         let outer = std::mem::replace(&mut self.placing, full);
         let around = self.clamp;
+        let pass = self.pass;
         let output = loop {
             self.clamp = lines.map(Clamp::new);
+            self.boxes.passes = self.boxes.passes.wrapping_add(1);
+            self.pass = self.boxes.passes;
             let output = match self[id].clamps {
                 Some(count) => self.compute_clamped(id, input, block.as_deref_mut(), count),
                 None => self.compute_uncached(id, input, block.as_deref_mut()),
@@ -335,12 +342,14 @@ impl BoxTree<'_> {
         let floats = block.and_then(|block| block.finish());
         let used = self.clamp.map(|clamp| clamp.used());
         self.clamp = around;
+        self.pass = pass;
         self.placing = outer;
         let answer = Answer {
             question,
             output: output.clone(),
             floats,
             used,
+            pass,
         };
         let measures = self.measuring || !self.placing;
         self[id].cache.store(answer, measures);
@@ -975,6 +984,7 @@ impl CacheTree for BoxTree<'_> {
             output,
             floats: None,
             used: None,
+            pass: self.pass,
         };
         let measures = self.measuring || !self.placing;
         self[id].cache.store(answer, measures);

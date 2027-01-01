@@ -52,6 +52,8 @@ pub(crate) struct BoxTree<'a> {
     /// Whether a box around measures itself with full layouts now, and remembers what
     /// comes of them for longer than the boxes in it.
     pub measuring: bool,
+    /// Which layout of a box is under way, by `Boxes::passes`, or none.
+    pub pass: u32,
     /// Boxes that a size-only computation laid out in full, such as for a
     /// baseline. Their layout may not be the one their parent placed.
     pub speculative: Vec<Id>,
@@ -104,6 +106,8 @@ pub(crate) struct Boxes {
     /// What was in the row groups that a table being built again kept. The rows
     /// that did not go back into one are removed after that.
     pub left_out: Vec<Id>,
+    /// How many layouts of boxes there were.
+    pub passes: u32,
     /// Whether a box has had `limits`.
     pub has_limits: bool,
     /// Whether a stack has had segments.
@@ -655,6 +659,7 @@ impl<'a> BoxTree<'a> {
             lines,
             placing: true,
             measuring: false,
+            pass: 0,
             speculative: Vec::new(),
             clamped: Vec::new(),
             bordered: Vec::new(),
@@ -714,8 +719,12 @@ impl<'a> BoxTree<'a> {
                     self[table].cache.full = None;
                     id = table;
                 } else if let Some(around) = self.clamped_around(id) {
+                    // The boxes between them would not ask this one again.
+                    while id != around {
+                        self[id].cache.full = None;
+                        id = self.boxes.layout_parent(id).expect("the clamped box");
+                    }
                     self[around].cache.full = None;
-                    id = around;
                 }
                 pending.push((self.boxes.depth(id), usize::from(id)));
             }

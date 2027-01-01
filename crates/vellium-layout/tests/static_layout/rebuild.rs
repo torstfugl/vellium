@@ -6038,6 +6038,261 @@ fn kept_lines_of_hyphenated_text_give_the_same_width() {
     check_edits(&edits);
 }
 
+/// Its scrollbar has the full width where the content of the cell is measured.
+#[test]
+fn a_scroller_that_is_half_as_wide_as_its_cell_keeps_its_width() {
+    check_edits(&[
+        Op::Element(101, "table"),
+        Op::Insert(super::BODY, 101, 0),
+        Op::Element(102, "tr"),
+        Op::Insert(101, 102, 0),
+        Op::Element(103, "td"),
+        Op::Insert(102, 103, 0),
+        Op::Element(104, "div"),
+        Op::Style(104, "overflow", "scroll"),
+        Op::Style(104, "width", "50%"),
+        Op::Insert(103, 104, 0),
+        Op::Element(105, "div"),
+        Op::Style(105, "height", "400px"),
+        Op::Insert(super::BODY, 105, 0),
+        Op::Frame(true, true),
+        Op::Resize(438.0, 300.0),
+        Op::Frame(true, true),
+    ]);
+}
+
+/// It is measured in other ways beside text than after a block.
+#[test]
+fn a_floated_item_among_text_is_as_wide_as_its_marker() {
+    check_edits(&[
+        Op::Element(102, "li"),
+        Op::Style(102, "float", "left"),
+        Op::Insert(super::BODY, 102, 0),
+        Op::Element(104, "div"),
+        Op::Insert(102, 104, 0),
+        Op::Text(103, "a".into()),
+        Op::Insert(super::BODY, 103, 0),
+        Op::Frame(true, true),
+        Op::Element(109, "div"),
+        Op::Insert(super::BODY, 109, 103),
+        Op::Frame(true, true),
+    ]);
+}
+
+/// The body is in a line of the root element then.
+#[test]
+fn the_body_scrolls_the_window_from_the_top_layer_too() {
+    check_edits(&[
+        Op::Element(102, "div"),
+        Op::Insert(super::BODY, 102, 0),
+        Op::Element(104, "style"),
+        Op::Text(
+            105,
+            ":hover::before { grid-template-columns: repeat(3, auto); content: ''; }".into(),
+        ),
+        Op::Insert(104, 105, 0),
+        Op::Insert(102, 104, 0),
+        Op::Attribute(super::BODY, "popover", Some("manual".into())),
+        Op::State(super::BODY, true, ElementState::POPOVER_OPEN),
+        Op::Frame(true, true),
+        Op::State(2, true, ElementState::HOVER),
+        Op::Frame(false, true),
+    ]);
+}
+
+/// The height of its content is measured at more than one width.
+#[test]
+fn an_item_as_high_as_its_content_keeps_its_children_wide() {
+    check_edits(&[
+        Op::Rule(1, 0, "", ":only-child".into(), vec![("height", "150px"), ("max-height", "min-content")]),
+        Op::Rule(1, 0, "", ".h".into(), vec![("display", "inline-block")]),
+        Op::Element(106, "slot"),
+        Op::Insert(super::BODY, 106, 0),
+        Op::Element(107, "style"),
+        Op::Attribute(107, "class", Some("h".into())),
+        Op::Text(108, ":not(:has(.b)) + :has(:hover) { box-sizing: border-box; align-self: flex-end; min-height: 0; }".into()),
+        Op::Insert(107, 108, 0),
+        Op::Insert(106, 107, 0),
+        Op::Element(109, "td"),
+        Op::Insert(106, 109, 0),
+        Op::Element(110, "li"),
+        Op::Insert(109, 110, 0),
+        Op::Element(112, "tbody"),
+        Op::Insert(106, 112, 0),
+        Op::Element(117, "div"),
+        Op::Insert(110, 117, 0),
+        Op::Text(123, "block layout".into()),
+        Op::Insert(112, 123, 0),
+        Op::Attribute(106, "class", Some("h".into())),
+        Op::Style(109, "vertical-align", "top"),
+        Op::Frame(false, true),
+        Op::Attribute(107, "class", Some("".into())),
+        Op::Frame(false, false),
+    ]);
+}
+
+/// The boxes between the clamped one and the item are laid out again as well.
+#[test]
+fn an_ellipsis_stays_when_a_box_comes_after_the_lines_of_an_item() {
+    check_edits(&[
+        Op::Rule(0, 0, "", "@counter-style own".into(), vec![("symbols", "o i")]),
+        Op::Element(103, "div"),
+        Op::Insert(super::BODY, 103, 0),
+        Op::Element(113, "div"),
+        Op::Insert(103, 113, 0),
+        Op::Element(130, "div"),
+        Op::Insert(113, 130, 0),
+        Op::Element(133, "div"),
+        Op::Style(133, "display", "grid"),
+        Op::Element(134, "div"),
+        Op::Insert(133, 134, 0),
+        Op::Element(135, "div"),
+        Op::Insert(134, 135, 0),
+        Op::Element(137, "div"),
+        Op::Insert(134, 137, 0),
+        Op::Insert(130, 133, 0),
+        Op::Style(134, "display", "-webkit-box"),
+        Op::Style(134, "-webkit-box-orient", "vertical"),
+        Op::Style(134, "-webkit-line-clamp", "2"),
+        Op::Resize(442.0, 410.0),
+        Op::Shadow(179, 137),
+        Op::Adopt(179, vec![0, 2]),
+        Op::Element(185, "li"),
+        Op::Text(186, "continues every of continues continues of every continues in every every in continues every of continues continues of every".into()),
+        Op::Insert(185, 186, 0),
+        Op::Insert(135, 185, 0),
+        Op::Frame(false, true),
+        Op::Resize(551.0, 410.0),
+        Op::Frame(true, true),
+        Op::Rule(2, 2, "", "slot".into(), vec![("text-transform", "capitalize")]),
+        Op::Frame(true, true),
+        Op::Element(187, "td"),
+        Op::Insert(134, 187, 137),
+        Op::Frame(true, false),
+    ]);
+}
+
+/// A table answers first how wide it is beside the float, and goes by it or not.
+#[test]
+fn a_table_beside_a_float_gets_the_width_that_it_has_there_anew() {
+    check_edits(&[
+        Op::Style(super::BODY, "width", "400px"),
+        Op::Style(super::BODY, "overflow", "hidden"),
+        Op::Element(101, "div"),
+        Op::Style(101, "float", "left"),
+        Op::Style(101, "width", "300px"),
+        Op::Style(101, "height", "30px"),
+        Op::Insert(super::BODY, 101, 0),
+        Op::Element(102, "table"),
+        Op::Insert(super::BODY, 102, 0),
+        Op::Element(103, "textarea"),
+        Op::Insert(102, 103, 0),
+        Op::Frame(true, true),
+        Op::Style(103, "width", "50%"),
+        Op::Frame(true, true),
+    ]);
+}
+
+#[test]
+fn a_table_that_gets_narrower_goes_beside_a_float() {
+    check_edits(&[
+        Op::Style(super::BODY, "width", "375px"),
+        Op::Element(116, "div"),
+        Op::Style(116, "float", "right"),
+        Op::Style(116, "width", "287px"),
+        Op::Style(116, "height", "30px"),
+        Op::Insert(super::BODY, 116, 0),
+        Op::Element(130, "table"),
+        Op::Element(133, "tr"),
+        Op::Insert(130, 133, 0),
+        Op::Element(134, "td"),
+        Op::Insert(133, 134, 0),
+        Op::Text(135, "while note continues while while continues note while every note note every while note continues while while continues note while every note".into()),
+        Op::Insert(134, 135, 0),
+        Op::Element(136, "td"),
+        Op::Insert(133, 136, 0),
+        Op::Insert(super::BODY, 130, 0),
+        Op::Frame(false, true),
+        Op::Remove(136),
+        Op::Frame(false, true),
+    ]);
+}
+
+#[test]
+fn a_cell_keeps_its_scrollbars_when_its_row_gets_a_style() {
+    check_edits(&[
+        Op::Rule(
+            1,
+            0,
+            "",
+            ":not(.a)::before".into(),
+            vec![("position", "absolute"), ("content", "'x'")],
+        ),
+        Op::Rule(
+            1,
+            2,
+            "",
+            ":nth-child(2n + 1)".into(),
+            vec![("position", "sticky")],
+        ),
+        Op::Element(118, "div"),
+        Op::Insert(super::BODY, 118, 0),
+        Op::Element(119, "div"),
+        Op::Insert(118, 119, 0),
+        Op::Element(120, "div"),
+        Op::Insert(119, 120, 0),
+        Op::Element(123, "tr"),
+        Op::Element(124, "div"),
+        Op::Insert(123, 124, 0),
+        Op::Insert(119, 123, 0),
+        Op::Element(126, "tr"),
+        Op::Element(127, "td"),
+        Op::Insert(126, 127, 0),
+        Op::Element(128, "tr"),
+        Op::Insert(119, 128, 0),
+        Op::Text(145, "".into()),
+        Op::Insert(127, 145, 0),
+        Op::Element(146, "a"),
+        Op::Insert(127, 146, 0),
+        Op::Element(156, "div"),
+        Op::Attribute(156, "class", Some("b".into())),
+        Op::Insert(127, 156, 0),
+        Op::Element(158, "textarea"),
+        Op::Insert(124, 158, 0),
+        Op::Insert(119, 126, 112),
+        Op::SetText(145, "in of while in in while".into()),
+        Op::Rule(
+            0,
+            1,
+            "",
+            ":has(.b)".into(),
+            vec![("overflow-y", "auto"), ("max-width", "50px")],
+        ),
+        Op::Frame(false, true),
+        Op::Attribute(127, "class", Some("b".into())),
+        Op::Frame(true, true),
+    ]);
+}
+
+/// The place of a box does not change with the margin after it.
+#[test]
+fn auto_margins_follow_an_item_that_comes_after() {
+    check_edits(&[
+        Op::Element(101, "div"),
+        Op::Style(101, "display", "flex"),
+        Op::Insert(super::BODY, 101, 0),
+        Op::Element(102, "div"),
+        Op::Style(102, "width", "50px"),
+        Op::Style(102, "margin-right", "auto"),
+        Op::Insert(101, 102, 0),
+        Op::Frame(true, true),
+        Op::Element(103, "div"),
+        Op::Style(103, "width", "70px"),
+        Op::Insert(101, 103, 0),
+        Op::Frame(true, true),
+    ]);
+}
+
 /// The value of a transition takes the place of what the rules say, and that can depend on
 /// the window, a container or the parent.
 #[test]
@@ -6112,95 +6367,64 @@ fn pseudo_elements_come_when_a_container_query_goes_by_the_window() {
     }
 }
 
-/// It is measured in other ways beside text than after a block.
+/// The lines that a clamped box cuts are those of the width it has now.
 #[test]
-fn a_floated_item_among_text_is_as_wide_as_its_marker() {
+fn a_clamped_box_keeps_its_baselines_when_the_window_gets_wider() {
     check_edits(&[
-        Op::Element(102, "li"),
-        Op::Style(102, "float", "left"),
-        Op::Insert(super::BODY, 102, 0),
-        Op::Element(104, "div"),
-        Op::Insert(102, 104, 0),
-        Op::Text(103, "a".into()),
-        Op::Insert(super::BODY, 103, 0),
-        Op::Frame(true, true),
-        Op::Element(109, "div"),
-        Op::Insert(super::BODY, 109, 103),
-        Op::Frame(true, true),
-    ]);
-}
-
-/// Its scrollbar has the full width where the content of the cell is measured.
-#[test]
-fn a_scroller_that_is_half_as_wide_as_its_cell_keeps_its_width() {
-    check_edits(&[
-        Op::Element(101, "table"),
+        Op::Rule(0, 0, "", ":not(:has(.b))".into(), vec![("max-height", "min-content")]),
+        Op::Element(101, "div"),
         Op::Insert(super::BODY, 101, 0),
-        Op::Element(102, "tr"),
-        Op::Insert(101, 102, 0),
-        Op::Element(103, "td"),
-        Op::Insert(102, 103, 0),
-        Op::Element(104, "div"),
-        Op::Style(104, "overflow", "scroll"),
-        Op::Style(104, "width", "50%"),
-        Op::Insert(103, 104, 0),
-        Op::Element(105, "div"),
-        Op::Style(105, "height", "400px"),
-        Op::Insert(super::BODY, 105, 0),
+        Op::Element(107, "div"),
+        Op::Insert(101, 107, 0),
+        Op::Element(113, "slot"),
+        Op::Insert(107, 113, 0),
+        Op::Element(138, "div"),
+        Op::Element(153, "div"),
+        Op::Insert(138, 153, 0),
+        Op::Style(153, "display", "grid"),
+        Op::Element(156, "div"),
+        Op::Insert(153, 156, 0),
+        Op::Style(156, "display", "-webkit-box"),
+        Op::Style(156, "-webkit-box-orient", "vertical"),
+        Op::Style(156, "-webkit-line-clamp", "2"),
+        Op::Text(157, "order a typing order order typing a order keeps a a keeps order a typing order order typing a order keeps a a menneskerettigheter".into()),
+        Op::Insert(156, 157, 0),
+        Op::Insert(113, 138, 0),
+        Op::Element(158, "details"),
+        Op::Element(162, "summary"),
+        Op::Insert(158, 162, 0),
+        Op::Insert(156, 158, 0),
         Op::Frame(true, true),
-        Op::Resize(438.0, 300.0),
+        Op::Resize(631.0, 480.0),
         Op::Frame(true, true),
     ]);
 }
 
-/// The height of its content is measured at more than one width.
+/// A fixed box stays where it is once the box that contained it no longer does, also for
+/// assistive technology.
 #[test]
-fn an_item_as_high_as_its_content_keeps_its_children_wide() {
+fn a_fixed_box_stops_scrolling_when_nothing_contains_it() {
     check_edits(&[
-        Op::Rule(1, 0, "", ":only-child".into(), vec![("height", "150px"), ("max-height", "min-content")]),
-        Op::Rule(1, 0, "", ".h".into(), vec![("display", "inline-block")]),
-        Op::Element(106, "slot"),
-        Op::Insert(super::BODY, 106, 0),
-        Op::Element(107, "style"),
-        Op::Attribute(107, "class", Some("h".into())),
-        Op::Text(108, ":not(:has(.b)) + :has(:hover) { box-sizing: border-box; align-self: flex-end; min-height: 0; }".into()),
-        Op::Insert(107, 108, 0),
-        Op::Insert(106, 107, 0),
-        Op::Element(109, "td"),
-        Op::Insert(106, 109, 0),
-        Op::Element(110, "li"),
-        Op::Insert(109, 110, 0),
-        Op::Element(112, "tbody"),
-        Op::Insert(106, 112, 0),
-        Op::Element(117, "div"),
-        Op::Insert(110, 117, 0),
-        Op::Text(123, "block layout".into()),
-        Op::Insert(112, 123, 0),
-        Op::Attribute(106, "class", Some("h".into())),
-        Op::Style(109, "vertical-align", "top"),
-        Op::Frame(false, true),
-        Op::Attribute(107, "class", Some("".into())),
-        Op::Frame(false, false),
-    ]);
-}
-
-/// The body is in a line of the root element then.
-#[test]
-fn the_body_scrolls_the_window_from_the_top_layer_too() {
-    check_edits(&[
-        Op::Element(102, "div"),
-        Op::Insert(super::BODY, 102, 0),
-        Op::Element(104, "style"),
-        Op::Text(
-            105,
-            ":hover::before { grid-template-columns: repeat(3, auto); content: ''; }".into(),
+        Op::Rule(
+            0,
+            0,
+            "@media (min-width: 600px)",
+            ".g".into(),
+            vec![("will-change", "transform")],
         ),
-        Op::Insert(104, 105, 0),
-        Op::Insert(102, 104, 0),
-        Op::Attribute(super::BODY, "popover", Some("manual".into())),
-        Op::State(super::BODY, true, ElementState::POPOVER_OPEN),
+        Op::Style(super::BODY, "width", "1000px"),
+        Op::Style(super::BODY, "height", "1000px"),
+        Op::Element(102, "div"),
+        Op::Attribute(102, "class", Some("g".into())),
+        Op::Insert(super::BODY, 102, 0),
+        Op::Element(977, "div"),
+        Op::Text(978, "a".into()),
+        Op::Insert(977, 978, 0),
+        Op::Style(977, "position", "fixed"),
+        Op::Insert(102, 977, 0),
         Op::Frame(true, true),
-        Op::State(2, true, ElementState::HOVER),
-        Op::Frame(false, true),
+        Op::Resize(446.0, 480.0),
+        Op::Scroll(2, 22.0, 53.25),
+        Op::Frame(true, true),
     ]);
 }
