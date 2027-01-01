@@ -25,9 +25,11 @@ pub(crate) const SUPPORTED: bool = cfg!(all(target_os = "linux", target_env = "g
 /// machine can end up with 160; the runtime's busy allocators are the document
 /// thread, the render thread, the layout pool and the driver's compiler threads.
 /// With 4, the document thread shares one with the layout pool, and they wait
-/// for each other all the time while a long page loads.
+/// for each other all the time while a long page loads. The runtime has about 24
+/// threads with a software GPU driver, and with fewer arenas than threads two of
+/// the busy ones can still come to share one.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
-const ARENA_MAX: i32 = 8;
+const ARENA_MAX: i32 = 24;
 
 /// No input for this long before the allocator is trimmed.
 const IDLE: Duration = Duration::from_secs(1);
