@@ -351,7 +351,7 @@ class InputController {
     const target = captured?.isConnected ? captured : hit?.isConnected ? hit : null;
     const init = mouseInit(fields, this.document);
     const origin = pointer.last ?? { x: fields.x, y: fields.y };
-    const movement = type === "pointermove" ? { movementX: fields.x - origin.x, movementY: fields.y - origin.y } : {};
+    const movement = type === "pointermove" ? movementFrom(origin, fields) : {};
     if (type !== "pointercancel") pointer.last = { x: fields.x, y: fields.y };
     if (pressed && fields.isPrimary && fields.pointerType === "mouse") {
       const press = pointer.scrollbar ? null : this.beginClick(target, fields, time);
@@ -383,7 +383,7 @@ class InputController {
         setPointerSamples(event, samples.map(sample => {
           const coalesced = new PointerEvent(type, {
             ...init, clientX: sample.x, clientY: sample.y, screenX: sample.screenX ?? sample.x, screenY: sample.screenY ?? sample.y, pressure: sample.pressure,
-            movementX: sample.x - previous.x, movementY: sample.y - previous.y, button: fields.button,
+            ...movementFrom(previous, sample), button: fields.button,
           });
           previous = sample;
           return coalesced;
@@ -756,6 +756,11 @@ class InputController {
     this.#spaceChain = elementChain(target);
     changeStateChain(previous, this.chain("active"), ElementState.Active);
   }
+}
+
+/** Between whole pixels, as Chromium counts it. */
+function movementFrom(from: { x: number; y: number }, to: { x: number; y: number }) {
+  return { movementX: Math.floor(to.x) - Math.floor(from.x), movementY: Math.floor(to.y) - Math.floor(from.y) };
 }
 
 // The host reports no window position, so screen coordinates equal client

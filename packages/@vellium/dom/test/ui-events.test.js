@@ -43,9 +43,9 @@ test("mouse event coordinates are read-only accessors and getModifierState repor
     ctrlKey: true, modifierCapsLock: true, modifierAltGraph: true,
   });
   assert.deepEqual([event.x, event.y, event.screenX, event.screenY, event.movementX, event.movementY],
-    [12.5, 7, 100, 200, -3, 4]);
+    [12, 7, 100, 200, -3, 4]);
   assert.deepEqual([event.pageX, event.pageY, event.offsetX, event.offsetY, event.layerX, event.layerY],
-    [12.5, 7, 12.5, 7, 12, 7], "an undispatched event measures from the page");
+    [12, 7, 13, 7, 12, 7], "an undispatched event measures from the page");
   assert.equal(Object.hasOwn(event, "clientX"), false);
   assert.throws(() => { "use strict"; event.clientX = 1; }, TypeError);
   assert.equal(event.which, 3);
@@ -58,6 +58,15 @@ test("mouse event coordinates are read-only accessors and getModifierState repor
   event.initMouseEvent("mouseup", true, true, null, 1, 5, 6, 7, 8, false, false, true, false, 0, null);
   assert.deepEqual([event.type, event.clientX, event.screenY, event.shiftKey, event.ctrlKey, event.button, event.detail],
     ["mouseup", 7, 6, true, false, 0, 1]);
+});
+
+test("only the events of a pointer itself have parts of a pixel", () => {
+  const init = { clientX: 30.7, clientY: -40.3, screenX: 50.6, movementX: 3.7 };
+  const places = event => [event.clientX, event.clientY, event.pageX, event.screenX, event.offsetX, event.movementX];
+  for (const event of [new MouseEvent("mousemove", init), new WheelEvent("wheel", init), new PointerEvent("click", init), new PointerEvent("contextmenu", init)]) {
+    assert.deepEqual(places(event), [30, -41, 30, 50, 31, 3], event.type);
+  }
+  assert.deepEqual(places(new PointerEvent("pointermove", init)), [30.7, -40.3, 30.7, 50.6, 30.7, 3]);
 });
 
 test("pageX adds the view scroll and offsetX and layerX measure from the target's boxes", () => {
@@ -104,6 +113,12 @@ test("trusted pointer moves report movement since the pointer's last position an
   send("pointermove", 10, 20);
   send("pointermove", 13, 18, [{ x: 12, y: 19, pressure: 0, time: 1 }, { x: 13, y: 18, pressure: 0, time: 1 }]);
   send("pointerdown", 20, 20);
+  send("pointermove", 20.4, 20);
+  send("pointermove", 21.2, 19.9);
+  assert.deepEqual(seen.splice(5), [
+    ["pointermove", 0, 0, 20.4, 20, [[0, 20.4]]], ["mousemove", 0, 0, 20, 20, []],
+    ["pointermove", 1, -1, 21.2, 19.9, [[1, 21.2]]], ["mousemove", 1, -1, 21, 19, []],
+  ]);
   assert.deepEqual(seen, [
     ["pointermove", 0, 0, 10, 20, [[0, 10]]], ["mousemove", 0, 0, 10, 20, []],
     ["pointermove", 3, -2, 13, 18, [[2, 12], [1, 13]]], ["mousemove", 3, -2, 13, 18, []],

@@ -1,0 +1,11 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<!-- Which events have parts of a pixel in their coordinates. -->
+<meta charset=utf-8>
+<body style="margin:0;height:3000px"><div id=box style="position:absolute;left:10.3px;top:20px;width:200px;height:100px;border:3px solid"></div><script>const r={};
+const places=e=>["clientX","clientY","x","pageX","pageY","screenX","movementX","movementY","offsetX","offsetY","layerX"].map(name=>+e[name].toFixed(3)).join(" ");
+const init={clientX:30.7,clientY:-40.3,screenX:50.6,screenY:1,movementX:3.7,movementY:-2.2};
+const ask=()=>{for(const [Type,types] of [[MouseEvent,["mousemove","click","x"]],[PointerEvent,["pointermove","click","auxclick","contextmenu","dblclick","mousedown","x"]],[WheelEvent,["wheel"]],[DragEvent,["dragstart"]]])for(const type of types){const name=`${Type.name} ${type} ${scrollY>0}`;r[name]=places(new Type(type,init));box.addEventListener(type,e=>r[name+" sent"]=places(e),{once:true});box.dispatchEvent(new Type(type,{...init,view:window}))}};
+ask();scrollTo(0,100.5);ask();
+const old=document.createEvent("MouseEvent");old.initMouseEvent("click",true,true,window,0,5.7,-6.2,7.9,8,false,false,false,false,0,null);r.old=places(old);
+window.result=r</script>

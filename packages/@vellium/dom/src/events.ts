@@ -759,7 +759,7 @@ export class MouseEvent extends UIEvent {
       button: Number(init.button) << 16 >> 16, buttons: Number(init.buttons) & 0xffff,
       clientX: Number(init.clientX) || 0, clientY: Number(init.clientY) || 0,
       screenX: Number(init.screenX) || 0, screenY: Number(init.screenY) || 0,
-      movementX: Number(init.movementX) || 0, movementY: Number(init.movementY) || 0,
+      movementX: Number(init.movementX) | 0, movementY: Number(init.movementY) | 0,
       ctrlKey: Boolean(init.ctrlKey), altKey: Boolean(init.altKey), shiftKey: Boolean(init.shiftKey), metaKey: Boolean(init.metaKey),
     };
     events.get(this).relatedTarget = init.relatedTarget ?? null;
@@ -768,10 +768,10 @@ export class MouseEvent extends UIEvent {
 
   get button(): number { return this.#state.button; }
   get buttons(): number { return this.#state.buttons; }
-  get clientX(): number { return this.#state.clientX; }
-  get clientY(): number { return this.#state.clientY; }
-  get screenX(): number { return this.#state.screenX; }
-  get screenY(): number { return this.#state.screenY; }
+  get clientX(): number { return this.#place(this.#state.clientX); }
+  get clientY(): number { return this.#place(this.#state.clientY); }
+  get screenX(): number { return this.#place(this.#state.screenX); }
+  get screenY(): number { return this.#place(this.#state.screenY); }
   get movementX(): number { return this.#state.movementX; }
   get movementY(): number { return this.#state.movementY; }
   get ctrlKey(): boolean { return this.#state.ctrlKey; }
@@ -784,22 +784,27 @@ export class MouseEvent extends UIEvent {
   override get which(): number { return this.button + 1; }
 
   /** Viewport coordinates plus the view's scroll offset, read once like Chromium's page location. */
-  get pageX(): number { return this.#pageLocation()[0]; }
-  get pageY(): number { return this.#pageLocation()[1]; }
+  get pageX(): number { return this.#place(this.#pageLocation()[0]); }
+  get pageY(): number { return this.#place(this.#pageLocation()[1]); }
   /** Coordinates relative to the target's padding edge. */
-  get offsetX(): number { return this.#relativePosition().offsetX; }
-  get offsetY(): number { return this.#relativePosition().offsetY; }
+  get offsetX(): number { return this.#place(this.#relativePosition().offsetX, Math.round); }
+  get offsetY(): number { return this.#place(this.#relativePosition().offsetY, Math.round); }
   get layerX(): number { return this.#relativePosition().layerX; }
   get layerY(): number { return this.#relativePosition().layerY; }
 
   getModifierState(key: string): boolean { return modifier(this, key); }
+
+  /** As in Chromium, only the events of a pointer itself have parts of a pixel. */
+  #place(value: number, whole = Math.floor): number {
+    return this instanceof PointerEvent && !/^(?:click|auxclick|contextmenu)$/.test(this.type) ? value : whole(value);
+  }
 
   #pageLocation(): readonly [number, number] {
     if (this.#page === undefined) {
       const view = this.view as View | null;
       const scrollX = Number(view?.scrollX ?? 0);
       const scrollY = Number(view?.scrollY ?? 0);
-      this.#page = [this.clientX + (Number.isFinite(scrollX) ? scrollX : 0), this.clientY + (Number.isFinite(scrollY) ? scrollY : 0)];
+      this.#page = [this.#state.clientX + (Number.isFinite(scrollX) ? scrollX : 0), this.#state.clientY + (Number.isFinite(scrollY) ? scrollY : 0)];
     }
     return this.#page;
   }
@@ -808,17 +813,18 @@ export class MouseEvent extends UIEvent {
     const target = this.target;
     if (this.#relative?.target === target) return this.#relative;
     const [pageX, pageY] = this.#pageLocation();
+    const { clientX, clientY } = this.#state;
     const position = { target, offsetX: pageX, offsetY: pageY, layerX: Math.trunc(pageX), layerY: Math.trunc(pageY) };
     if (laidOutElement(target)) {
       try {
         const box = target.getBoundingClientRect!();
-        position.offsetX = this.clientX - box.left - (target.clientLeft ?? 0);
-        position.offsetY = this.clientY - box.top - (target.clientTop ?? 0);
+        position.offsetX = clientX - box.left - (target.clientLeft ?? 0);
+        position.offsetY = clientY - box.top - (target.clientTop ?? 0);
         const layer = enclosingLayer(target, this.view as View | null);
         if (layer !== null) {
           const origin = layer === target ? box : layer.getBoundingClientRect!();
-          position.layerX = Math.trunc(this.clientX - origin.left);
-          position.layerY = Math.trunc(this.clientY - origin.top);
+          position.layerX = Math.trunc(clientX - origin.left);
+          position.layerY = Math.trunc(clientY - origin.top);
         }
       } catch {
         // A target without layout keeps page coordinates, as Chromium does.
@@ -834,7 +840,7 @@ export class MouseEvent extends UIEvent {
     if (events.get(this).dispatching) return;
     this.initUIEvent(type, bubbles, cancelable, view, detail);
     Object.assign(this.#state, {
-      screenX: Number(screenX) || 0, screenY: Number(screenY) || 0, clientX: Number(clientX) || 0, clientY: Number(clientY) || 0,
+      screenX: Number(screenX) | 0, screenY: Number(screenY) | 0, clientX: Number(clientX) | 0, clientY: Number(clientY) | 0,
       ctrlKey: Boolean(ctrlKey), altKey: Boolean(altKey), shiftKey: Boolean(shiftKey), metaKey: Boolean(metaKey),
       button: Number(button) | 0,
     });
