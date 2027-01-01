@@ -2,7 +2,7 @@
 
 import { connectedNode, Element, nativeRead } from "../document.js";
 import type { Document } from "../document.js";
-import { Animation } from "./animation.js";
+import { Animation, place } from "./animation.js";
 import { KeyframeEffect } from "./effect.js";
 import type { EffectTiming } from "./effect.js";
 import { CssRenderer } from "./engine.js";
@@ -82,12 +82,7 @@ function wrap(target: Element, running: Running): Animation {
     // The style can give a running one another timing.
     if (wrapper.timing !== text) animation.effect!.updateTiming(given);
     wrapper.timing = text;
-    if (hold !== null) {
-      animation.startTime = null;
-      animation.currentTime = hold;
-    } else if (animation.startTime !== start) {
-      animation.startTime = start;
-    }
+    if (hold !== null || animation.startTime !== start) place(animation, start, hold);
     wrapper.start = start;
     renderer.quiet = false;
   }

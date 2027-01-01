@@ -313,6 +313,27 @@ pub enum KeyframesStepValue {
     ComputedValues,
 }
 
+impl KeyframesAnimation {
+    /// Whether both come from the same rule, as it is.
+    #[cfg(feature = "servo")]
+    pub fn is_same_rule(&self, other: &Self) -> bool {
+        let same = |a: &[KeyframesStep], b: &[KeyframesStep]| {
+            a.len() == b.len()
+                && a.iter().zip(b).all(|(a, b)| {
+                    use KeyframesStepValue::{ComputedValues, Declarations};
+                    a.start_offset == b.start_offset
+                        && match (&a.value, &b.value) {
+                            (Declarations { block: a }, Declarations { block: b }) => Arc::ptr_eq(a, b),
+                            (ComputedValues, ComputedValues) => true,
+                            _ => false,
+                        }
+                })
+        };
+        same(&self.steps, &other.steps)
+            && same(&self.steps_with_range_name, &other.steps_with_range_name)
+    }
+}
+
 /// A single step from a keyframe animation.
 #[derive(Clone, Debug, MallocSizeOf)]
 pub struct KeyframesStep {

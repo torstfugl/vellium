@@ -1,17 +1,20 @@
 // SPDX-License-Identifier: MIT
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
 };
 
 use style::{
+    Atom,
     animation::{
         Animation, AnimationSetKey, AnimationState, DocumentAnimationSet, ElementAnimationSet,
         KeyframesIterationState, Transition,
     },
     dom::OpaqueNode,
     properties::{LonghandId, PropertyDeclarationId},
+    stylesheets::keyframes_rule::KeyframesAnimation,
+    stylist::Stylist,
     values::computed::{AnimationDirection, AnimationFillMode},
 };
 use vellium_types::{
@@ -20,7 +23,7 @@ use vellium_types::{
 };
 
 use crate::{Document, script_motion::Scripts};
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use style_traits::ToCss;
 
 #[derive(Default)]
@@ -35,6 +38,14 @@ pub(crate) struct Motion {
     pub ended: Vec<NodeId>,
     /// Those that are styled again without it.
     pub dropping: FxHashSet<NodeId>,
+    /// The `@keyframes` rules that the animations go by.
+    rules: RefCell<FxHashMap<Atom, KeyframesAnimation>>,
+    /// The style sheets that they are from.
+    rebuilds: Cell<usize>,
+    /// Whether the style sheets of shadow trees changed, which can have some too.
+    pub has_other_shadow_rules: Cell<bool>,
+    /// The elements with an animation that no rule gives keyframes.
+    pub missing: RefCell<FxHashSet<NodeId>>,
 }
 
 impl std::fmt::Debug for Motion {
@@ -47,6 +58,38 @@ impl std::fmt::Debug for Motion {
 }
 
 impl Document {
+    /// The elements whose animations have other keyframes since the style sheets
+    /// changed.
+    pub(crate) fn reanimated(&self, stylist: &Stylist) -> FxHashSet<NodeId> {
+        let in_shadow = self.motion.has_other_shadow_rules.take();
+        let rebuilds = stylist.num_rebuilds();
+        if self.motion.rebuilds.replace(rebuilds) == rebuilds && !in_shadow {
+            return FxHashSet::default();
+        }
+        let rules = stylist.keyframes_rules();
+        let rules = rules.map(|(name, rule)| (name.clone(), rule.clone()));
+        let rules = rules.collect::<FxHashMap<_, _>>();
+        let old = self.motion.rules.replace(rules);
+        let rules = self.motion.rules.borrow();
+        let changed = |name: &Atom| match (old.get(name), rules.get(name)) {
+            (Some(old), Some(new)) => !old.is_same_rule(new),
+            (None, None) => false,
+            _ => true,
+        };
+        if !in_shadow && !old.keys().chain(rules.keys()).any(changed) {
+            return FxHashSet::default();
+        }
+        let mut reanimated = self.motion.missing.take();
+        let owners = self.motion.owners.borrow();
+        for (key, set) in &*self.motion.sets.sets.read() {
+            let mut names = set.animations.iter().filter(|a| a.script.is_none());
+            if names.any(|animation| in_shadow || changed(&animation.name)) {
+                reanimated.extend(owners.get(&key.node.0));
+            }
+        }
+        reanimated
+    }
+
     pub fn set_animation_time(&mut self, seconds: f64) -> bool {
         if seconds <= self.motion.now {
             return false;

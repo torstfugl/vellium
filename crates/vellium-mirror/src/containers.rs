@@ -264,6 +264,7 @@ fn copy(set: &ElementAnimationSet) -> ElementAnimationSet {
         transitions: set.transitions.clone(),
         dirty: set.dirty,
         hides_element: set.hides_element,
+        inherited_from: set.inherited_from.clone(),
     }
 }
 

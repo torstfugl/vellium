@@ -18,6 +18,8 @@ use super::{BODY, Fixture, NodeId, VIEWPORT};
 struct Player<'a> {
     engine: StaticDocument<'a>,
     origin: Instant,
+    /// The last atom for a property name.
+    atom: u32,
 }
 
 impl Player<'_> {
@@ -64,6 +66,7 @@ impl Player<'_> {
 
     fn set_inline(&mut self, node: NodeId, property: &str, value: &str) {
         let strings = [property, value].map(|text| text.encode_utf16().collect::<Vec<_>>());
+        self.atom += 1;
         let record = |op, a, b, c| Record {
             op,
             flags: 0,
@@ -74,8 +77,8 @@ impl Player<'_> {
         self.engine
             .flush(DecodedBatch {
                 records: &[
-                    record(Opcode::DefineAtom, 1000, 0, 3),
-                    record(Opcode::SetStyle, node.raw(), 1000, 1),
+                    record(Opcode::DefineAtom, self.atom, 0, 3),
+                    record(Opcode::SetStyle, node.raw(), self.atom, 1),
                 ],
                 strings: &[&strings[0], &strings[1]],
                 staged_bytes: &[],
@@ -113,6 +116,7 @@ fn play(css: &str, check: impl FnOnce(&mut Player<'_>, NodeId)) {
     let mut player = Player {
         engine: StaticDocument::from_pack(&pack, url, send).unwrap(),
         origin: Instant::now(),
+        atom: 1000,
     };
     player.engine.set_time_origin(player.origin);
     let first = player.at(0);
@@ -314,5 +318,49 @@ fn an_effect_that_starts_with_a_style_change_keeps_transitions_out() {
         assert_eq!(player.style(500, node, "opacity"), "0.5");
         assert_eq!(player.running(500), json!([]));
         assert!(player.engine.take_animation_events().is_empty());
+    });
+}
+
+#[test]
+fn keyframes_build_on_the_style_and_on_the_animations_below() {
+    let css =
+        "#box { opacity: 0.8; animation: out 1s linear -0.5s paused, in 1s linear -0.5s paused }
+        @keyframes out { to { opacity: 0.4 } } @keyframes in { from { opacity: 0 } }
+        @keyframes wide { from { width: 10px } to { width: 30px } }";
+    play(css, |player, node| {
+        // Half way from 0 to what is half way from 0.8 to 0.4.
+        assert_eq!(player.style(0, node, "opacity"), "0.3");
+        player.set_inline(node, "opacity", "0.4");
+        assert_eq!(player.style(10, node, "opacity"), "0.2");
+        player.set_inline(
+            node,
+            "animation",
+            "out 1s linear -0.5s paused, wide 1s linear -0.5s paused",
+        );
+        assert_eq!(player.style(20, node, "opacity"), "0.4");
+        assert_eq!(player.style(20, node, "width"), "20px");
+        // Only the one that changed does.
+        player.set_inline(
+            node,
+            "animation",
+            "out 1s linear -0.5s paused, wide 1s linear -0.75s paused",
+        );
+        assert_eq!(player.style(30, node, "width"), "25px");
+    });
+}
+
+#[test]
+fn an_animation_that_is_over_is_listed_with_its_start() {
+    let css = "#box { animation: wide 100ms both }
+        @keyframes wide { from { width: 10px } to { width: 30px } }";
+    play(css, |player, node| {
+        for ms in [50, 200] {
+            player.style(ms, node, "width");
+            let running = player.running(ms);
+            assert_eq!(running[0]["hold"], Value::Null, "{running}");
+            assert_eq!(running[0]["start"], 0.0);
+            // As the style says, and not as `ease` where that says nothing.
+            assert_eq!(running[0]["keyframes"][0]["easing"], "ease");
+        }
     });
 }

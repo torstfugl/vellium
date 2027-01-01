@@ -62,20 +62,20 @@ impl PropertyAnimation {
     }
 
     /// The output of the timing function given the progress ration of this animation.
-    fn timing_function_output(&self, progress: f64) -> f64 {
+    fn timing_function_output(&self, progress: f64, side: BeforeFlag) -> f64 {
         let epsilon = 1. / (200. * self.duration);
+        self.timing_function
+            .calculate_output(progress, side, epsilon)
+    }
+
+    /// Update the given animation at a given point of progress.
+    fn calculate_value(&self, progress: f64) -> AnimationValue {
         // FIXME: Need to set the before flag correctly.
         // In order to get the before flag, we have to know the current animation phase
         // and whether the iteration is reversed. For now, we skip this calculation
         // by treating as if the flag is unset at all times.
         // https://drafts.csswg.org/css-easing/#step-timing-function-algo
-        self.timing_function
-            .calculate_output(progress, BeforeFlag::Unset, epsilon)
-    }
-
-    /// Update the given animation at a given point of progress.
-    fn calculate_value(&self, progress: f64) -> AnimationValue {
-        self.interpolate(self.timing_function_output(progress))
+        self.interpolate(self.timing_function_output(progress, BeforeFlag::Unset))
     }
 
     fn interpolate(&self, progress: f64) -> AnimationValue {
@@ -168,7 +168,7 @@ impl IntermediateComputedKeyframe {
         let mut intermediate_steps: Vec<Self> = Vec::with_capacity(animation.steps.len());
         let mut current_step = IntermediateComputedKeyframe::new(0.);
         for step in animation.steps.iter() {
-            let start_percentage = step.start_offset.percentage.0 as f64;
+            let start_percentage = exact_offset(step);
             if start_percentage != current_step.start_percentage {
                 let new_step = IntermediateComputedKeyframe::new(start_percentage);
                 intermediate_steps.push(std::mem::replace(&mut current_step, new_step));
@@ -279,10 +279,57 @@ struct PropertyDeclarationOffsets {
     following_declaration: usize,
 }
 
+/// The value of a property at a keyframe.
+#[derive(Clone, Debug, MallocSizeOf)]
+struct KeyframeValue {
+    /// The value over that of the style.
+    value: AnimationValue,
+    /// How it comes about, if it is not the same whatever is under it.
+    over: Option<Box<KeyframeValueOver>>,
+}
+
+#[derive(Clone, Debug, MallocSizeOf)]
+enum KeyframeValueOver {
+    /// No keyframe sets a value there, so what is under it shows.
+    Neutral,
+    /// The keyframe adds this to what is under it.
+    Composite(AnimationValue, AnimationComposition),
+}
+
+impl KeyframeValue {
+    fn neutral(base: &AnimationValue) -> Self {
+        Self {
+            value: base.clone(),
+            over: Some(Box::new(KeyframeValueOver::Neutral)),
+        }
+    }
+
+    fn new(base: &AnimationValue, value: AnimationValue, composition: AnimationComposition) -> Self {
+        if composition == AnimationComposition::Replace {
+            return Self { value, over: None };
+        }
+        Self {
+            value: composite_animation_value(base, value.clone(), composition),
+            over: Some(Box::new(KeyframeValueOver::Composite(value, composition))),
+        }
+    }
+
+    /// The value over that of the animations before this one, if they have one.
+    fn above(&self, under: Option<&AnimationValue>) -> AnimationValue {
+        match (under, self.over.as_deref()) {
+            (Some(under), Some(KeyframeValueOver::Neutral)) => under.clone(),
+            (Some(under), Some(KeyframeValueOver::Composite(value, composition))) => {
+                composite_animation_value(under, value.clone(), *composition)
+            },
+            _ => self.value.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, MallocSizeOf)]
 enum AnimationValueOrReference {
     /// This keyframe declares the property with the given value.
-    AnimationValue(AnimationValue),
+    AnimationValue(KeyframeValue),
     /// This keyframe does not declare the property.
     NotDefinedHere(PropertyDeclarationOffsets),
 }
@@ -353,7 +400,7 @@ struct KeyframeDataForProperty<'a> {
     /// at what point in an animation iteration this step is.
     start_percentage: f64,
 
-    value: &'a AnimationValue,
+    value: &'a KeyframeValue,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -473,7 +520,7 @@ impl ComputedKeyframe {
                                 &step_style,
                             )
                             .unwrap();
-                            let animation_value = composite_animation_value(
+                            let animation_value = KeyframeValue::new(
                                 &animation_values_from_style[property_index],
                                 animation_value,
                                 composition,
@@ -488,7 +535,7 @@ impl ComputedKeyframe {
                         // > of the properties being animated.
                         if step_index == 0 || remaining_steps.as_slice().is_empty() {
                             return AnimationValueOrReference::AnimationValue(
-                                animation_values_from_style[property_index].clone(),
+                                KeyframeValue::neutral(&animation_values_from_style[property_index]),
                             );
                         }
 
@@ -611,6 +658,12 @@ pub struct Animation {
     pub script_timing: Option<ScriptTiming>,
 }
 
+/// The percentage of a step as it was written. In single precision, 40% is
+/// a little more, and half of it would be before the second of two steps.
+fn exact_offset(step: &KeyframesStep) -> f64 {
+    (f64::from(step.start_offset.percentage.0) * 1e7).round() / 1e7
+}
+
 impl Animation {
     /// Take the timing script gave this animation.
     pub fn set_script_timing(&mut self, timing: ScriptTiming, now: f64) {
@@ -625,20 +678,40 @@ impl Animation {
 
     /// Whether a keyframe of this animation sets the property.
     pub fn animates(&self, property: PropertyDeclarationId) -> bool {
-        self.computed_steps.first().is_some_and(|step| {
+        self.computed_steps.iter().any(|step| {
             step.values.iter().any(|value| {
-                matches!(value, AnimationValueOrReference::AnimationValue(value) if value.id() == property)
+                matches!(value, AnimationValueOrReference::AnimationValue(value) if value.value.id() == property)
             })
         })
     }
 
+    /// Whether some keyframe shows or adds to what the style sets, other than
+    /// for custom properties.
+    fn builds_on_style(&self) -> bool {
+        let values = self.computed_steps.iter().flat_map(|step| &step.values);
+        self.state != AnimationState::Canceled
+            && values.into_iter().any(|value| {
+                matches!(value, AnimationValueOrReference::AnimationValue(KeyframeValue {
+                    value,
+                    over: Some(_),
+                }) if !matches!(value, AnimationValue::Custom(_)))
+            })
+    }
+
     /// Fill in an `AnimationValueMap` with the values at a transformed progress,
     /// which an easing may take outside of [0, 1].
-    fn sample(&self, progress: f64, map: &mut AnimationValueMap) {
+    fn sample(&self, progress: f64, side: BeforeFlag, map: &mut AnimationValueMap) {
         let upper = self
             .computed_steps
             .partition_point(|step| step.start_percentage <= progress)
             .clamp(1, self.computed_steps.len() - 1);
+        // How exact the easing has to be. One without a length is at an end.
+        let duration = match &self.script_timing {
+            Some(timing) if timing.duration > 0. => timing.duration,
+            Some(_) => 100.,
+            None => self.duration,
+        }
+        .max(0.001);
         for property_index in 0..self.number_of_animating_properties {
             let (Some(previous), Some(next)) = (
                 self.next_relevant_keyframe_for_property_in_direction(
@@ -655,14 +728,32 @@ impl Animation {
                 continue;
             };
             let distance = next.start_percentage - previous.start_percentage;
+            // As in Chromium, an end that meets the start of the last part of the
+            // keyframes, which goes on past it, takes the last value.
+            let meets_last = progress == 1.
+                && previous.start_percentage == 1.
+                && self
+                    .next_relevant_keyframe_for_property_in_direction(
+                        property_index,
+                        self.computed_steps.len() - 1,
+                        Direction::Backward,
+                    )
+                    .is_some_and(|last| last.start_percentage == next.start_percentage);
+            let under = map.get(&next.value.value.id().to_owned());
+            if distance <= 0. || meets_last {
+                // Past the last one, or before the first one.
+                let value = next.value.above(under);
+                map.insert(value.id().to_owned(), value);
+                continue;
+            }
             let animation = PropertyAnimation {
-                from: previous.value.clone(),
-                to: next.value.clone(),
+                from: previous.value.above(under),
+                to: next.value.above(under),
                 timing_function: previous.timing_function.clone(),
-                duration: distance * self.duration.max(0.001),
+                duration: distance * duration,
             };
-            let value =
-                animation.calculate_value((progress - previous.start_percentage) / distance);
+            let part = (progress - previous.start_percentage) / distance;
+            let value = animation.interpolate(animation.timing_function_output(part, side));
             map.insert(value.id().to_owned(), value);
         }
     }
@@ -793,6 +884,28 @@ impl Animation {
         progress >= self.current_iteration_end_progress()
     }
 
+    /// Takes an animation that was over to where the style now has it, which can be before its
+    /// end again.
+    fn start_again(&mut self, start: f64, now: f64) {
+        self.started_at = start;
+        if start > now {
+            self.is_new = true;
+            return;
+        }
+        self.state = AnimationState::Running;
+        self.iterate_by((now - start) / self.duration);
+        self.ended = self.has_ended(now);
+        self.is_new = !self.ended;
+        if self.ended {
+            self.state = match self.fill_mode {
+                AnimationFillMode::Forwards | AnimationFillMode::Both => {
+                    AnimationState::Paused(self.current_iteration_end_progress())
+                },
+                _ => AnimationState::Finished,
+            };
+        }
+    }
+
     /// Updates the appropiate state from other animation.
     ///
     /// This happens when an animation is re-submitted to layout, presumably
@@ -817,7 +930,11 @@ impl Animation {
         let old_direction = self.current_direction;
         let old_state = self.state.clone();
         let old_iteration_state = self.iteration_state.clone();
-        let fills = self.ended
+        let was_ended = self.ended;
+        let (KeyframesIterationState::Finite(current, _) | KeyframesIterationState::Infinite(current)) =
+            old_iteration_state;
+        let begins = old_started_at - current * old_duration - old_delay;
+        let fills = was_ended
             && matches!(
                 other.fill_mode,
                 AnimationFillMode::Forwards | AnimationFillMode::Both
@@ -845,6 +962,10 @@ impl Animation {
             self.started_at = old_started_at;
             self.state = Paused(self.current_iteration_end_progress());
             self.ended = true;
+            return;
+        }
+        if was_ended && self.state == Pending {
+            self.start_again(begins + self.delay, now);
             return;
         }
         self.current_direction = old_direction;
@@ -944,10 +1065,10 @@ impl Animation {
         }
 
         if let Some(timing) = &self.script_timing {
-            if let Some(progress) = timing.progress(now)
+            if let Some((progress, side)) = timing.progress_and_side(now)
                 && self.state != AnimationState::Canceled
             {
-                self.sample(progress, map);
+                self.sample(progress, side, map);
             }
             return;
         }
@@ -1050,10 +1171,9 @@ impl Animation {
                 Direction::Forward.relative_to_animation_direction(reversed),
             ) else {
                 // This property has finished animating, just use the previous data
-                map.insert(
-                    previous_keyframe.value.id().to_owned(),
-                    previous_keyframe.value.clone(),
-                );
+                let id = previous_keyframe.value.value.id().to_owned();
+                let value = previous_keyframe.value.above(map.get(&id));
+                map.insert(id, value);
                 continue;
             };
 
@@ -1068,9 +1188,10 @@ impl Animation {
             let progress_between_keyframes = (total_progress
                 - direction_aware_prev_keyframe_start_percentage)
                 / percentage_between_keyframes;
+            let under = map.get(&next_keyframe.value.value.id().to_owned());
             let animation = PropertyAnimation {
-                from: previous_keyframe.value.clone(),
-                to: next_keyframe.value.clone(),
+                from: previous_keyframe.value.above(under),
+                to: next_keyframe.value.above(under),
                 timing_function: previous_keyframe.timing_function.clone(),
                 duration: duration_between_keyframes,
             };
@@ -1198,7 +1319,7 @@ impl Transition {
                     / (replaced_transition.property_animation.duration))
                     .min(1.0)
                     .max(0.0);
-                replaced_animation.timing_function_output(transition_progress)
+                replaced_animation.timing_function_output(transition_progress, BeforeFlag::Unset)
             },
         };
         let old_reversing_shortening_factor = replaced_transition.reversing_shortening_factor;
@@ -1299,9 +1420,36 @@ pub struct ElementAnimationSet {
     /// Whether a `display: none` of the element comes from its animations and transitions,
     /// which go on then.
     pub hides_element: bool,
+
+    /// The style that the keyframes inherited from, if any takes values from the
+    /// element's own.
+    #[ignore_malloc_size_of = "Arc"]
+    pub inherited_from: Option<Arc<ComputedValues>>,
 }
 
 impl ElementAnimationSet {
+    /// Whether keyframes take values from the style, other than for custom
+    /// properties, so that they change with it.
+    pub fn builds_on_style(&self) -> bool {
+        self.animations.iter().any(Animation::builds_on_style)
+    }
+
+    /// Whether the keyframes would inherit other values from this style.
+    pub fn inherits_otherwise(&self, parent: &Arc<ComputedValues>) -> bool {
+        let Some(old) = self.inherited_from.as_ref().filter(|old| !Arc::ptr_eq(old, parent)) else {
+            return false;
+        };
+        let value = |id, style| AnimationValue::from_computed_values(id, style);
+        self.animations.iter().any(|animation| {
+            animation.builds_on_style()
+                && animation.properties_changed.iter().any(|property| {
+                    let property = property.to_physical(old.writing_mode);
+                    let inherited = property.as_longhand().is_some_and(LonghandId::inherited);
+                    inherited && value(property, old) != value(property, parent)
+                })
+        })
+    }
+
     /// Cancel all animations in this `ElementAnimationSet`. This is typically called
     /// when the element has been removed from the DOM.
     pub fn cancel_all_animations(&mut self) {
@@ -1403,6 +1551,7 @@ impl ElementAnimationSet {
         context: &SharedStyleContext,
         key: &AnimationSetKey,
         new_style: &Arc<ComputedValues>,
+        has_new_base: bool,
         resolver: &mut StyleResolverForElement<E>,
     ) where
         E: TElement,
@@ -1415,17 +1564,19 @@ impl ElementAnimationSet {
         }
 
         maybe_start_animations(element, &context, &new_style, self, resolver);
-        self.start_script_animations(element, context, key, new_style, resolver);
+        self.start_script_animations(element, context, key, new_style, has_new_base, resolver);
     }
 
     /// Compute the keyframes of the effects script added or changed since this
-    /// element was last styled. They apply over its CSS animations.
+    /// element was last styled, and with `has_new_base` those that build on what
+    /// the style sets. They apply over its CSS animations.
     fn start_script_animations<E>(
         &mut self,
         element: E,
         context: &SharedStyleContext,
         key: &AnimationSetKey,
         new_style: &Arc<ComputedValues>,
+        has_new_base: bool,
         resolver: &mut StyleResolverForElement<E>,
     ) where
         E: TElement,
@@ -1436,7 +1587,11 @@ impl ElementAnimationSet {
                 .animations
                 .iter()
                 .position(|animation| animation.script.is_some_and(|key| key.id == effect.key.id));
-            if existing.is_some_and(|index| self.animations[index].script == Some(effect.key)) {
+            if existing.is_some_and(|index| {
+                let existing = &self.animations[index];
+                existing.script == Some(effect.key)
+                    && !(has_new_base && existing.builds_on_style())
+            }) {
                 continue;
             }
             let (computed_steps, number_of_animating_properties) = compute_steps(
@@ -1476,8 +1631,20 @@ impl ElementAnimationSet {
             }
             self.dirty = true;
         }
-        self.animations
-            .sort_by_key(|animation| animation.script.map(|key| key.id));
+        // Those of the style go in the order of their names.
+        let ui = new_style.get_ui();
+        let names: Vec<_> = ui.animation_name_iter().collect();
+        self.animations.sort_by_key(|animation| {
+            let place = || {
+                names
+                    .iter()
+                    .position(|name| name.as_atom() == Some(&animation.name))
+            };
+            match animation.script {
+                Some(key) => (true, key.id as usize),
+                None => (false, place().unwrap_or(usize::MAX)),
+            }
+        });
     }
 
     /// Update our transitions given a new style, canceling or starting new animations
@@ -2056,7 +2223,8 @@ pub fn start_transitions_if_applicable(
     properties_that_transition
 }
 
-/// Compute the keyframes of an animation against an element's style, with the
+/// Compute the keyframes of an animation against an element's style, also as
+/// they are before those in ranges have a place, if there are any, with the
 /// number of properties they animate.
 fn compute_steps<E>(
     element: E,
@@ -2066,7 +2234,10 @@ fn compute_steps<E>(
     timing_function: TimingFunction,
     composition: AnimationComposition,
     resolver: &mut StyleResolverForElement<E>,
-) -> (Box<[ComputedKeyframe]>, usize)
+) -> (
+    Box<[ComputedKeyframe]>,
+    usize,
+)
 where
     E: TElement,
 {
@@ -2111,7 +2282,7 @@ pub fn maybe_start_animations<E>(
         return;
     }
     let style = new_style.get_ui();
-    for (i, name) in style.animation_name_iter().enumerate() {
+    'names: for (i, name) in style.animation_name_iter().enumerate() {
         let name = match name.as_atom() {
             Some(atom) => atom,
             None => continue,
@@ -2124,6 +2295,15 @@ pub fn maybe_start_animations<E>(
         }
 
         let Some(keyframe_animation) = context.stylist.lookup_keyframes(name, element) else {
+            element.note_missing_keyframes();
+            let animations = animation_state.animations.iter_mut();
+            // The rule can have been there before.
+            for animation in animations.filter(|a| a.script.is_none() && a.name == *name) {
+                if animation.state != AnimationState::Canceled {
+                    animation.state = AnimationState::Canceled;
+                    animation_state.dirty = true;
+                }
+            }
             continue;
         };
 
@@ -2204,7 +2384,7 @@ pub fn maybe_start_animations<E>(
             if new_animation.name == existing_animation.name {
                 existing_animation
                     .update_from_other(&new_animation, context.current_time_for_animations);
-                return;
+                continue 'names;
             }
         }
 

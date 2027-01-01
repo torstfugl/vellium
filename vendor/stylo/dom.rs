@@ -972,6 +972,9 @@ pub trait TElement:
         false
     }
 
+    /// Notes that an animation of the style has no keyframes, which a rule can give it later.
+    fn note_missing_keyframes(&self) {}
+
     /// The styles to start transitions from where they are not the last ones, since an earlier
     /// traversal of the same update went by another size of a container.
     fn before_change_styles(&self) -> Option<ElementStyles> {

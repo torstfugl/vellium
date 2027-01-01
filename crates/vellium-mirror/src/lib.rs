@@ -1038,6 +1038,7 @@ impl Document {
         scoped_slots: Vec<NodeId>,
     ) {
         self.shadow_styles = styles;
+        self.motion.has_other_shadow_rules.set(true);
         self.scoped_slots = scoped_slots;
         self.queried.get_mut().clear();
     }

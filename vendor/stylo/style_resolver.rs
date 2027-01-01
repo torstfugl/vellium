@@ -391,6 +391,25 @@ where
         });
     }
 
+    /// Cascades the pseudo-elements that have the rules again, once the element has another style
+    /// to inherit from.
+    #[cfg(feature = "servo")]
+    pub fn cascade_pseudos_again(&mut self, styles: &mut ResolvedElementStyles) {
+        for index in 0..styles.pseudos.as_array().len() {
+            let Some(style) = styles.pseudos.as_array()[index].clone() else {
+                continue;
+            };
+            let pseudo = PseudoElement::from_eager_index(index);
+            let inputs = CascadeInputs::new_from_style(&style);
+            let style = self.cascade_style_and_visited_for_pseudo_with_default_parents(
+                inputs,
+                &pseudo,
+                &styles.primary,
+            );
+            styles.pseudos.set(&pseudo, style.0);
+        }
+    }
+
     /// Resolve an element's styles with the default inheritance parent/layout
     /// parents.
     pub fn resolve_style_with_default_parents(&mut self) -> ResolvedElementStyles {

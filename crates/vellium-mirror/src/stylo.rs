@@ -1195,9 +1195,9 @@ impl<'a> TElement for NodeRef<'a> {
             .insert(TNode::opaque(self).0, self.0.id);
     }
     fn has_animations(&self, context: &SharedStyleContext<'_>) -> bool {
-        context.animations.has_active_animations_or_transitions(
-            &AnimationSetKey::new_for_non_pseudo(TNode::opaque(self)),
-        )
+        // Another element must not share the style that those of its `::before`
+        // give it either.
+        context.animations.knows(TNode::opaque(self))
     }
     fn has_css_animations(
         &self,
@@ -1344,6 +1344,10 @@ impl<'a> TElement for NodeRef<'a> {
             .reanimated
             .borrow()
             .contains(&self.0.id)
+    }
+
+    fn note_missing_keyframes(&self) {
+        self.doc().motion.missing.borrow_mut().insert(self.0.id);
     }
 
     fn drops_ended_transitions(&self) -> bool {
@@ -2228,6 +2232,12 @@ impl Document {
                 ua_or_user: &guard,
             };
             let sheet_changes = stylist.flush(&guards);
+            for id in self.reanimated(stylist) {
+                if let Some(node) = self.node(id).filter(|node| node.has_data.get()) {
+                    NodeRef(node).add_hint(RestyleHint::RESTYLE_SELF);
+                    self.containers.reanimated.borrow_mut().insert(id);
+                }
+            }
             let edited =
                 !(self.snapshots.is_empty() && structural_edits.is_empty() && relocated.is_empty());
             for &root in self.scoped_slots.iter().filter(|_| edited) {

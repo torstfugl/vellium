@@ -644,6 +644,8 @@ trait PrivateMatchMethods: TElement {
                 // A transition of `display` shows what the rules hide.
                 if hidden && !new_resolved_styles.primary_style().get_display().is_none() {
                     resolver.resolve_shown_pseudos(new_resolved_styles);
+                } else {
+                    resolver.cascade_pseudos_again(new_resolved_styles);
                 }
             }
         }
@@ -754,6 +756,39 @@ trait PrivateMatchMethods: TElement {
             .set(&pseudo_element, new_style.0);
     }
 
+    /// Whether a style differs apart from its animations, as far as keyframes
+    /// that take values from it can tell.
+    #[cfg(feature = "servo")]
+    fn gives_another_base(
+        context: &SharedStyleContext,
+        key: &crate::animation::AnimationSetKey,
+        parent: Option<&Arc<ComputedValues>>,
+        old: &ComputedValues,
+        new: &ComputedValues,
+    ) -> bool {
+        let sets = context.animations.sets.read();
+        let Some(set) = sets.get(key).filter(|set| set.builds_on_style()) else {
+            return false;
+        };
+        if parent.is_some_and(|parent| set.inherits_otherwise(parent)) {
+            return true;
+        }
+        let same_rules = || {
+            let [old, new] = [old, new].map(|style| {
+                // The rules of animations mostly come last.
+                let rules = style.rules();
+                match rules.self_and_ancestors().find(|node| !node.cascade_level().is_animation()) {
+                    Some(node) if node != rules => node.clone(),
+                    _ => context.stylist.rule_tree().remove_animation_rules(rules),
+                }
+            });
+            old == new
+        };
+        old.custom_properties() != new.custom_properties()
+            || old.get_font().font_size != new.get_font().font_size
+            || !same_rules()
+    }
+
     #[cfg(feature = "servo")]
     fn process_animations_for_style(
         &self,
@@ -781,6 +816,19 @@ trait PrivateMatchMethods: TElement {
             pseudo_element,
         ) || context.shared.animations.has_new_script_effects(&key)
             || self.keyframes_changed();
+        let has_animations = ui.specifies_animations()
+            || context.shared.animations.sets.read().contains_key(&key);
+        let parent = match pseudo {
+            _ if !has_animations => None,
+            Some((_, primary)) => Some(primary.style.0.clone()),
+            None => self
+                .inheritance_parent()
+                .and_then(|parent| Some(parent.borrow_data()?.styles.get_primary()?.clone())),
+        };
+        let has_new_base = old_values.is_some_and(|old| {
+            Self::gives_another_base(context.shared, &key, parent.as_ref(), old, new_values)
+        });
+        let needs_animations_update = needs_animations_update || has_new_base;
 
         let starting_style = self.starting_style(context, old_values, new_values, pseudo);
         let before_change_style = starting_style.as_ref().or(old_values);
@@ -833,8 +881,11 @@ trait PrivateMatchMethods: TElement {
                 &shared_context,
                 &key,
                 &base_style,
+                has_new_base,
                 &mut resolver,
             );
+
+            animation_set.inherited_from = parent.filter(|_| animation_set.builds_on_style());
 
             // The style was cascaded before these animations existed. A property
             // that one of them now holds must not look changed to transitions.
@@ -877,8 +928,10 @@ trait PrivateMatchMethods: TElement {
             .style_without_animations(new_values, pseudo)
             .get_display()
             .is_none();
-        // The keyframes do not show an element that the rules hide.
-        if animates_display && !animation_set.hides_element {
+        // The keyframes do not show an element that the rules hide, which has no
+        // animations.
+        let hidden = new_values.get_display().is_none();
+        if (animates_display || hidden) && !animation_set.hides_element {
             for animation in &mut animation_set.animations {
                 if animation.script.is_none() {
                     animation.state = AnimationState::Canceled;

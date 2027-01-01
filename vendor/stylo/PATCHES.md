@@ -499,3 +499,24 @@ its children follow from that.
 
 Upstream candidate. In `values/specified/border.rs`, a border or outline thinner than
 an app unit is a device pixel wide, as any other below a pixel, and not gone.
+
+## Let keyframes build on what is under them in Servo builds
+
+In `servo/animation.rs`, a keyframe that says nothing of a property or adds to it
+held the value that the style had when the animation started. `KeyframeValue::over`
+now keeps how it comes about, and the animations of an element are applied one over
+the other in the order of their names. `matching.rs` computes the keyframes again
+when the rules, the custom properties or the font size of the element change, or a
+value that it inherits (`ElementAnimationSet::inherited_from`). An animation that
+is added beside another one, or changed beside it, no longer waits for that to end.
+
+An element with `display: none` loses its animations at once and not a traversal
+later. When an animation starts or goes, `StyleResolverForElement::cascade_pseudos_again`
+has `::before` and the others inherit from the style that the element has then.
+
+## Follow `@keyframes` rules in Servo builds
+
+`Stylist::keyframes_rules` in `stylist.rs` and `KeyframesAnimation::is_same_rule` in
+`stylesheets/keyframes_rule.rs` let the embedding find the animations whose rule
+changed. `TElement::note_missing_keyframes` in `dom.rs` names the elements with an
+animation that no rule gives keyframes, which stops if it ran.

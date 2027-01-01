@@ -75,6 +75,11 @@ impl ScriptTiming {
     /// The transformed progress at the given timeline time, or `None` when the
     /// effect is not in effect.
     pub fn progress(&self, now: f64) -> Option<f64> {
+        self.progress_and_side(now).map(|(progress, _)| progress)
+    }
+
+    /// The progress, and whether a step at that place has yet to come.
+    pub fn progress_and_side(&self, now: f64) -> Option<(f64, BeforeFlag)> {
         // Sums of parts of a scroll timeline can miss the end by a rounding error.
         let snap = |value: f64, to: f64| if (value - to).abs() < 1e-9 { to } else { value };
         let active_duration = self.active_duration();
@@ -131,7 +136,7 @@ impl ScriptTiming {
         } else {
             1. / (200. * self.duration.max(0.001))
         };
-        Some(self.easing.calculate_output(directed, flag, epsilon))
+        Some((self.easing.calculate_output(directed, flag, epsilon), flag))
     }
 }
 

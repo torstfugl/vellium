@@ -79,8 +79,8 @@ export function inCounted(html, use, size = { width: 640, height: 480 }) {
 }
 
 /** What the page puts in `window.result` in the end. */
-export async function result(driver) {
-  const deadline = Date.now() + 15_000;
+export async function result(driver, seconds = 15) {
+  const deadline = Date.now() + seconds * 1000;
   while (!(await driver.eval("window.result !== undefined"))) {
     assert.ok(Date.now() < deadline, "the page has no result");
     await new Promise((resolve) => setTimeout(resolve, 50));

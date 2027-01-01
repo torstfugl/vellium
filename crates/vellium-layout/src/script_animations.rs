@@ -259,7 +259,18 @@ pub(crate) fn running(document: &Document, cascade: &Cascade<'_>) -> String {
             CssEffect::Transition(transition) => describe_transition(transition),
             CssEffect::Animation(animation) => {
                 let rule = cascade.keyframes(document, target, &animation.name);
-                describe_animation(animation, rule.as_ref(), &guard)
+                let css = match pseudo {
+                    Some(pseudo) => document.pseudo_style(target, pseudo),
+                    None => document.computed_style(target),
+                };
+                let easing = css.and_then(|css| {
+                    let ui = css.get_ui();
+                    let mut names = ui.animation_name_iter();
+                    let index = names.position(|name| name.as_atom() == Some(&animation.name))?;
+                    Some(ui.animation_timing_function_mod(index).to_css_string())
+                });
+                let easing = easing.as_deref().unwrap_or("ease");
+                describe_animation(animation, rule.as_ref(), easing, &guard)
             }
         };
         let transition = matches!(effect, CssEffect::Transition(_));
@@ -329,11 +340,13 @@ fn describe_transition(transition: &Transition) -> Description {
 fn describe_animation(
     animation: &Animation,
     rule: Option<&KeyframesAnimation>,
+    own_easing: &str,
     guard: &SharedRwLockReadGuard<'_>,
 ) -> Description {
     let (current, count) = vellium_mirror::iteration(animation);
     let start = match animation.state {
-        AnimationState::Paused(progress) => Err(milliseconds(
+        // One that is over stays where its end was, and is not paused.
+        AnimationState::Paused(progress) if !animation.ended => Err(milliseconds(
             (current + progress) * animation.duration + animation.delay,
         )),
         _ => Ok(milliseconds(
@@ -347,7 +360,7 @@ fn describe_animation(
         };
         let easing = step
             .get_animation_timing_function(guard)
-            .map_or_else(|| "ease".to_owned(), |easing| easing.to_css_string());
+            .map_or_else(|| own_easing.to_owned(), |easing| easing.to_css_string());
         let mut frame = json!({ "offset": step.start_offset.percentage.0, "easing": easing });
         for declaration in block.read_with(guard).normal_declaration_iter() {
             let name = declaration.id().to_css_string();

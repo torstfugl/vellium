@@ -1948,6 +1948,15 @@ impl Stylist {
         self.lookup_element_dependent_at_rule(element, |data| data.animations.get(name))
     }
 
+    /// The `@keyframes` rules of the document that apply, by their names.
+    #[cfg(feature = "servo")]
+    pub fn keyframes_rules(&self) -> impl Iterator<Item = (&Atom, &KeyframesAnimation)> {
+        self.cascade_data.iter_origins_rev().flat_map(|(data, _)| {
+            let rules = data.animations.0.iter();
+            rules.filter_map(|(name, all)| Some((name, &all.last()?.0)))
+        })
+    }
+
     /// Returns the last @view-transition rule
     /// <https://drafts.csswg.org/css-view-transitions-2/#resolve-view-transition-rule>
     #[inline]

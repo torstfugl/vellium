@@ -51,6 +51,8 @@ let makeRenderer: () => Renderer | undefined = () => undefined;
 export function setRenderer(make: () => Renderer): void { makeRenderer = make; }
 
 export let advance: (animation: Animation) => void;
+/** Puts it where the engine has it: started on the clock, or held at a time. */
+export let place: (animation: Animation, start: number | null, hold: number | null) => void;
 /** The order animations apply in, oldest first. */
 export let orderOf: (animation: Animation) => number;
 /** Drops filling animations that newer ones cover, so that they do not pile up on an element. */
@@ -88,6 +90,7 @@ export class Animation extends EventTarget {
 
   static {
     advance = animation => animation.#advance();
+    place = (animation, start, hold) => animation.#placeAt(start, hold);
     orderOf = animation => animation.#order;
     replaceCovered = target => Animation.#replaceCovered(target);
   }
@@ -224,6 +227,14 @@ export class Animation extends EventTarget {
     else if (this.#rate !== 0) this.#hold = null;
     this.#settlePending();
     this.#update(true);
+  }
+
+  #placeAt(start: number | null, hold: number | null): void {
+    this.#start = start;
+    this.#hold = hold;
+    this.#previous = null;
+    this.#settlePending();
+    this.#update(false);
   }
 
   get playbackRate(): number { return this.#rate; }
