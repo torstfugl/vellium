@@ -486,7 +486,29 @@ impl Candidate {
         ) && fits(rect.top, rect.bottom, port.height, node.gutter.bottom)
     }
 
+    /// Makes room for the scrollbars. Those that the box is too small for have their
+    /// full size when its content is measured, as it has no size then.
     fn apply(&self, tree: &mut BoxTree<'_>, edges: Edges<f32>) {
+        let whole = |edge: f32, size: f32| if edge > 0.0 { edge.max(size) } else { 0.0 };
+        let all = Edges {
+            left: whole(edges.left, self.vertical),
+            right: whole(edges.right, self.vertical),
+            bottom: whole(edges.bottom, self.horizontal),
+            top: 0.0,
+        };
+        let has_css = tree[self.id].css.is_some();
+        let measured = (has_css && all != edges).then(|| {
+            let style = Rc::clone(&tree[self.id].style);
+            self.reserve(tree, all);
+            std::mem::replace(&mut tree[self.id].style, style)
+        });
+        if measured.is_some() || tree[self.id].measured_style.is_some() {
+            tree[self.id].measured_style = measured;
+        }
+        self.reserve(tree, edges);
+    }
+
+    fn reserve(&self, tree: &mut BoxTree<'_>, edges: Edges<f32>) {
         let row_flex_item = tree[self.id].parent.is_some_and(|parent| {
             matches!(
                 tree[parent].style.flex_direction,
@@ -580,6 +602,25 @@ fn use_overflow(node: &mut BoxNode, axes: [Overflow; 2]) {
     Rc::make_mut(&mut node.style).overflow = taffy::Point { x, y };
 }
 
+/// The box of the body, which is among the lines of the root element if it is out of
+/// the flow beside text.
+fn body_in(tree: &BoxTree<'_>, element: Id, document: &Document) -> Option<Id> {
+    let is_body = |&id: &Id| {
+        let node = &tree[id];
+        !node.anonymous && document.html_element(node.owner) == Some("body")
+    };
+    let children = &tree[element].children;
+    children.iter().copied().find(is_body).or_else(|| {
+        let apart = children
+            .iter()
+            .filter(|&&child| tree[child].anonymous || tree[child].kind == FragmentKind::Line);
+        apart
+            .flat_map(|&child| &tree[child].children)
+            .copied()
+            .find(is_body)
+    })
+}
+
 /// CSS Overflow propagates one element's overflow to the viewport. Keep
 /// computed styles on both elements available for CSSOM and pseudo matching.
 fn viewport_style(
@@ -594,13 +635,7 @@ fn viewport_style(
     let element = *tree[root].children.first()?;
     let css = tree[element].css.clone()?;
     let body = (document.html_element(tree[element].owner) == Some("html"))
-        .then(|| {
-            tree[element]
-                .children
-                .iter()
-                .copied()
-                .find(|&id| document.html_element(tree[id].owner) == Some("body"))
-        })
+        .then(|| body_in(tree, element, document))
         .flatten();
     let uncontained = |id: Id| {
         tree[id]
@@ -793,11 +828,7 @@ pub(crate) fn layout(
     let mut kept_scrollers = Vec::new();
     if restyles_viewport && !full {
         let element = tree[root].children.first().copied();
-        let inside = element.map(|element| tree[element].children.clone());
-        let body = inside
-            .into_iter()
-            .flatten()
-            .find(|&id| document.html_element(tree[id].owner) == Some("body"));
+        let body = element.and_then(|element| body_in(tree, element, document));
         let new: FxHashSet<Id> = fresh.iter().copied().collect();
         for id in [Some(root), element, body].into_iter().flatten() {
             if new.contains(&id) {

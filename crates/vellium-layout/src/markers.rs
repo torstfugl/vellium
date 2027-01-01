@@ -373,30 +373,45 @@ impl BoxTree<'_> {
     pub fn compute_marked(
         &mut self,
         id: Id,
-        input: LayoutInput,
+        mut input: LayoutInput,
         mut block: Option<&mut BlockContext<'_>>,
     ) -> LayoutOutput {
+        // As in Chromium the marker counts beside blocks, though not beside text.
+        if input.known_dimensions.width.is_none()
+            && self[id].style.size.width.is_auto()
+            && !self.is_lines(id)
+        {
+            let question = LayoutInput {
+                run_mode: RunMode::ComputeSize,
+                axis: RequestedAxis::Horizontal,
+                ..input
+            };
+            let marker = self.measure_marker(id).size.width;
+            let node = &self[id].style;
+            let resolve = |handle, basis| self.calcs.resolve(handle, basis);
+            let basis = input.parent_size.width;
+            let edges = node.padding.resolve_or_zero(basis, resolve)
+                + node.border.resolve_or_zero(basis, resolve);
+            let outside = match node.box_sizing {
+                BoxSizing::BorderBox => 0.0,
+                BoxSizing::ContentBox => edges.horizontal_axis_sum(),
+            };
+            let max: Option<f32> = node.max_size.width.maybe_resolve(basis, resolve);
+            let max = max.map_or(f32::INFINITY, |max| max + outside);
+            let least = (marker + edges.horizontal_axis_sum()).min(max);
+            let mut output = self.compute_box(id, question, block.as_deref_mut());
+            let is_wider = output.size.width < least;
+            output.size.width = output.size.width.max(least);
+            if input.run_mode == RunMode::ComputeSize && input.axis == RequestedAxis::Horizontal {
+                return output;
+            }
+            if is_wider {
+                input.known_dimensions.width = Some(least);
+            }
+        }
         if input.run_mode == RunMode::ComputeSize {
             if input.axis == RequestedAxis::Horizontal {
-                let mut output = self.compute_box(id, input, block);
-                let open = input.known_dimensions.width.is_none()
-                    && self[id].style.size.width.is_auto()
-                    && !self.is_lines(id);
-                if open {
-                    // As in Chromium the marker counts beside blocks, though not beside text.
-                    let marker = self.measure_marker(id).size.width;
-                    let node = &self[id].style;
-                    let resolve = |handle, basis| self.calcs.resolve(handle, basis);
-                    let edges = node
-                        .padding
-                        .resolve_or_zero(input.parent_size.width, resolve)
-                        + node
-                            .border
-                            .resolve_or_zero(input.parent_size.width, resolve);
-                    let least = marker + edges.horizontal_axis_sum();
-                    output.size.width = output.size.width.max(least);
-                }
-                return output;
+                return self.compute_box(id, input, block);
             }
             // The height goes by the baselines, which only a full layout has.
             let full = LayoutInput {
@@ -446,7 +461,11 @@ impl BoxTree<'_> {
         let border = style.border.resolve_or_zero(basis, resolve);
         let edges = style.padding.resolve_or_zero(basis, resolve) + border;
         let over = own.baselines.first.unwrap_or(own.size.height);
-        let open = input.known_dimensions.height.is_none() && style.size.height.is_auto();
+        let own_height: Option<f32> = style
+            .size
+            .height
+            .maybe_resolve(input.parent_size.height, resolve);
+        let open = input.known_dimensions.height.is_none() && own_height.is_none();
         let first = output.baselines.first.and_then(|_| {
             let children = self.layout_children(id).iter();
             children.copied().position(|child| {
@@ -481,23 +500,29 @@ impl BoxTree<'_> {
                 }
             }
         } else {
-            let mut height = own.size.height;
-            let mut baseline = over;
-            // As in Chromium an item with nothing in it has a line all the same.
+            // As in Chromium an item with nothing in it has a line all the same. One with
+            // blocks is as high as its marker, which starts at the edge of its border then.
             let css = self[id].css.clone().filter(|_| self.is_lines(id));
-            if let Some(css) = css {
+            let baseline = css.map(|css| {
                 let [above, below] = self.strut(&css).line;
-                baseline = above.max(over);
-                height = baseline + below;
+                let baseline = above.max(over);
                 top += baseline - over;
-            }
-            if open {
-                let more = height + edges.vertical_axis_sum() - output.size.height;
-                self.grow_item(id, input, output, more.max(0.0));
+                if open {
+                    let height = baseline + below + edges.vertical_axis_sum();
+                    self.grow_item(id, input, output, (height - output.size.height).max(0.0));
+                }
+                edges.top + baseline
+            });
+            if baseline.is_none() {
+                top = 0.0;
+                if output.size.height < own.size.height {
+                    output.size.height = own.size.height;
+                    output.margins_can_collapse_through = false;
+                }
             }
             if !style.contain.suppresses_baseline() {
-                output.baselines.first = Some(edges.top + baseline);
-                output.baselines.last = output.baselines.first;
+                output.baselines.first = baseline;
+                output.baselines.last = baseline;
             }
         }
         let node = &self[marker];

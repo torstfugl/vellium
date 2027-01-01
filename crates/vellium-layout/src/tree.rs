@@ -212,6 +212,8 @@ pub(crate) struct RareParts {
     pub scrollbars: Option<std::sync::Arc<ScrollbarAppearance>>,
     pub used_overflow: Option<[Overflow; 2]>,
     pub gutter: Edges<f32>,
+    /// The style to measure its content with, if it is too small for its scrollbars.
+    pub measured_style: Option<Rc<taffy::Style<style::Atom>>>,
     pub details: DetailedLayoutInfo<style::Atom>,
     /// The sizes a table took over from its cell.
     pub cell: Option<table::CellSizes>,
@@ -258,6 +260,7 @@ impl RareParts {
             bottom: 0.0,
             left: 0.0,
         },
+        measured_style: None,
         details: DetailedLayoutInfo::None,
         cell: None,
         clamps: None,

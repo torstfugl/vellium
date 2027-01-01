@@ -6111,3 +6111,96 @@ fn pseudo_elements_come_when_a_container_query_goes_by_the_window() {
         check_edits(&ops);
     }
 }
+
+/// It is measured in other ways beside text than after a block.
+#[test]
+fn a_floated_item_among_text_is_as_wide_as_its_marker() {
+    check_edits(&[
+        Op::Element(102, "li"),
+        Op::Style(102, "float", "left"),
+        Op::Insert(super::BODY, 102, 0),
+        Op::Element(104, "div"),
+        Op::Insert(102, 104, 0),
+        Op::Text(103, "a".into()),
+        Op::Insert(super::BODY, 103, 0),
+        Op::Frame(true, true),
+        Op::Element(109, "div"),
+        Op::Insert(super::BODY, 109, 103),
+        Op::Frame(true, true),
+    ]);
+}
+
+/// Its scrollbar has the full width where the content of the cell is measured.
+#[test]
+fn a_scroller_that_is_half_as_wide_as_its_cell_keeps_its_width() {
+    check_edits(&[
+        Op::Element(101, "table"),
+        Op::Insert(super::BODY, 101, 0),
+        Op::Element(102, "tr"),
+        Op::Insert(101, 102, 0),
+        Op::Element(103, "td"),
+        Op::Insert(102, 103, 0),
+        Op::Element(104, "div"),
+        Op::Style(104, "overflow", "scroll"),
+        Op::Style(104, "width", "50%"),
+        Op::Insert(103, 104, 0),
+        Op::Element(105, "div"),
+        Op::Style(105, "height", "400px"),
+        Op::Insert(super::BODY, 105, 0),
+        Op::Frame(true, true),
+        Op::Resize(438.0, 300.0),
+        Op::Frame(true, true),
+    ]);
+}
+
+/// The height of its content is measured at more than one width.
+#[test]
+fn an_item_as_high_as_its_content_keeps_its_children_wide() {
+    check_edits(&[
+        Op::Rule(1, 0, "", ":only-child".into(), vec![("height", "150px"), ("max-height", "min-content")]),
+        Op::Rule(1, 0, "", ".h".into(), vec![("display", "inline-block")]),
+        Op::Element(106, "slot"),
+        Op::Insert(super::BODY, 106, 0),
+        Op::Element(107, "style"),
+        Op::Attribute(107, "class", Some("h".into())),
+        Op::Text(108, ":not(:has(.b)) + :has(:hover) { box-sizing: border-box; align-self: flex-end; min-height: 0; }".into()),
+        Op::Insert(107, 108, 0),
+        Op::Insert(106, 107, 0),
+        Op::Element(109, "td"),
+        Op::Insert(106, 109, 0),
+        Op::Element(110, "li"),
+        Op::Insert(109, 110, 0),
+        Op::Element(112, "tbody"),
+        Op::Insert(106, 112, 0),
+        Op::Element(117, "div"),
+        Op::Insert(110, 117, 0),
+        Op::Text(123, "block layout".into()),
+        Op::Insert(112, 123, 0),
+        Op::Attribute(106, "class", Some("h".into())),
+        Op::Style(109, "vertical-align", "top"),
+        Op::Frame(false, true),
+        Op::Attribute(107, "class", Some("".into())),
+        Op::Frame(false, false),
+    ]);
+}
+
+/// The body is in a line of the root element then.
+#[test]
+fn the_body_scrolls_the_window_from_the_top_layer_too() {
+    check_edits(&[
+        Op::Element(102, "div"),
+        Op::Insert(super::BODY, 102, 0),
+        Op::Element(104, "style"),
+        Op::Text(
+            105,
+            ":hover::before { grid-template-columns: repeat(3, auto); content: ''; }".into(),
+        ),
+        Op::Insert(104, 105, 0),
+        Op::Insert(102, 104, 0),
+        Op::Attribute(super::BODY, "popover", Some("manual".into())),
+        Op::State(super::BODY, true, ElementState::POPOVER_OPEN),
+        Op::Frame(true, true),
+        Op::State(2, true, ElementState::HOVER),
+        Op::Frame(false, true),
+    ]);
+}

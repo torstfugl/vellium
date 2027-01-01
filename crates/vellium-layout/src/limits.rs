@@ -628,10 +628,13 @@ impl BoxTree<'_> {
         self[id].percentage_height = height;
         // The lines that count are for the layout after this.
         let lines = self.clamp;
+        // Nothing gets its place here, whatever it is asked.
+        let placing = std::mem::replace(&mut self.placing, false);
         let output = match self[id].clamps {
             Some(count) => self.compute_clamped(id, question, block.as_mut(), count),
             None => self.compute_uncached(id, question, block.as_mut()),
         };
+        self.placing = placing;
         self.clamp = lines;
         self[id].percentage_height = None;
         self[id].measures_content = false;

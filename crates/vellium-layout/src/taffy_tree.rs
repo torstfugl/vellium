@@ -416,6 +416,38 @@ impl BoxTree<'_> {
     pub(crate) fn compute_box(
         &mut self,
         id: Id,
+        input: LayoutInput,
+        block: Option<&mut BlockContext<'_>>,
+    ) -> LayoutOutput {
+        let Some(style) = self.style_to_measure(id, &input) else {
+            return self.compute_sized(id, input, block);
+        };
+        let own = std::mem::replace(&mut self[id].style, style);
+        let output = self.compute_sized(id, input, block);
+        self[id].style = own;
+        output
+    }
+
+    /// The style that a box has while it is as wide as its content.
+    fn style_to_measure(
+        &self,
+        id: Id,
+        input: &LayoutInput,
+    ) -> Option<Rc<taffy::Style<style::Atom>>> {
+        let style = self[id].measured_style.as_ref()?;
+        let resolve = |handle, basis| self.calcs.resolve(handle, basis);
+        let is_open = input.run_mode == taffy::RunMode::ComputeSize
+            && input.known_dimensions.width.is_none()
+            && !matches!(input.available_space.width, AvailableSpace::Definite(_))
+            && (style.size.width)
+                .maybe_resolve(input.parent_size.width, resolve)
+                .is_none();
+        is_open.then(|| Rc::clone(style))
+    }
+
+    fn compute_sized(
+        &mut self,
+        id: Id,
         mut input: LayoutInput,
         block: Option<&mut BlockContext<'_>>,
     ) -> LayoutOutput {
