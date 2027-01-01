@@ -31,7 +31,7 @@ use std::{
     },
     path::Path,
     ptr,
-    sync::mpsc::{self, RecvTimeoutError},
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
@@ -49,9 +49,10 @@ use windows_sys::Win32::{
         GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
         TokenUser,
     },
-    Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, FlushFileBuffers, PIPE_ACCESS_DUPLEX},
+    Storage::FileSystem::{
+        FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FlushFileBuffers, PIPE_ACCESS_DUPLEX,
+    },
     System::{
-        IO::CancelSynchronousIo,
         Pipes::{
             ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_NOWAIT,
             PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PeekNamedPipe,
@@ -105,7 +106,7 @@ impl Listener {
         let handle = unsafe {
             CreateNamedPipeW(
                 name.as_ptr(),
-                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
                 PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_NOWAIT | PIPE_REJECT_REMOTE_CLIENTS,
                 1,
                 BUFFER,
@@ -147,7 +148,7 @@ impl Listener {
     /// reports `Ok` once one has.
     fn listen(&self) -> io::Result<()> {
         // SAFETY: the handle is a valid pipe handle in `PIPE_NOWAIT` mode, so
-        // the call returns at once; it is not overlapped.
+        // the call returns at once and needs no `OVERLAPPED`.
         if unsafe { ConnectNamedPipe(self.handle(), ptr::null_mut()) } != 0 {
             return Ok(());
         }
@@ -170,12 +171,12 @@ impl Listener {
     /// reply to `app.quit`, so it first flushes, which waits for the client
     /// to read it. A client that stops reading would hold that flush, and the
     /// host's shutdown, forever, so the flush runs on its own thread for at
-    /// most `flush_limit` and is then cancelled.
+    /// most `flush_limit`. The disconnect then ends it.
     ///
-    /// The handle is not overlapped, so Windows runs one call on it at a
-    /// time: a `DisconnectNamedPipe` issued while the flush is pending would
-    /// wait behind it. The flush therefore has to end, by cancellation if the
-    /// client never reads, before the disconnect.
+    /// That takes an overlapped handle, as Windows runs one call at a time on
+    /// any other, and the disconnect would wait behind the flush. To cancel the
+    /// flush is no way out: a `CancelSynchronousIo` that comes just as it starts
+    /// never returns.
     fn disconnect(&self) {
         let handle = self.handle() as usize;
         let (flushed, done) = mpsc::channel();
@@ -185,18 +186,10 @@ impl Listener {
             unsafe { FlushFileBuffers(handle as HANDLE) };
             let _ = flushed.send(());
         });
-        if let Err(RecvTimeoutError::Timeout) = done.recv_timeout(self.flush_limit) {
-            // A cancel that lands before the thread has entered the flush
-            // finds nothing to cancel, so repeat it until the flush returns.
-            while let Err(RecvTimeoutError::Timeout) = done.recv_timeout(WRITE_RETRY) {
-                // SAFETY: the thread handle is valid until `join` below, and
-                // the flush is the only I/O that thread performs.
-                unsafe { CancelSynchronousIo(flusher.as_raw_handle()) };
-            }
-        }
-        let _ = flusher.join();
+        let _ = done.recv_timeout(self.flush_limit);
         // SAFETY: the handle is a valid server end of a pipe.
         unsafe { DisconnectNamedPipe(self.handle()) };
+        let _ = flusher.join();
         let _ = self.listen();
     }
 }
@@ -554,6 +547,23 @@ mod tests {
             .open(&path)
             .unwrap();
         drop(accept(&listener));
+    }
+
+    #[test]
+    fn a_disconnect_ends_a_flush_that_has_just_started() {
+        let path = name("new-flush");
+        let mut listener = Listener::bind(&path).unwrap();
+        listener.flush_limit = Duration::ZERO;
+        for _ in 0..200 {
+            let _client = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&path)
+                .unwrap();
+            accept(&listener)
+                .write_all(b"a reply nobody reads\n")
+                .unwrap();
+        }
     }
 
     #[test]
