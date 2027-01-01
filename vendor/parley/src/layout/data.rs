@@ -291,6 +291,52 @@ impl<B: Brush> Default for LayoutData<B> {
 }
 
 impl<B: Brush> LayoutData<B> {
+    /// Vellium: see [`Layout::take_shaped`](crate::Layout::take_shaped).
+    pub(crate) fn take_shaped(&mut self, other: &Self) {
+        let mut inline_boxes = core::mem::take(&mut self.inline_boxes);
+        inline_boxes.clone_from(&other.inline_boxes);
+        let mut lines = core::mem::take(&mut self.lines);
+        lines.clear();
+        let mut line_items = core::mem::take(&mut self.line_items);
+        line_items.clear();
+        let mut aligned_subtree_offsets = core::mem::take(&mut self.aligned_subtree_offsets);
+        aligned_subtree_offsets.clear();
+        if lines.capacity() == 0 {
+            // Most texts fit on one line, or on as many as before.
+            lines.reserve_exact(other.lines.len().max(1));
+            line_items.reserve_exact(other.line_items.len().max(1));
+        }
+        *self = Self {
+            inline_boxes,
+            lines,
+            line_items,
+            aligned_subtree_offsets,
+            scale: other.scale,
+            quantize: other.quantize,
+            base_level: other.base_level,
+            text_len: other.text_len,
+            styles: other.styles.clone(),
+            style_metrics: other.style_metrics.clone(),
+            shaped_text: other.shaped_text.clone(),
+            runs: other.runs.clone(),
+            items: other.items.clone(),
+            alignment_setting: other.alignment_setting,
+            alignment_options: other.alignment_options,
+            indent_amount: other.indent_amount,
+            indent_options: other.indent_options,
+            tab_stops: other.tab_stops,
+            justify: other.justify,
+            breaks_words: other.breaks_words,
+            hyphenator: other.hyphenator.clone(),
+            aligned_groups: other.aligned_groups.clone(),
+            layout_max_advance: other.layout_max_advance,
+            width: other.width,
+            full_width: other.full_width,
+            height: other.height,
+            alignment: other.alignment,
+        };
+    }
+
     pub(crate) fn clear(&mut self) {
         self.scale = 1.;
         self.quantize = true;

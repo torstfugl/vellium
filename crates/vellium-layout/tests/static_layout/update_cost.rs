@@ -8,14 +8,14 @@ use vellium_paint::ProjectionCache;
 use vellium_types::{
     engine::DocumentEngine,
     journal::{ElementState, Opcode},
-    render::{ResourceMessage, resource_channel},
+    render::{PaintError, ResourceMessage, resource_channel},
 };
 
 use super::{
     BODY, Fixture,
     editor::{Edits, sentence},
     query_tests::input,
-    rebuild_tests::paint,
+    rebuild_tests::try_paint,
 };
 
 const CSS: &str = r#"
@@ -58,7 +58,9 @@ impl<'a> Page<'a> {
     fn new(pack: &'a vellium_assets::Pack, kind: Kind, count: usize) -> Self {
         let (send, updates) = resource_channel();
         let url = "https://app.test/index.html".parse().unwrap();
-        let engine = StaticDocument::from_pack(pack, url, send).unwrap();
+        let engine = StaticDocument::from_pack(pack, url, send)
+            .unwrap()
+            .with_late_fragments(true);
         let mut edits = Edits::new();
         let scroll = edits.element(BODY, "div", &[("id", "scroll")]);
         let class = ["table", "flex", "block"][kind as usize];
@@ -109,15 +111,22 @@ impl<'a> Page<'a> {
         }
     }
 
-    /// Lays the page out and paints it. Returns the milliseconds that each took.
+    /// Lays the page out and paints it. Returns the milliseconds that each took, without
+    /// what the engine leaves for later.
     fn update(&mut self) -> [f64; 2] {
         let start = Instant::now();
         self.edits.flush(&mut [&mut self.engine]);
         self.engine.update_layout(&input()).unwrap();
         let laid_out = start.elapsed();
-        paint(&self.engine, &mut self.cache);
+        while let Err(error) = try_paint(&self.engine, &mut self.cache) {
+            let PaintError::Late(groups) = error else {
+                panic!("{error}");
+            };
+            self.engine.make_late_fragments(Some(&groups)).unwrap();
+        }
         let painted = start.elapsed();
         while self.updates.try_recv().is_ok() {}
+        while self.engine.do_idle_work().unwrap() {}
         [laid_out, painted - laid_out].map(|time| time.as_secs_f64() * 1000.0)
     }
 

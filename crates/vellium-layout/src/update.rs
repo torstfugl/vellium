@@ -96,6 +96,7 @@ impl LayoutEngine {
         let mut tables = Tables::default();
         let mut kept_root = None;
         if let Some(old) = &mut retained {
+            self.leftovers.start(old.boxes.len());
             self.out.clear_marks(&mut old.boxes, fragments);
             tree.boxes = std::mem::take(&mut old.boxes);
             tree.calcs = std::mem::take(&mut old.calcs);
@@ -172,6 +173,7 @@ impl LayoutEngine {
             tables,
             kept_inside: Vec::new(),
             out: &mut self.out,
+            leftovers: &mut self.leftovers,
             fragments,
             fresh: Vec::new(),
             rebuilt: Vec::new(),
@@ -280,7 +282,7 @@ impl LayoutEngine {
         for &id in &sticky {
             tree.boxes.mark_stale(id);
         }
-        tree.lines.finish_layout();
+        tree.lines.finish_layout(&mut self.leftovers.lines);
         let taffy_done = timer();
         let changed = changes.is_none_or(|c| {
             c.overlays || !(c.content.is_empty() && c.children.is_empty() && c.styles.is_empty())
@@ -347,6 +349,7 @@ impl LayoutEngine {
             ..
         } = tree;
         self.counts = counts;
+        self.leftovers.finish();
         self.retained = Some(Retained {
             boxes,
             calcs,
@@ -1012,6 +1015,7 @@ struct Update<'a> {
     /// The older boxes that new ones took over.
     kept_inside: Vec<Id>,
     out: &'a mut crate::fragments::Output,
+    leftovers: &'a mut crate::leftovers::Leftovers,
     fragments: &'a FragmentTree,
     /// The boxes this update built.
     fresh: Vec<Id>,
@@ -1575,19 +1579,29 @@ impl Update<'_> {
     /// Removes a box and what is left in it. Boxes that this update built or
     /// kept have moved to their new parent.
     fn discard(&mut self, tree: &mut BoxTree<'_>, root: Id) {
-        let mut pending = vec![root];
-        while let Some(id) = pending.pop() {
-            let node = tree.boxes.remove(id);
+        let document = self.document;
+        let owner = tree[root].owner;
+        let mut pending = vec![(root, owner, !document.is_connected(owner))];
+        while let Some((id, around, is_gone)) = pending.pop() {
+            let mut node = tree.boxes.remove(id);
+            let is_gone = match node.owner {
+                owner if owner == around || document.parent(owner) == Some(around) => is_gone,
+                owner => !document.is_connected(owner),
+            };
             tree.anchors.forget(id, &node);
             release_placed(&mut tree.boxes, id, &node.hoisted);
-            self.out.retire(&node, self.fragments);
+            if let (Content::Inline(inline), Some(css), false) = (&node.content, &node.css, is_gone)
+            {
+                tree.lines.keep(node.owner, inline, css);
+            }
+            self.out.retire(&node, self.fragments, is_gone);
             let axes = scrollbars::axes(node.gutter);
             if axes != [false; 2] {
                 self.carried
                     .gone
                     .insert((node.owner, node.kind as u8), axes);
             }
-            if let Some(stack) = node.rare.and_then(|rare| rare.stack) {
+            if let Some(stack) = node.rare.as_mut().and_then(|rare| rare.stack.take()) {
                 tree.remove_segments(id, stack.top);
             }
             self.bars.remove(id);
@@ -1600,11 +1614,13 @@ impl Update<'_> {
             }
             // Retire fragments in tree order, so that they go to the
             // elements' new fragments in that order.
-            pending.extend(node.children.iter().rev().copied().filter(|&child| {
-                tree.boxes
-                    .get(child)
-                    .is_some_and(|node| node.epoch != tree.boxes.epoch)
-            }));
+            let is_left = |child: &Id| {
+                let child = tree.boxes.get(*child);
+                child.is_some_and(|child| child.epoch != tree.boxes.epoch)
+            };
+            let children = node.children.iter().rev().copied().filter(is_left);
+            pending.extend(children.map(|child| (child, node.owner, is_gone)));
+            self.leftovers.keep(node);
         }
     }
 }

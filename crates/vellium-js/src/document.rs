@@ -907,7 +907,7 @@ impl<'engine> DocumentRunner<'engine> {
                 for work in self.schedule.maintenance(now, wants_frame) {
                     match work {
                         Maintenance::MakeFragments => {
-                            let late = self.make_fragments_ahead()?;
+                            let late = self.do_idle_work()?;
                             self.schedule.left_fragments(late);
                         }
                         Maintenance::CacheCode(module) => {
@@ -1707,8 +1707,8 @@ impl<'engine> DocumentRunner<'engine> {
             .isolate
             .commit_window(self.realm.key, &tick, focus, menu)?;
         self.next_caret_blink = deadline;
-        let late = self
-            .with_realm(|scope, _| with_bridge(scope, |bridge| bridge.engine.has_late_fragments()));
+        let late =
+            self.with_realm(|scope, _| with_bridge(scope, |bridge| bridge.engine.has_idle_work()));
         self.schedule.left_fragments(late);
         self.schedule.frame_shown((self.realm.clock)());
         for (child, entries) in self.children.iter_mut().zip(child_entries) {
@@ -1726,13 +1726,13 @@ impl<'engine> DocumentRunner<'engine> {
         })
     }
 
-    /// Makes fragments that no frame needed for a moment. Returns whether to go
-    /// on later.
-    fn make_fragments_ahead(&mut self) -> Result<bool, DocumentError> {
+    /// Makes fragments that no frame needed, and frees what the last layout left, for
+    /// a moment. Returns whether to go on later.
+    fn do_idle_work(&mut self) -> Result<bool, DocumentError> {
         let start = Instant::now();
         self.with_realm(|scope, _| {
             with_bridge(scope, |bridge| {
-                while bridge.engine.make_fragments_ahead()? {
+                while bridge.engine.do_idle_work()? {
                     if start.elapsed() >= FRAGMENTS_AT_ONCE {
                         return Ok(true);
                     }

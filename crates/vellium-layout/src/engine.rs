@@ -1622,6 +1622,10 @@ impl DocumentEngine for StaticDocument<'_> {
         !self.layout.out.late.is_empty()
     }
 
+    fn has_idle_work(&self) -> bool {
+        self.has_late_fragments() || !self.layout.leftovers.is_empty()
+    }
+
     fn make_late_fragments(&mut self, groups: Option<&[FragmentId]>) -> Result<(), EngineError> {
         self.make(Wanted {
             all: groups.is_none(),
@@ -1631,13 +1635,14 @@ impl DocumentEngine for StaticDocument<'_> {
         Ok(())
     }
 
-    fn make_fragments_ahead(&mut self) -> Result<bool, EngineError> {
+    fn do_idle_work(&mut self) -> Result<bool, EngineError> {
         let is_done = !self.changed && !self.cascade_dirty && !self.layout.outdated;
-        let Some(first) = self.layout.out.late.first().filter(|_| is_done) else {
-            return Ok(false);
-        };
-        self.make_late_fragments(Some(&[first]))?;
-        Ok(self.has_late_fragments())
+        if let Some(first) = self.layout.out.late.first().filter(|_| is_done) {
+            self.make_late_fragments(Some(&[first]))?;
+            return Ok(self.has_idle_work());
+        }
+        self.layout.leftovers.free_part();
+        Ok(!self.layout.leftovers.is_empty())
     }
 
     fn scroll_offsets(&self) -> Vec<ScrollerOffset> {

@@ -12,7 +12,7 @@ use vellium_text::TextBrush;
 use crate::{
     Css, Id,
     fragments::glyphs::{LineItem, items_of},
-    inline::{Setting, Shaped, break_text},
+    inline::{Setting, Shaped, break_text, unshared},
     sharing::{Queue, Worker},
     tree::{BoxTree, Content},
 };
@@ -53,18 +53,19 @@ fn break_ahead(part: Vec<Paragraph>) -> Vec<Foreseen> {
     let lines = |paragraph: Paragraph| {
         let Paragraph { css, width, .. } = paragraph;
         let Shaped { boxes, layout } = paragraph.shaped;
-        let mut layout = Arc::unwrap_or_clone(layout);
-        paragraph.setting.apply(&mut layout, &css, Some(width));
+        let mut lines = unshared(layout);
+        let layout = Arc::make_mut(&mut lines);
+        paragraph.setting.apply(layout, &css, Some(width));
         let hyphen_cost = vellium_text::hyphen_cost(&css);
         let wrap = (vellium_text::wrap_style(&css), hyphen_cost, usize::MAX);
         let space = AvailableSpace::Definite(width);
-        break_text(&mut layout, space, (false, None), wrap, &mut None);
+        break_text(layout, space, (false, None), wrap, &mut None);
         Foreseen {
             id: paragraph.id,
             width,
             boxes,
-            items: items_of(&layout),
-            layout: Arc::new(layout),
+            items: items_of(layout),
+            layout: lines,
             bytes: paragraph.bytes,
         }
     };

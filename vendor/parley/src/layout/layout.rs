@@ -59,6 +59,12 @@ impl<B: Brush> Layout<B> {
         self.data.clear();
     }
 
+    /// Vellium: takes over what another layout was shaped to, without its lines. They go where
+    /// this one had its own.
+    pub fn take_shaped(&mut self, other: &Self) {
+        self.data.take_shaped(&other.data);
+    }
+
     /// Returns the scale factor provided when creating the layout.
     pub fn scale(&self) -> f32 {
         self.data.scale

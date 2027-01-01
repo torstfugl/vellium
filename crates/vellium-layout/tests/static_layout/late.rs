@@ -609,7 +609,7 @@ fn run(seed: u64) -> [usize; 2] {
                 2 => {
                     for engine in &mut engines {
                         engine.update_layout(&input).unwrap();
-                        engine.make_fragments_ahead().unwrap();
+                        engine.do_idle_work().unwrap();
                     }
                 }
                 3 if random.below(20) == 0 => {

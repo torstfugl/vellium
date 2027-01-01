@@ -83,9 +83,14 @@ pub trait DocumentEngine {
     fn make_late_fragments(&mut self, _groups: Option<&[FragmentId]>) -> Result<(), EngineError> {
         Ok(())
     }
-    /// Makes some more of them ahead of time, unless the document changed since
-    /// its last layout. Returns whether to go on.
-    fn make_fragments_ahead(&mut self) -> Result<bool, EngineError> {
+    /// Whether the last layout left something for when there is nothing else to do.
+    fn has_idle_work(&self) -> bool {
+        self.has_late_fragments()
+    }
+    /// Does a part of that: makes more of the late fragments, unless the document
+    /// changed since its last layout, and frees what is no longer needed. Returns
+    /// whether to go on.
+    fn do_idle_work(&mut self) -> Result<bool, EngineError> {
         Ok(false)
     }
     /// The offsets of the boxes that scroll in the last layout, and of those

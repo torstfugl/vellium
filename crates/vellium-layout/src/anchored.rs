@@ -541,7 +541,8 @@ impl Anchors {
         if node.fresh {
             return;
         }
-        for (css, named) in Self::named(id, node) {
+        let has_any = !self.names.is_empty() || !self.scopes.is_empty();
+        for (css, named) in has_any.then(|| Self::named(id, node)).into_iter().flatten() {
             for name in css.get_box().anchor_name.value.0.iter() {
                 if let Some(bearers) = self.names.get_mut(&name.0)
                     && !bearers.added.remove(&named)

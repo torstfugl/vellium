@@ -273,6 +273,8 @@ pub(crate) struct Inline {
     pub(crate) groups: Vec<Grouped>,
     pub(crate) layout: Option<Arc<TextLayout<TextBrush>>>,
     unbroken: Option<Shaped>,
+    /// What the lines in that are for, if they are for anything.
+    space: Option<LineSpace>,
     /// Where the shaped text will be that another thread is at.
     ahead: Option<shaping::Ticket>,
     pub(crate) overflow_marker: Option<Box<OverflowMarker>>,
@@ -490,6 +492,16 @@ pub(crate) fn shape_marker(
     layout
 }
 
+/// Shaped text whose lines nobody else has, to break it into others.
+pub(crate) fn unshared(layout: Arc<TextLayout<TextBrush>>) -> Arc<TextLayout<TextBrush>> {
+    if Arc::strong_count(&layout) == 1 {
+        return layout;
+    }
+    let mut copy = TextLayout::new();
+    copy.take_shaped(&layout);
+    Arc::new(copy)
+}
+
 /// Rounds up to what Chromium keeps widths in. The other words can take all of the
 /// width that the widest word has this way.
 pub(crate) fn in_64ths(width: f32) -> f32 {
@@ -583,11 +595,16 @@ impl OverflowMarker {
 
 #[derive(Debug, Default)]
 pub(crate) struct LineCache {
-    entries: FxHashMap<NodeId, CachedLines>,
+    /// The lines of the paragraphs that this update builds again, by their elements.
+    entries: FxHashMap<NodeId, Vec<LineVariant>>,
+    /// Whether the old lines are of other fonts.
+    is_new: bool,
     shapes: ShapingCache,
     styles: RunStyles,
     /// The ascent and descent of the inline boxes with a style.
     pub(crate) struts: FxHashMap<*const style::properties::ComputedValues, Strut>,
+    /// What texts are measured in, which makes room for that once.
+    measure: Option<Arc<TextLayout<TextBrush>>>,
 }
 
 /// The most computed styles to keep something for from layout to layout. Past
@@ -605,14 +622,8 @@ pub(crate) struct Strut {
     pub used: bool,
 }
 
-#[derive(Debug, Default)]
-struct CachedLines {
-    used: bool,
-    variants: Vec<LineVariant>,
-}
-
 #[derive(Debug)]
-struct LineVariant {
+pub(crate) struct LineVariant {
     text: Arc<String>,
     css: Css,
     segments: Rc<Vec<Segment>>,
@@ -620,7 +631,8 @@ struct LineVariant {
     hyphenated: Box<[HyphenatedPart]>,
     single_line: bool,
     continues: bool,
-    space: LineSpace,
+    /// The room that the lines are for, if they are for any.
+    space: Option<LineSpace>,
     layout: Arc<TextLayout<TextBrush>>,
 }
 
@@ -633,14 +645,22 @@ struct LineSpace {
     basis: Option<f32>,
     /// How to choose where lines wrap, and the most lines to choose for.
     wrap: (WrapStyle, usize),
-    /// Whether floats take some of it.
-    beside_floats: bool,
 }
 
 impl LineCache {
-    pub fn finish_layout(&mut self) {
-        self.entries
-            .retain(|_, lines| std::mem::take(&mut lines.used));
+    /// For a document with other fonts than before.
+    pub fn for_new_fonts() -> Self {
+        Self {
+            is_new: true,
+            ..Self::default()
+        }
+    }
+
+    /// Forgets what only one layout needs. Old lines go to `left`.
+    pub fn finish_layout(&mut self, left: &mut Vec<LineVariant>) {
+        left.extend(self.entries.drain().flat_map(|(_, lines)| lines));
+        self.is_new = false;
+        self.measure = None;
         if self.struts.len() > KEPT_STYLES {
             self.struts
                 .retain(|_, strut| std::mem::take(&mut strut.used));
@@ -649,38 +669,18 @@ impl LineCache {
         self.styles.finish_layout();
     }
 
-    fn layout(
-        &mut self,
-        owner: NodeId,
-        inline: &Inline,
-        css: &Css,
-        space: LineSpace,
-        build: impl FnOnce(&mut Self) -> Arc<TextLayout<TextBrush>>,
-    ) -> Arc<TextLayout<TextBrush>> {
-        if space.beside_floats || !inline.keeps_lines(owner) {
-            return build(self);
+    /// Keeps the lines of a paragraph that is gone for one that takes its place with
+    /// the same text and styles.
+    pub fn keep(&mut self, owner: NodeId, inline: &Inline, css: &Css) {
+        if self.is_new || !inline.keeps_lines(owner) {
+            return;
         }
-        let lines = self.entries.entry(owner).or_default();
-        lines.used = true;
-        if let Some(hit) = lines
-            .variants
-            .iter()
-            .position(|entry| entry.space == space && entry.is_of(inline, css))
-        {
-            let entry = lines.variants.remove(hit);
-            let layout = Arc::clone(&entry.layout);
-            lines.variants.push(entry);
-            return layout;
-        }
-        let layout = build(self);
-        let lines = self.entries.get_mut(&owner).expect("the lines of the box");
-        // Taffy measures the same context at minimum, maximum and assigned widths.
-        if lines.variants.len() == 3 {
-            lines.variants.remove(0);
-        }
-        // Most paragraphs have one or two.
-        lines.variants.reserve_exact(1);
-        lines.variants.push(LineVariant {
+        let (layout, space) = match (&inline.unbroken, &inline.layout) {
+            (Some(shaped), _) => (&shaped.layout, inline.space),
+            (None, Some(layout)) => (layout, None),
+            (None, None) => return,
+        };
+        self.entries.entry(owner).or_default().push(LineVariant {
             text: Arc::clone(&inline.text),
             css: css.clone(),
             segments: Rc::clone(&inline.segments),
@@ -688,24 +688,25 @@ impl LineCache {
             single_line: inline.single_line,
             continues: inline.continues,
             space,
-            layout: Arc::clone(&layout),
+            layout: Arc::clone(layout),
         });
-        layout
     }
 
-    /// Lines of the same text and styles from another width or an earlier
-    /// layout. Others can be broken from its shaped text.
-    fn shaped(
+    /// The lines that were kept of the same text and styles in this space, or in any
+    /// without one. Others can be broken from the shaped text of those.
+    fn kept(
         &self,
         owner: NodeId,
         inline: &Inline,
         css: &Css,
+        space: Option<LineSpace>,
     ) -> Option<&Arc<TextLayout<TextBrush>>> {
-        if !inline.keeps_lines(owner) {
+        if self.entries.is_empty() || !inline.keeps_lines(owner) {
             return None;
         }
-        let mut variants = self.entries.get(&owner)?.variants.iter();
-        let same = variants.find(|entry| entry.is_of(inline, css))?;
+        let mut variants = self.entries.get(&owner)?.iter();
+        let fits = |entry: &&LineVariant| space.is_none() || entry.space == space;
+        let same = variants.find(|entry| fits(entry) && entry.is_of(inline, css))?;
         Some(&same.layout)
     }
 }
@@ -776,6 +777,7 @@ impl Inline {
             groups: Vec::new(),
             layout: None,
             unbroken: None,
+            space: None,
             ahead: None,
             overflow_marker: None,
             last_shown: None,
@@ -2002,7 +2004,7 @@ impl BoxTree<'_> {
         if inline.unbroken.is_some()
             || inline.ahead.is_some_and(|ticket| ahead.is_from(ticket))
             || inline.text.is_empty()
-            || self.lines.shaped(node.owner, inline, css).is_some()
+            || self.lines.kept(node.owner, inline, css, None).is_some()
         {
             return None;
         }
@@ -2370,6 +2372,7 @@ impl BoxTree<'_> {
             .filter(|_| wrap != WrapStyle::Fill)
             .map_or(usize::MAX, |clamp| clamp.left().count as usize);
         let mut unbroken = inline.unbroken.take();
+        let mut known_space = inline.space.take();
         if input.run_mode == RunMode::PerformLayout
             && self.placing
             && !open
@@ -2392,17 +2395,11 @@ impl BoxTree<'_> {
                 boxes: foreseen.boxes,
                 layout: Arc::clone(&foreseen.layout),
             });
+            known_space = None;
             found = usable.then_some((foreseen.layout, foreseen.items));
         }
-        if unbroken.is_none()
-            && let Some(layout) = self.lines.shaped(owner, &inline, &css)
-        {
-            unbroken = Some(Shaped {
-                boxes: Vec::new(),
-                layout: Arc::clone(layout),
-            });
-        }
         let mut boxes_around = None;
+        let mut measured_from = None;
         let mut room_for_edges = f32::NEG_INFINITY;
         // Going through the text for these takes about as long as breaking lines.
         let mut content = None;
@@ -2417,131 +2414,147 @@ impl BoxTree<'_> {
         let mut float_places = Vec::new();
         let mut line_ends = Vec::new();
         let mut float_width = None;
-        let layout = self.lines.layout(
-            owner,
-            &inline,
-            &css,
-            LineSpace {
-                width: available.width,
-                open,
-                basis,
-                wrap: (wrap, most),
-                beside_floats,
-            },
-            |cache| {
-                if found.is_some() && !beside_floats {
-                    let shaped = unbroken.take().expect("the lines that were found");
-                    boxes_around = Some(shaped.boxes);
-                    return shaped.layout;
-                }
-                // Nothing but the text keeps them.
-                found = None;
-                let boxes = objects.iter().map(|object| &object.0);
-                // Intrinsic widths and final layout use the same shaping.
-                if !unbroken.as_mut().is_some_and(|shaped| shaped.fit(boxes)) {
-                    let boxes: Vec<_> = objects.iter().map(|object| object.0.clone()).collect();
-                    let paragraph =
-                        inline.paragraph((owner, &css), boxes.clone(), &mut cache.styles, fonts);
-                    let known = inline
-                        .shares_shaping()
-                        .then(|| cache.shapes.get(&inline.text, &paragraph.style))
-                        .flatten();
-                    let layout = known.unwrap_or_else(|| {
-                        *shaped += 1;
-                        let Fonts {
-                            layout, context, ..
-                        } = &mut **fonts;
-                        let layout = Arc::new(paragraph.shape(layout, context));
-                        if inline.shares_shaping() {
-                            cache.shapes.insert(&paragraph, &layout);
-                        }
-                        layout
-                    });
-                    unbroken = Some(Shaped { boxes, layout });
-                }
-                // The lines can be broken again, so they keep the shaping. Only
-                // others that are in use need a copy.
-                let shaped = unbroken.take().expect("shaped text");
-                let mut layout = Arc::unwrap_or_clone(shaped.layout);
+        let space = LineSpace {
+            width: available.width,
+            open,
+            basis,
+            wrap: (wrap, most),
+        };
+        if unbroken.is_none() {
+            let lines = &self.lines;
+            let same = lines.kept(owner, &inline, &css, Some(space));
+            known_space = same.map(|_| space);
+            let kept = same.or_else(|| lines.kept(owner, &inline, &css, None));
+            unbroken = kept.map(|layout| Shaped {
+                boxes: Vec::new(),
+                layout: Arc::clone(layout),
+            });
+        }
+        // The least and the greatest width come from lines that nothing else needs.
+        let measures = input.run_mode == RunMode::ComputeSize
+            && !matches!(available.width, AvailableSpace::Definite(_))
+            && !beside_floats;
+        // Nothing else decides on the lines of text without boxes.
+        let is_known = known_space == Some(space) && inline.objects.is_empty() && !beside_floats;
+        let same = unbroken.as_ref().filter(|_| is_known);
+        let same = same.map(|shaped| Arc::clone(&shaped.layout));
+        let cache = &mut *self.lines;
+        let build = || {
+            if found.is_some() && !beside_floats {
+                let shaped = unbroken.take().expect("the lines that were found");
                 boxes_around = Some(shaped.boxes);
-                if !groups.is_empty() {
-                    layout.set_aligned_groups(groups.into());
-                }
-                let (indent, options) = inline.setting().apply(&mut layout, &css, basis);
-                if beside_floats {
-                    let width = match (available.width, open) {
-                        (AvailableSpace::Definite(width), false) => width,
-                        (space, _) => {
-                            let [min, max] =
-                                widths_with_floats(&mut layout, &floats, &float_widths);
-                            match space {
-                                AvailableSpace::Definite(width) => width.min(max).max(min),
-                                AvailableSpace::MinContent => min,
-                                AvailableSpace::MaxContent => max,
-                            }
-                        }
-                    };
-                    inline.note_spaces(&mut layout, &mut floats);
-                    around.set_width(width.max(0.0));
-                    float_width = open.then_some(width);
-                    let text_wrap_mode = css.get_inherited_text().text_wrap_mode;
-                    let rtl = *css.get_direction() == style::computed_values::direction::T::Rtl;
-                    let clears = inline.clears.iter();
-                    let clears: Vec<_> = clears
-                        .map(|&(line, clear)| (line, crate::css::clear(clear, rtl)))
-                        .collect();
-                    let text = beside::Lines {
-                        indent: beside::Indent {
-                            amount: indent,
-                            hanging: options.hanging,
-                            each_line: options.each_line,
-                            continues: options.continues,
-                        },
-                        drops: text_wrap_mode == TextWrapMode::Wrap
-                            && (!inline.segments.is_empty() || inline.has_atomic()),
-                        clears: &clears,
-                        from_right: rtl.then_some(width.max(0.0)),
-                        is_rigid: inline.is_rigid(),
-                        widths: &[],
-                    };
-                    let before = around.mark_floats();
-                    (float_places, line_ends) =
-                        beside::break_lines(&mut layout, text, around, &floats);
-                    if wrap != WrapStyle::Fill
-                        && !inline.has_atomic()
-                        && inline.starts_with_floats()
-                        && let Some(limits) = beside::line_widths(&layout, around)
-                        && let Some(widths) = vellium_text::choose_widths(
-                            &mut layout,
-                            limits,
-                            wrap,
-                            hyphen_cost,
-                            most,
-                        )
-                    {
-                        around.undo_floats(&before);
-                        let widths = &widths;
-                        let text = beside::Lines { widths, ..text };
-                        (float_places, line_ends) =
-                            beside::break_lines(&mut layout, text, around, &floats);
+                return shaped.layout;
+            }
+            // Nothing but the text keeps them.
+            found = None;
+            let boxes = objects.iter().map(|object| &object.0);
+            // Intrinsic widths and final layout use the same shaping.
+            if !unbroken.as_mut().is_some_and(|shaped| shaped.fit(boxes)) {
+                let boxes: Vec<_> = objects.iter().map(|object| object.0.clone()).collect();
+                let paragraph =
+                    inline.paragraph((owner, &css), boxes.clone(), &mut cache.styles, fonts);
+                let known = inline
+                    .shares_shaping()
+                    .then(|| cache.shapes.get(&inline.text, &paragraph.style))
+                    .flatten();
+                let layout = known.unwrap_or_else(|| {
+                    *shaped += 1;
+                    let Fonts {
+                        layout, context, ..
+                    } = &mut **fonts;
+                    let layout = Arc::new(paragraph.shape(layout, context));
+                    if inline.shares_shaping() {
+                        cache.shapes.insert(&paragraph, &layout);
                     }
-                    return Arc::new(layout);
+                    layout
+                });
+                unbroken = Some(Shaped { boxes, layout });
+            }
+            let shaped = unbroken.take().expect("shaped text");
+            let mut lines = if measures {
+                let mut room = cache.measure.take().unwrap_or_default();
+                Arc::make_mut(&mut room).take_shaped(&shaped.layout);
+                measured_from = Some(shaped.layout);
+                room
+            } else {
+                unshared(shaped.layout)
+            };
+            let layout = Arc::make_mut(&mut lines);
+            boxes_around = Some(shaped.boxes);
+            if !groups.is_empty() {
+                layout.set_aligned_groups(groups.into());
+            }
+            let (indent, options) = inline.setting().apply(layout, &css, basis);
+            if beside_floats {
+                let width = match (available.width, open) {
+                    (AvailableSpace::Definite(width), false) => width,
+                    (space, _) => {
+                        let [min, max] = widths_with_floats(layout, &floats, &float_widths);
+                        match space {
+                            AvailableSpace::Definite(width) => width.min(max).max(min),
+                            AvailableSpace::MinContent => min,
+                            AvailableSpace::MaxContent => max,
+                        }
+                    }
+                };
+                inline.note_spaces(layout, &mut floats);
+                around.set_width(width.max(0.0));
+                float_width = open.then_some(width);
+                let text_wrap_mode = css.get_inherited_text().text_wrap_mode;
+                let rtl = *css.get_direction() == style::computed_values::direction::T::Rtl;
+                let clears = inline.clears.iter();
+                let clears: Vec<_> = clears
+                    .map(|&(line, clear)| (line, crate::css::clear(clear, rtl)))
+                    .collect();
+                let text = beside::Lines {
+                    indent: beside::Indent {
+                        amount: indent,
+                        hanging: options.hanging,
+                        each_line: options.each_line,
+                        continues: options.continues,
+                    },
+                    drops: text_wrap_mode == TextWrapMode::Wrap
+                        && (!inline.segments.is_empty() || inline.has_atomic()),
+                    clears: &clears,
+                    from_right: rtl.then_some(width.max(0.0)),
+                    is_rigid: inline.is_rigid(),
+                    widths: &[],
+                };
+                let before = around.mark_floats();
+                (float_places, line_ends) = beside::break_lines(layout, text, around, &floats);
+                if wrap != WrapStyle::Fill
+                    && !inline.has_atomic()
+                    && inline.starts_with_floats()
+                    && let Some(limits) = beside::line_widths(layout, around)
+                    && let Some(widths) =
+                        vellium_text::choose_widths(layout, limits, wrap, hyphen_cost, most)
+                {
+                    around.undo_floats(&before);
+                    let widths = &widths;
+                    let text = beside::Lines { widths, ..text };
+                    (float_places, line_ends) = beside::break_lines(layout, text, around, &floats);
                 }
-                let end = inline.edges_at_end(boxes_around.as_deref().unwrap_or_default());
-                room_for_edges = break_text(
-                    &mut layout,
-                    available.width,
-                    (open, end),
-                    (wrap, hyphen_cost, most),
-                    &mut content,
-                );
-                Arc::new(layout)
-            },
-        );
+                return lines;
+            }
+            let end = inline.edges_at_end(boxes_around.as_deref().unwrap_or_default());
+            room_for_edges = break_text(
+                layout,
+                available.width,
+                (open, end),
+                (wrap, hyphen_cost, most),
+                &mut content,
+            );
+            lines
+        };
+        let layout = same.unwrap_or_else(build);
+        inline.space = match (boxes_around.is_some(), &measured_from) {
+            (true, None) => Some(space).filter(|_| !beside_floats),
+            _ => known_space,
+        };
         inline.unbroken = match boxes_around {
             Some(boxes) => Some(Shaped {
                 boxes,
-                layout: Arc::clone(&layout),
+                layout: measured_from.unwrap_or_else(|| Arc::clone(&layout)),
             }),
             None => unbroken,
         };
@@ -2981,6 +2994,8 @@ impl BoxTree<'_> {
             {
                 list_new(lists, &inline, ahead.part);
             }
+        } else if measures {
+            self.lines.measure = Some(layout);
         }
         self[id].content = Content::Inline(inline);
         InlineOutput {
@@ -3062,42 +3077,38 @@ mod tests {
             Inline::control(owner, css.clone(), value.encode_utf16().collect(), true)
         };
         let width = AvailableSpace::Definite(60.0);
-        let space = |width, basis| LineSpace {
-            width,
-            open: true,
-            basis,
-            wrap: (WrapStyle::Fill, 0),
-            beside_floats: false,
+        let space = |width, basis| {
+            Some(LineSpace {
+                width,
+                open: true,
+                basis,
+                wrap: (WrapStyle::Fill, 0),
+            })
         };
-        let initial = text("Row 15", &css);
-        let layout = cache.layout(owner, &initial, &css, space(width, None), |_| {
-            Arc::new(TextLayout::new())
+        let layout = Arc::new(TextLayout::new());
+        let mut initial = text("Row 15", &css);
+        initial.unbroken = Some(Shaped {
+            boxes: Vec::new(),
+            layout: Arc::clone(&layout),
         });
-        cache.finish_layout();
+        initial.space = space(width, None);
+        cache.keep(owner, &initial, &css);
 
         let same = text("Row 15", &css);
-        assert!(Arc::ptr_eq(
-            &cache.layout(owner, &same, &css, space(width, None), |_| panic!(
-                "expected reuse"
-            )),
-            &layout
-        ));
+        let kept = cache.kept(owner, &same, &css, space(width, None)).unwrap();
+        assert!(Arc::ptr_eq(kept, &layout));
         for (inline, width, basis) in [
             (text("Row 16", &css), width, None),
             (text("Row 15", &changed), width, None),
             (text("Row 15", &css), AvailableSpace::Definite(50.0), None),
             (text("Row 15", &css), width, Some(120.0)),
         ] {
-            assert!(!Arc::ptr_eq(
-                &cache.layout(owner, &inline, &css, space(width, basis), |_| {
-                    Arc::new(TextLayout::new())
-                }),
-                &layout
-            ));
+            let kept = cache.kept(owner, &inline, &css, space(width, basis));
+            assert!(kept.is_none());
         }
-        cache.finish_layout();
-        assert!(cache.entries.contains_key(&owner));
-        cache.finish_layout();
+        let mut left = Vec::new();
+        cache.finish_layout(&mut left);
         assert!(cache.entries.is_empty());
+        assert!(Arc::ptr_eq(&left[0].layout, &layout));
     }
 }

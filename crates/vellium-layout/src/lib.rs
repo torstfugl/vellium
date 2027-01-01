@@ -20,6 +20,7 @@ mod html_fragment;
 mod image_loads;
 mod image_scale;
 mod late;
+mod leftovers;
 mod markers;
 mod query;
 mod reach;
@@ -98,6 +99,7 @@ pub struct LayoutEngine {
     /// The boxes of the last update, until something outside the document
     /// changes that went into them.
     retained: Option<update::Retained>,
+    leftovers: leftovers::Leftovers,
     /// Something other than the document that went into the boxes changed.
     outdated: bool,
     /// The fragments of the last `layout` call, whose ids the next one reuses.
@@ -166,7 +168,7 @@ impl LayoutEngine {
             .fonts
             .sync_web_fonts(cascade.resources(), faces, &self.document_fonts)
         {
-            self.lines = inline::LineCache::default();
+            self.lines = inline::LineCache::for_new_fonts();
             self.outdated = true;
         }
     }

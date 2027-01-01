@@ -30,7 +30,7 @@ use vellium_types::{
     },
     fragment::{Fragment, FragmentKind, FragmentTree},
     journal::{ElementState, FOCUS_BLUR, FOCUS_PREVENT_SCROLL, Opcode},
-    render::ResourceSeq,
+    render::{PaintError, ResourceSeq},
 };
 
 use super::{
@@ -2550,6 +2550,14 @@ fn boxes(side: &mut Side<'_>, frame: &FrameInput<'_>, model: &Model, all: &[u32]
 }
 
 pub(super) fn paint(tree: &StaticDocument<'_>, cache: &mut ProjectionCache) -> Frame {
+    try_paint(tree, cache).unwrap()
+}
+
+/// As [`paint`], or the groups of fragments that have to be made first.
+pub(super) fn try_paint(
+    tree: &StaticDocument<'_>,
+    cache: &mut ProjectionCache,
+) -> Result<Frame, PaintError> {
     let (tree, mirror) = tree.snapshot();
     vellium_paint::build_window_frame_with_overlays(
         DocumentId::ROOT,
@@ -2565,7 +2573,6 @@ pub(super) fn paint(tree: &StaticDocument<'_>, cache: &mut ProjectionCache) -> F
         vellium_types::render::DebugOverlays::NONE,
         cache,
     )
-    .unwrap()
 }
 
 /// What a frame draws in the viewport and what a pointer can hit there, with

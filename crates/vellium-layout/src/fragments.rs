@@ -61,6 +61,8 @@ pub(crate) struct FragmentIds {
     /// Those of the paragraph whose fragments are made again now, which come
     /// after the others. It mostly takes all of them back.
     own: Vec<Option<(IdKey, FragmentId)>>,
+    /// Those of elements that are no longer in the document, which nothing takes.
+    gone: Vec<FragmentId>,
     last: u64,
 }
 
@@ -144,9 +146,11 @@ impl FragmentIds {
     fn unclaimed(&mut self) -> Vec<FragmentId> {
         self.release_own();
         let ids = self.retired.drain().map(|(_, ids)| ids);
-        let ids = ids
-            .flat_map(|ids| ids.first.into_iter().chain(ids.rest))
-            .collect();
+        let ids = ids.flat_map(|ids| ids.first.into_iter().chain(ids.rest));
+        let ids = self.gone.drain(..).chain(ids).collect();
+        if self.gone.capacity() > KEPT_ROOM {
+            self.gone = Vec::new();
+        }
         if self.retired.capacity() > KEPT_ROOM {
             self.retired = FxHashMap::default();
         }
@@ -235,15 +239,23 @@ impl Output {
     }
 
     /// Forgets what a removed box put out. Its fragments stay in the tree
-    /// until no new fragment takes their id.
-    pub fn retire(&mut self, node: &BoxNode, tree: &FragmentTree) {
-        if let Some(fragment) = node.emission.fragment.and_then(|id| tree.nodes.get(&id)) {
-            self.ids.retire(fragment);
-            self.anonymous.remove(&fragment.id);
+    /// until no new fragment takes their id, which none does if its element `is_gone`.
+    pub fn retire(&mut self, node: &BoxNode, tree: &FragmentTree, is_gone: bool) {
+        if let Some(id) = node.emission.fragment {
+            if is_gone {
+                self.ids.gone.push(id);
+            } else if let Some(fragment) = tree.nodes.get(&id) {
+                self.ids.retire(fragment);
+            }
+            if !self.anonymous.is_empty() {
+                self.anonymous.remove(&id);
+            }
         }
         match &node.content {
             Content::Inline(inline) => {
-                for placed in &inline.placed {
+                let ids = inline.placed.iter().map(|placed| placed.id);
+                self.ids.gone.extend(ids.filter(|_| is_gone));
+                for placed in inline.placed.iter().filter(|_| !is_gone) {
                     if let Some(fragment) = tree.nodes.get(&placed.id) {
                         self.ids.retire(fragment);
                     }

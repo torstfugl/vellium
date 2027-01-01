@@ -356,6 +356,10 @@ impl Boxes {
         self.slots.get(usize::from(id))?.as_deref()
     }
 
+    pub fn len(&self) -> usize {
+        self.slots.len() - self.free.len()
+    }
+
     fn insert(&mut self, node: BoxNode) -> Id {
         let node = Some(Box::new(node));
         if let Some(index) = self.free.pop() {
