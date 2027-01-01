@@ -68,5 +68,6 @@ The source is from the crates.io release at Parley commit
 - `builder.rs`, `data.rs`, `shape/mod.rs`: copies of a layout share its styles, their
   metrics, runs and items, and `line_break.rs` keeps the few style indices of a line in
   place.
-- `layout.rs`, `data.rs`: `Layout::take_shaped` copies a layout without its lines into
-  another one that has room for lines.
+- `layout.rs`, `data.rs`: `Layout::unbroken` copies a layout without its lines, and
+  `Layout::take_shaped` does so into another one that has room for lines.
+  `line_break.rs` leaves some of that room.

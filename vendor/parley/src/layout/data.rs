@@ -299,42 +299,52 @@ impl<B: Brush> LayoutData<B> {
         lines.clear();
         let mut line_items = core::mem::take(&mut self.line_items);
         line_items.clear();
-        let mut aligned_subtree_offsets = core::mem::take(&mut self.aligned_subtree_offsets);
-        aligned_subtree_offsets.clear();
-        if lines.capacity() == 0 {
-            // Most texts fit on one line, or on as many as before.
-            lines.reserve_exact(other.lines.len().max(1));
-            line_items.reserve_exact(other.line_items.len().max(1));
-        }
-        *self = Self {
+        *self = other.shaped_with(inline_boxes, lines, line_items);
+    }
+
+    /// Vellium: see [`Layout::unbroken`](crate::Layout::unbroken).
+    pub(crate) fn unbroken(&self) -> Self {
+        // Most texts fit on one line, or on as many as before.
+        let lines = Vec::with_capacity(self.lines.len().max(1));
+        let line_items = Vec::with_capacity(self.line_items.len().max(1));
+        self.shaped_with(self.inline_boxes.clone(), lines, line_items)
+    }
+
+    fn shaped_with(
+        &self,
+        inline_boxes: Vec<LayoutInlineBox>,
+        lines: Vec<LineData>,
+        line_items: Vec<LineItemData>,
+    ) -> Self {
+        Self {
             inline_boxes,
             lines,
             line_items,
-            aligned_subtree_offsets,
-            scale: other.scale,
-            quantize: other.quantize,
-            base_level: other.base_level,
-            text_len: other.text_len,
-            styles: other.styles.clone(),
-            style_metrics: other.style_metrics.clone(),
-            shaped_text: other.shaped_text.clone(),
-            runs: other.runs.clone(),
-            items: other.items.clone(),
-            alignment_setting: other.alignment_setting,
-            alignment_options: other.alignment_options,
-            indent_amount: other.indent_amount,
-            indent_options: other.indent_options,
-            tab_stops: other.tab_stops,
-            justify: other.justify,
-            breaks_words: other.breaks_words,
-            hyphenator: other.hyphenator.clone(),
-            aligned_groups: other.aligned_groups.clone(),
-            layout_max_advance: other.layout_max_advance,
-            width: other.width,
-            full_width: other.full_width,
-            height: other.height,
-            alignment: other.alignment,
-        };
+            aligned_subtree_offsets: Vec::new(),
+            scale: self.scale,
+            quantize: self.quantize,
+            base_level: self.base_level,
+            text_len: self.text_len,
+            styles: self.styles.clone(),
+            style_metrics: self.style_metrics.clone(),
+            shaped_text: self.shaped_text.clone(),
+            runs: self.runs.clone(),
+            items: self.items.clone(),
+            alignment_setting: self.alignment_setting,
+            alignment_options: self.alignment_options,
+            indent_amount: self.indent_amount,
+            indent_options: self.indent_options,
+            tab_stops: self.tab_stops,
+            justify: self.justify,
+            breaks_words: self.breaks_words,
+            hyphenator: self.hyphenator.clone(),
+            aligned_groups: self.aligned_groups.clone(),
+            layout_max_advance: self.layout_max_advance,
+            width: self.width,
+            full_width: self.full_width,
+            height: self.height,
+            alignment: self.alignment,
+        }
     }
 
     pub(crate) fn clear(&mut self) {

@@ -65,6 +65,13 @@ impl<B: Brush> Layout<B> {
         self.data.take_shaped(&other.data);
     }
 
+    /// Vellium: a copy without lines, to break it into others.
+    pub fn unbroken(&self) -> Self {
+        Self {
+            data: self.data.unbroken(),
+        }
+    }
+
     /// Returns the scale factor provided when creating the layout.
     pub fn scale(&self) -> f32 {
         self.data.scale

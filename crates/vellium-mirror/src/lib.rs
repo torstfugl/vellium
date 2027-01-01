@@ -4,6 +4,7 @@
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::rc::Rc;
 
 use arena::Arena;
 use markup5ever::{LocalName, Namespace, ns};
@@ -518,7 +519,8 @@ enum NodeKind {
         media: Option<Box<[u16]>>,
     },
     Comment(Box<[u16]>),
-    Element(Box<Element>),
+    /// A batch has a copy of the nodes that it changes, which mostly has the same.
+    Element(Rc<Element>),
     Text(Box<[u16]>),
 }
 
@@ -583,6 +585,8 @@ struct Attribute {
 struct Atom {
     kind: u32,
     value: Box<[u16]>,
+    /// The namespace and the name of an attribute.
+    attribute: Option<(Namespace, LocalName)>,
 }
 
 const ALL_DIRTY: u8 = 0xf;
@@ -1288,6 +1292,7 @@ impl Document {
             && let NodeKind::Element(element) = &mut node.dom.kind
             && element.image_generation == generation
         {
+            let element = Rc::make_mut(element);
             element.blob_image_unavailable = true;
         }
     }

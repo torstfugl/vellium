@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Nodes that the HTML parser made and that no record created.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, rc::Rc};
 
 use markup5ever::{LocalName, Namespace, ns};
 use rustc_hash::FxHashMap;
@@ -104,7 +104,7 @@ impl Names<'_> {
                 value: value.into(),
             });
         }
-        Ok(NodeKind::Element(Box::new(element)))
+        Ok(NodeKind::Element(Rc::new(element)))
     }
 
     /// Makes trees with ids in document order.

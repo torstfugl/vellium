@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use markup5ever::{LocalName, Namespace, ns};
 use rustc_hash::{FxHashMap, FxHashSet};
+use smallvec::SmallVec;
 use vellium_journal::{BatchDecoder, DecodedBatch, JournalError};
 use vellium_types::journal::{
     DocumentSelection, ElementState, FOCUS_BLUR, FOCUS_PREVENT_SCROLL, NO_STRING, Opcode, Record,
@@ -676,7 +678,7 @@ impl Changes<'_> {
                 };
                 self.create(
                     id,
-                    NodeKind::Element(Box::new(Element::new(name, namespace, b, c))),
+                    NodeKind::Element(Rc::new(Element::new(name, namespace, b, c))),
                 )
             }
             Opcode::CreateText if c == 0 => self.create(id, NodeKind::Text(string(b)?)),
@@ -1007,7 +1009,17 @@ impl Changes<'_> {
                 return Err(ReplayError::InvalidAtom(id));
             }
         } else {
-            self.atoms.insert(id, Atom { kind, value });
+            let attribute = match kind {
+                2 => Some((ns!(), LocalName::from(utf8(&value)))),
+                5 => qualified(&value).map(|(namespace, name)| (namespace.into(), name.into())),
+                _ => None,
+            };
+            let atom = Atom {
+                kind,
+                value,
+                attribute,
+            };
+            self.atoms.insert(id, atom);
         }
         Ok(())
     }
@@ -1031,12 +1043,8 @@ impl Changes<'_> {
         value: Option<&[u16]>,
     ) -> Result<(), ReplayError> {
         let atom = self.atom(atom_id, &[2, 5])?;
-        let (namespace, name) = if atom.kind == 5 {
-            let (namespace, name) = qualified(&atom.value).expect("validated name atom");
-            (Namespace::from(namespace), LocalName::from(name))
-        } else {
-            (ns!(), LocalName::from(utf8(&atom.value)))
-        };
+        let name = atom.attribute.clone();
+        let (namespace, name) = name.ok_or(ReplayError::InvalidAtom(atom_id))?;
         let style_attr = namespace == ns!() && name == markup5ever::local_name!("style");
         let image_attr = namespace == ns!() && matches!(&*name, "src" | "poster");
         let bitmap_dimension = namespace == ns!() && matches!(&*name, "width" | "height");
@@ -1156,7 +1164,7 @@ impl Changes<'_> {
 
     fn element_mut(&mut self, id: NodeId) -> Result<&mut Element, ReplayError> {
         match &mut self.node_mut(id)?.kind {
-            NodeKind::Element(element) => Ok(element),
+            NodeKind::Element(element) => Ok(Rc::make_mut(element)),
             _ => Err(ReplayError::InvalidNode(id)),
         }
     }
@@ -1363,7 +1371,7 @@ impl Changes<'_> {
         }
         // A detached parent can be finalized before its children. Break the
         // mirror's links without acknowledging ids JS did not release.
-        let children = node.children.clone();
+        let children = SmallVec::<[NodeId; 8]>::from_slice(&node.children);
         let shadow_root = node.links.shadow_root;
         let template_content = node.links.template_content;
         let template = match node.kind {
@@ -1401,15 +1409,19 @@ impl Changes<'_> {
                 node.links.assigned_slot = None;
             }
         }
+        // Layout has no use for what was in a node that is gone.
+        let reports = self.document.accessibility.is_some();
         for child in children {
             let node = self.node_mut(child)?;
             node.parent = None;
             node.prev = None;
             node.next = None;
-            self.children.entry(id).or_default().remove(child);
+            if reports {
+                self.children.entry(id).or_default().remove(child);
+            }
         }
         // Nothing leads from a released host to its shadow tree.
-        if let Some(root) = shadow_root {
+        if let Some(root) = shadow_root.filter(|_| reports) {
             self.children.entry(id).or_default().remove(root);
         }
         let slot = id

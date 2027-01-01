@@ -32,7 +32,7 @@ use crate::{
     paint,
     svg_refs::References,
     text_flow::Flows,
-    tree::{BoxNode, BoxTree, Content, Context},
+    tree::{BoxNode, BoxTree, Content, Context, Ids},
 };
 
 mod boxes;
@@ -666,7 +666,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         origin: Point,
         scroll_owner: NodeId,
         deep: bool,
-        below: Option<Vec<Id>>,
+        below: Option<Ids>,
     ) {
         let data = &self.fragments.nodes[&fragment];
         let node = &self.tree[id];
@@ -699,14 +699,14 @@ impl<'a, 'b> Emitter<'a, 'b> {
             // The segments' items keep their places in their groups, so only
             // the segments that changed are gone into.
             let all = self.tree.split_children(id).0.iter().chain(&stack.top);
-            let all: Vec<Id> = all.copied().collect();
+            let all: Ids = all.copied().collect();
             let changed = below.map(|below| {
                 // It can still name a segment that is gone.
                 let is_below = |&child: &Id| {
                     let boxes = &self.tree.boxes;
                     boxes.get(child).is_some() && boxes.layout_parent(child) == Some(id)
                 };
-                below.into_iter().filter(is_below).collect::<Vec<_>>()
+                below.into_iter().filter(is_below).collect::<Ids>()
             });
             for &item in changed.as_ref().unwrap_or(&all) {
                 match self.tree[item].content {
@@ -736,7 +736,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             return;
         }
         let partial = below.is_some();
-        let visits = below.unwrap_or_else(|| self.tree[id].children.clone());
+        let visits = below.unwrap_or_else(|| Ids::from_slice(&self.tree[id].children));
         for &child in &visits {
             if matches!(self.tree[child].content, Content::Inline(_)) {
                 self.visit_lines(child, around, &mut children);
@@ -858,7 +858,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
         let every = around.deep || old.fragment.is_none() || old.stale;
         let visits = if every {
-            self.tree[id].children.clone()
+            Ids::from_slice(&self.tree[id].children)
         } else {
             old.below
         };

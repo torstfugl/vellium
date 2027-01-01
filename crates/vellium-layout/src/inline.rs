@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use std::{collections::BTreeMap, ops::Range, rc::Rc, sync::Arc};
+use std::{borrow::Cow, collections::BTreeMap, ops::Range, rc::Rc, sync::Arc};
 
 use parley::{AlignmentOptions, InlineBox, InlineBoxKind, Layout as TextLayout, VerticalAlign};
 use style::{
@@ -18,6 +18,7 @@ use vellium_text::{
 use vellium_types::{NodeId, fragment::TextRange};
 
 use rustc_hash::FxHashMap;
+use smallvec::SmallVec;
 
 use crate::{
     Css, Id, beside,
@@ -29,12 +30,12 @@ use crate::{
     tree::{BoxTree, Content, Footing},
 };
 
-pub(crate) enum Token {
+pub(crate) enum Token<'a> {
     Text {
         owner: NodeId,
         style_owner: NodeId,
         css: Css,
-        units: Box<[u16]>,
+        units: Cow<'a, [u16]>,
         /// Where they start in the text node.
         from: u32,
         letter: Option<Letter>,
@@ -92,7 +93,7 @@ pub(crate) enum Token {
     EndRelative,
 }
 
-impl Token {
+impl Token<'_> {
     /// Whether this keeps a line open: text other than collapsible white
     /// space, an atomic inline or list marker, or the edge of a padded or
     /// bordered inline.
@@ -207,6 +208,9 @@ struct Segment {
     letter: Option<Letter>,
 }
 
+/// Most paragraphs have one.
+type Segments = SmallVec<[Segment; 1]>;
+
 /// The first letter of a block, with the style of its `::first-letter`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Letter {
@@ -246,7 +250,7 @@ struct Object {
 pub(crate) struct Inline {
     /// The text and its sources are shared with the paragraph's `Flow`.
     pub(crate) text: Arc<String>,
-    segments: Rc<Vec<Segment>>,
+    segments: Rc<Segments>,
     pub(crate) sources: Arc<Sources>,
     objects: Vec<Object>,
     /// The positioned boxes among `objects` that were block-level.
@@ -497,9 +501,7 @@ pub(crate) fn unshared(layout: Arc<TextLayout<TextBrush>>) -> Arc<TextLayout<Tex
     if Arc::strong_count(&layout) == 1 {
         return layout;
     }
-    let mut copy = TextLayout::new();
-    copy.take_shaped(&layout);
-    Arc::new(copy)
+    Arc::new(layout.unbroken())
 }
 
 /// Rounds up to what Chromium keeps widths in. The other words can take all of the
@@ -626,7 +628,7 @@ pub(crate) struct Strut {
 pub(crate) struct LineVariant {
     text: Arc<String>,
     css: Css,
-    segments: Rc<Vec<Segment>>,
+    segments: Rc<Segments>,
     /// The parts of the text that hyphenate words, which can be of other text nodes.
     hyphenated: Box<[HyphenatedPart]>,
     single_line: bool,
@@ -731,17 +733,18 @@ impl LineVariant {
 }
 
 impl Inline {
-    pub(crate) fn new(tokens: Vec<Token>) -> Self {
+    /// Takes all of the tokens.
+    pub(crate) fn new(tokens: &mut Vec<Token<'_>>) -> Self {
         Self::build(tokens, false, false)
     }
 
     pub(crate) fn control(owner: NodeId, css: Css, units: Box<[u16]>, single_line: bool) -> Self {
         Self::build(
-            vec![Token::Text {
+            &mut vec![Token::Text {
                 owner,
                 style_owner: owner,
                 css,
-                units,
+                units: units.into_vec().into(),
                 from: 0,
                 letter: None,
             }],
@@ -750,9 +753,9 @@ impl Inline {
         )
     }
 
-    fn build(tokens: Vec<Token>, single_line: bool, is_control: bool) -> Self {
+    fn build(tokens: &mut Vec<Token<'_>>, single_line: bool, is_control: bool) -> Self {
         let (mut bytes, mut texts, mut edges) = (0, 0, 0);
-        for token in &tokens {
+        for token in &*tokens {
             match token {
                 Token::Text { units, .. } => (bytes, texts) = (bytes + units.len(), texts + 1),
                 Token::Edge { .. } => (bytes, edges) = (bytes + '\u{fffc}'.len_utf8(), edges + 1),
@@ -761,7 +764,7 @@ impl Inline {
         }
         let mut result = Self {
             text: Arc::new(String::with_capacity(bytes)),
-            segments: Rc::new(Vec::with_capacity(texts)),
+            segments: Rc::new(Segments::with_capacity(texts)),
             sources: Arc::default(),
             objects: Vec::with_capacity(edges),
             block_positioned: Vec::new(),
@@ -811,8 +814,8 @@ impl Inline {
         let goes_on = tokens
             .iter()
             .any(|token| matches!(token, Token::Edge { .. } | Token::Bidi(_)))
-            .then(|| Self::goes_on(&tokens));
-        for (place, token) in tokens.into_iter().enumerate() {
+            .then(|| Self::goes_on(tokens));
+        for (place, token) in tokens.drain(..).enumerate() {
             match token {
                 Token::Open(_) => opened += 1,
                 Token::Close { wraps } => {
@@ -1105,7 +1108,7 @@ impl Inline {
     }
 
     /// For each token, whether text or a box follows on its line.
-    fn goes_on(tokens: &[Token]) -> Vec<bool> {
+    fn goes_on(tokens: &[Token<'_>]) -> Vec<bool> {
         let mut follows = false;
         let mut goes_on = vec![false; tokens.len()];
         for (token, goes_on) in tokens.iter().zip(&mut goes_on).rev() {
@@ -1128,7 +1131,7 @@ impl Inline {
         Arc::get_mut(&mut self.sources).expect("sources of a paragraph being built")
     }
 
-    fn segments_mut(&mut self) -> &mut Vec<Segment> {
+    fn segments_mut(&mut self) -> &mut Segments {
         Rc::get_mut(&mut self.segments).expect("segments of a paragraph being built")
     }
 

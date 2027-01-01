@@ -1006,6 +1006,8 @@ impl BreakerState {
 pub struct BreakLines<'a, B: Brush> {
     layout: &'a mut Layout<B>,
     lines: LineLayout,
+    /// Vellium: how much there was room for in the lists of lines and of what is on them.
+    room: [usize; 2],
     state: BreakerState,
     prev_state: Option<BreakerState>,
     done: bool,
@@ -1030,6 +1032,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
         lines.aligned_subtree_offsets.clear();
         let mut this = Self {
             layout,
+            room: [lines.lines.capacity(), lines.line_items.capacity()],
             lines,
             state: BreakerState::default(),
             prev_state: None,
@@ -1948,8 +1951,14 @@ impl<B: Brush> Drop for BreakLines<'_, B> {
         self.layout.data.layout_max_advance = self.state.layout_max_advance;
 
         // Vellium: layouts are kept, and most have fewer lines than a list grows to.
-        self.lines.lines.shrink_to_fit();
-        self.lines.line_items.shrink_to_fit();
+        fn fit<T>(list: &mut Vec<T>, before: usize) {
+            // Some room that was there stays, as the next text can need it.
+            if before < list.len() || list.capacity() > 2 * list.len() + 8 {
+                list.shrink_to_fit();
+            }
+        }
+        fit(&mut self.lines.lines, self.room[0]);
+        fit(&mut self.lines.line_items, self.room[1]);
 
         // Save the computed lines to the layout
         self.lines.swap(&mut self.layout.data);

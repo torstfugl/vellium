@@ -491,7 +491,7 @@ impl Emission {
 
     fn untouch(&mut self) {
         self.touched = false;
-        self.below = Vec::new();
+        self.below = Default::default();
     }
 }
 

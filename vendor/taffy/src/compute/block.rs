@@ -12,7 +12,6 @@ use crate::tree::{
 use crate::tree::{Baselines, CollapsibleMarginSet, Layout, LayoutInput, LayoutOutput, RunMode, SizingMode};
 use crate::util::MaybeMath;
 use crate::util::debug::debug_log;
-use crate::util::sys::Vec;
 use crate::util::sys::f32_max;
 use crate::util::{MaybeResolve, ResolveOrZero};
 use crate::{
@@ -481,6 +480,9 @@ struct BlockItem {
     /// to the item's border box until they are translated at merge time.
     oof_candidates: OofCandidates,
 }
+
+/// Vellium: most boxes have one in-flow child, often their text.
+type BlockItems = smallvec::SmallVec<[BlockItem; 1]>;
 
 /// Computes the layout of [`LayoutPartialTree`] according to the block layout algorithm
 pub fn compute_block_layout(
@@ -1083,7 +1085,7 @@ fn generate_item_list(
     node: NodeId,
     node_inner_size: Size<Option<f32>>,
     justify_items: AlignItems,
-) -> Vec<BlockItem> {
+) -> BlockItems {
     tree.child_ids(node)
         .map(|child_node_id| (child_node_id, tree.get_block_child_style(child_node_id)))
         .filter(|(_, style)| style.box_generation_mode() != BoxGenerationMode::None)

@@ -4,6 +4,7 @@
 //! kept is where that changes and not each character.
 use std::ops::Range;
 
+use smallvec::SmallVec;
 use vellium_types::{NodeId, fragment::TextRange};
 
 /// The DOM text behind one character, which starts at `byte` of the layout
@@ -56,7 +57,8 @@ impl Run {
 /// The sources of a paragraph, in the order of the text.
 #[derive(Debug, Default)]
 pub(crate) struct Sources {
-    runs: Vec<Run>,
+    /// Most text is one.
+    runs: SmallVec<[Run; 1]>,
     len: u32,
 }
 

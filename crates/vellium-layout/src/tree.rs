@@ -8,6 +8,7 @@ use std::{
 };
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use smallvec::SmallVec;
 use style::{
     properties::ComputedValues,
     values::specified::box_::{DisplayInside, DisplayOutside, ScrollbarGutter},
@@ -34,7 +35,7 @@ use crate::{
     limits::Limits,
     reach::{Reach, Transformed, scrolls},
     relative::Mover,
-    results::{Question, Results, Subgrid},
+    results::{Question, Questions, Results, Subgrid},
     shaping, splice,
     stacks::{self, Escapes, Held, Stack},
     table,
@@ -76,6 +77,7 @@ pub(crate) struct BoxTree<'a> {
     pub alike: Alike,
     /// See [`crate::StaticDocument::with_nesting_shortcuts`].
     pub without_shortcuts: bool,
+    pub questions: Questions,
     styles: Styles,
 }
 
@@ -102,6 +104,9 @@ pub(crate) struct Boxes {
     /// Whether a stack has had segments.
     pub has_segments: bool,
 }
+
+/// Mostly one or two.
+pub(crate) type Ids = SmallVec<[Id; 2]>;
 
 #[derive(Debug)]
 pub(crate) struct BoxNode {
@@ -204,7 +209,7 @@ pub(crate) struct RareParts {
     pub gutter: Edges<f32>,
     pub details: DetailedLayoutInfo<style::Atom>,
     /// The sizes a table took over from its cell.
-    pub cell: Option<Box<table::CellSizes>>,
+    pub cell: Option<table::CellSizes>,
     /// How many lines it shows, with `-webkit-line-clamp`.
     pub clamps: Option<u32>,
     /// Whether something came after the last of those lines before, so that the
@@ -298,7 +303,7 @@ pub(crate) struct Emission {
     /// This box or one below it needs a visit.
     pub touched: bool,
     /// The children that do.
-    pub below: Vec<Id>,
+    pub below: Ids,
     /// The pass that visited the box last.
     pub pass: u32,
     /// Nothing in this segment has fragments yet.
@@ -655,6 +660,7 @@ impl<'a> BoxTree<'a> {
             leaves_late: false,
             alike: Alike::default(),
             without_shortcuts: false,
+            questions: Questions::default(),
             styles: Styles::default(),
         }
     }

@@ -129,3 +129,5 @@ with `Vellium:` marks it. The tests are in
   of a pixel (`in_64ths`), as Chromium keeps them.
 - `float.rs`: a line that goes down beside the shape of a float tries fewer places once
   that is 65,536 pixels long. An edge that is not a number does not panic.
+- `block.rs`: the items of a block are kept in place when there is one. `Cargo.toml` turns
+  `smallvec` on for blocks.

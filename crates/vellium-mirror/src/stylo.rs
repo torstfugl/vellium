@@ -2169,6 +2169,7 @@ impl Document {
             if let Some(super::Slot::Live(node)) = self.slots.get_mut(&id.slot())
                 && let NodeKind::Element(element) = &mut node.dom.kind
             {
+                let element = std::rc::Rc::make_mut(element);
                 element.top_layer = None;
                 element.leaves_top_layer = false;
             }

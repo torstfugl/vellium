@@ -70,7 +70,47 @@ pub(crate) struct Question {
 
 pub(crate) type Subgrid = taffy::Subgrid<style::Atom>;
 
+/// The last questions. Boxes of one kind, such as the cells of a table, are all asked
+/// the same few, and then share them.
+#[derive(Debug, Default)]
+pub(crate) struct Questions {
+    last: [Option<Rc<Question>>; 8],
+    next: usize,
+}
+
+impl Questions {
+    pub fn share(&mut self, question: Question) -> Rc<Question> {
+        // What is beside floats or in a subgrid is asked something of its own.
+        if question.in_block.is_some() || question.subgrid.is_some() {
+            return Rc::new(question);
+        }
+        let mut known = self.last.iter().flatten();
+        if let Some(known) = known.find(|known| known.is_same(&question)) {
+            return Rc::clone(known);
+        }
+        let question = Rc::new(question);
+        self.last[self.next] = Some(Rc::clone(&question));
+        self.next = (self.next + 1) % self.last.len();
+        question
+    }
+}
+
 impl Question {
+    fn is_same(&self, other: &Self) -> bool {
+        let Self {
+            input,
+            in_block,
+            lines,
+            subgrid,
+        } = self;
+        *input == other.input
+            && in_block.is_none()
+            && other.in_block.is_none()
+            && *lines == other.lines
+            && subgrid.is_none()
+            && other.subgrid.is_none()
+    }
+
     /// Whether a full layout for the other question gives the same.
     pub fn is_like(&self, other: &Self) -> bool {
         same_layout(&self.input, &other.input)
@@ -149,7 +189,9 @@ impl Results {
             self.sizes.remove(0);
             self.forgot = true;
         }
-        self.sizes.reserve_exact(1);
+        // Most that are asked for one are asked for two, the least and the greatest.
+        self.sizes
+            .reserve_exact(if self.sizes.is_empty() { 2 } else { 1 });
         self.sizes.push(answer);
     }
 

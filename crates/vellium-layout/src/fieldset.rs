@@ -271,9 +271,10 @@ impl BoxTree<'_> {
 
     /// Adds what comes out of the legend to that of the other contents.
     pub fn add_legend(&mut self, id: Id, output: &mut LayoutOutput) {
-        let Some(legend) = &mut self[id].legend else {
+        if self[id].legend.is_none() {
             return;
-        };
+        }
+        let legend = self[id].legend.as_mut().expect("a legend");
         let mut candidates = std::mem::replace(&mut legend.candidates, OofCandidates::new());
         output.oof_candidates.append(&mut candidates);
         let overflow = output.scrollable_overflow_rect;

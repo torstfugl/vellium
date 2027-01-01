@@ -52,6 +52,8 @@ pub(crate) struct Builder<'a, 'b> {
     /// The inline boxes around it that need lines of another height than what
     /// is around them.
     struts: Struts,
+    /// A list without anything in it, for the next box.
+    tokens: Vec<Token<'a>>,
 }
 
 /// The inline boxes that a block can be in, with a place on the lines before
@@ -91,6 +93,7 @@ impl<'a, 'b> Builder<'a, 'b> {
             align: VerticalAlign::BASELINE,
             groups: Vec::new(),
             struts: Struts::default(),
+            tokens: Vec::new(),
         }
     }
 
@@ -348,7 +351,7 @@ impl<'a, 'b> Builder<'a, 'b> {
     /// Builds what is in a box that is not a table.
     fn fill(&mut self, id: Id, owner: NodeId, css: &Css) {
         let inner = self.tree[id].style.display;
-        let mut tokens = Vec::new();
+        let mut tokens = std::mem::take(&mut self.tokens);
         // Lines among the items of a `-webkit-box` have a box together.
         let flex_or_grid = matches!(inner, Display::Flex | Display::Grid)
             && css.get_display().inside() != DisplayInside::WebkitBox;
@@ -375,6 +378,8 @@ impl<'a, 'b> Builder<'a, 'b> {
         }
         self.append_pseudo(id, owner, PseudoElement::After, &mut tokens, flex_or_grid);
         self.flush_inline(id, owner, css, &mut tokens);
+        tokens.clear();
+        self.tokens = tokens;
         if flex_or_grid {
             let mut children = std::mem::take(&mut self.tree[id].children);
             children.sort_by_key(|&child| {
@@ -520,13 +525,14 @@ impl<'a, 'b> Builder<'a, 'b> {
         owner: NodeId,
         css: &Css,
         flex_grid: bool,
-        tokens: &mut Vec<Token>,
+        tokens: &mut Vec<Token<'a>>,
         parent: Id,
         inline: bool,
     ) {
         // Boxes follow the flat tree: a shadow host renders its shadow tree,
         // and a slot its assigned nodes or else its own children.
-        let children = self.document.flat_children(owner).to_vec();
+        let document = self.document;
+        let children = document.flat_children(owner);
         let mut index = 0;
         while index < children.len() {
             if flex_grid || !self.is_table_part(children[index]) {
@@ -571,12 +577,13 @@ impl<'a, 'b> Builder<'a, 'b> {
         style_owner: NodeId,
         css: &Css,
         flex_grid: bool,
-        tokens: &mut Vec<Token>,
+        tokens: &mut Vec<Token<'a>>,
         parent: Id,
         inline: bool,
     ) {
         if self.document.is_text(owner) {
-            if let Some(units) = self.document.text(owner) {
+            let document = self.document;
+            if let Some(units) = document.text(owner) {
                 tokens.push(Token::Text {
                     owner,
                     style_owner,
@@ -780,7 +787,7 @@ impl<'a, 'b> Builder<'a, 'b> {
     /// Whether an absolutely positioned box is part of the line it is on. A
     /// block-level one among inline content is, so that the text around it
     /// does not break, as is one that a relative inline box can contain.
-    fn stays_on_line(&self, css: &Css, tokens: &[Token]) -> bool {
+    fn stays_on_line(&self, css: &Css, tokens: &[Token<'a>]) -> bool {
         !was_block(css)
             || self.movers.iter().any(Mover::is_relative)
             || tokens.iter().any(Token::is_content)
@@ -829,7 +836,7 @@ impl<'a, 'b> Builder<'a, 'b> {
         css: &Css,
         style: &Style<style::Atom>,
         start: bool,
-        tokens: &mut Vec<Token>,
+        tokens: &mut Vec<Token<'a>>,
     ) {
         let left = start != style.direction.is_rtl();
         let has_edge = |left: bool| {
@@ -866,7 +873,7 @@ impl<'a, 'b> Builder<'a, 'b> {
 
     /// Puts the edges of inline boxes on their sides in a paragraph with text
     /// or boxes from right to left. Others have them in the order of the text.
-    fn turn_edges(&mut self, css: &Css, tokens: &mut [Token]) {
+    fn turn_edges(&mut self, css: &Css, tokens: &mut [Token<'a>]) {
         if !tokens
             .iter()
             .any(|token| matches!(token, Token::Edge { .. }))
@@ -947,7 +954,7 @@ impl<'a, 'b> Builder<'a, 'b> {
     }
 
     /// Has the tokens at the ends of an inline box stand for the other edges.
-    fn swap_edges(&mut self, tokens: &mut [Token], ends: [Option<usize>; 2]) {
+    fn swap_edges(&mut self, tokens: &mut [Token<'a>], ends: [Option<usize>; 2]) {
         let mut edges = ends.map(|end| match end.map(|end| &tokens[end]) {
             Some(&Token::Edge { id, .. }) => Some(id),
             _ => None,
@@ -977,7 +984,7 @@ impl<'a, 'b> Builder<'a, 'b> {
 
     /// Makes the line that a block began or ends as high as an inline box
     /// needs that goes on around the block.
-    fn stand_on_line(&mut self, strut: &OpenStrut, tokens: &mut Vec<Token>) {
+    fn stand_on_line(&mut self, strut: &OpenStrut, tokens: &mut Vec<Token<'a>>) {
         let is_open = |token: &Token| matches!(token, Token::Open(owner) if *owner == strut.owner);
         let is_carried = |token: &&Token| matches!(token, Token::Relative(_) | Token::Align(_));
         let opened = tokens.iter().rposition(is_open);
@@ -1014,7 +1021,7 @@ impl<'a, 'b> Builder<'a, 'b> {
     }
 
     /// Finishes a line that a block ends.
-    fn stand_all_on_line(&mut self, tokens: &mut Vec<Token>) {
+    fn stand_all_on_line(&mut self, tokens: &mut Vec<Token<'a>>) {
         if self.struts.open.is_empty() && self.struts.placed.is_empty() {
             return;
         }
@@ -1072,7 +1079,7 @@ impl<'a, 'b> Builder<'a, 'b> {
         parent: Id,
         owner: NodeId,
         pseudo: PseudoElement,
-        tokens: &mut Vec<Token>,
+        tokens: &mut Vec<Token<'a>>,
         blockified: bool,
     ) {
         let Some(css) = self.document.pseudo_style(owner, pseudo) else {
@@ -1127,7 +1134,7 @@ impl<'a, 'b> Builder<'a, 'b> {
 
     /// A box on a line, in inline boxes of which the innermost has the style
     /// `around`.
-    fn atomic(&self, id: Id, around: &Css, replaced: Option<NodeId>) -> Token {
+    fn atomic(&self, id: Id, around: &Css, replaced: Option<NodeId>) -> Token<'a> {
         Token::Box {
             id,
             replaced,
@@ -1138,12 +1145,12 @@ impl<'a, 'b> Builder<'a, 'b> {
         }
     }
 
-    pub(crate) fn generated_text(owner: NodeId, css: &Css, text: &str) -> Vec<Token> {
+    pub(crate) fn generated_text(owner: NodeId, css: &Css, text: &str) -> Vec<Token<'a>> {
         let text = (!text.is_empty()).then(|| Token::Text {
             owner,
             style_owner: owner,
             css: css.clone(),
-            units: text.encode_utf16().collect(),
+            units: text.encode_utf16().collect::<Vec<_>>().into(),
             from: 0,
             letter: None,
         });
@@ -1155,7 +1162,7 @@ impl<'a, 'b> Builder<'a, 'b> {
         owner: NodeId,
         kind: FragmentKind,
         css: &Css,
-        mut tokens: Vec<Token>,
+        mut tokens: Vec<Token<'a>>,
     ) -> Id {
         let movers = std::mem::take(&mut self.movers);
         let align = std::mem::replace(&mut self.align, VerticalAlign::BASELINE);
@@ -1175,7 +1182,7 @@ impl<'a, 'b> Builder<'a, 'b> {
         id
     }
 
-    fn flush_parent_inline(&mut self, parent: Id, tokens: &mut Vec<Token>) {
+    fn flush_parent_inline(&mut self, parent: Id, tokens: &mut Vec<Token<'a>>) {
         let owner = self.tree[parent].owner;
         let css = self.tree[parent]
             .css
@@ -1185,7 +1192,7 @@ impl<'a, 'b> Builder<'a, 'b> {
         self.flush_inline(parent, owner, &css, tokens);
     }
 
-    fn flush_inline(&mut self, parent: Id, owner: NodeId, css: &Css, tokens: &mut Vec<Token>) {
+    fn flush_inline(&mut self, parent: Id, owner: NodeId, css: &Css, tokens: &mut Vec<Token<'a>>) {
         if tokens.is_empty() {
             return;
         }
@@ -1193,7 +1200,7 @@ impl<'a, 'b> Builder<'a, 'b> {
         self.stand_all_on_line(tokens);
         let took_floats = self.take_out_floats(parent, tokens);
         self.turn_edges(css, tokens);
-        let mut inline = Inline::new(std::mem::take(tokens));
+        let mut inline = Inline::new(tokens);
         let node = &self.tree[parent];
         let has_items = matches!(node.style.display, Display::Flex | Display::Grid);
         inline.continues = !has_items && !self.tree.split_children(parent).1.is_empty();
@@ -1230,7 +1237,7 @@ impl<'a, 'b> Builder<'a, 'b> {
 
     /// Floats with no line to be on are blocks like others. Tells whether there
     /// were any.
-    fn take_out_floats(&mut self, parent: Id, tokens: &mut Vec<Token>) -> bool {
+    fn take_out_floats(&mut self, parent: Id, tokens: &mut Vec<Token<'a>>) -> bool {
         if tokens.iter().any(Token::makes_line) {
             for token in tokens {
                 // The line moves it with its inline box.
@@ -1274,7 +1281,7 @@ impl<'a, 'b> Builder<'a, 'b> {
         owner: NodeId,
         css: &Css,
         run: Vec<NodeId>,
-        tokens: &mut Vec<Token>,
+        tokens: &mut Vec<Token<'a>>,
         parent: Id,
         inline: bool,
     ) {
@@ -1777,7 +1784,7 @@ impl<'a, 'b> Builder<'a, 'b> {
         }
         for cell in cells {
             let cell = &self.tree[cell];
-            let sizes = **cell.cell.as_ref().expect("a cell");
+            let sizes = *cell.cell.as_ref().expect("a cell");
             let (columns, rows, align) = match &cell.css {
                 Some(css) if !cell.anonymous => {
                     let (columns, rows) = self.cell_spans(cell.owner);
@@ -1940,7 +1947,7 @@ impl<'a, 'b> Builder<'a, 'b> {
             min_width: node.style.min_size.width,
             max_width: node.style.max_size.width,
         };
-        let sizes = **node.cell.get_or_insert_with(|| Box::new(sizes));
+        let sizes = *node.cell.get_or_insert(sizes);
         let own = Style {
             size: taffy::Size::AUTO,
             min_size: taffy::Size::AUTO,

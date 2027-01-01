@@ -59,9 +59,14 @@ fn is_punctuation(grapheme: &str) -> bool {
     })
 }
 
-impl Builder<'_, '_> {
+impl<'a> Builder<'a, '_> {
     /// Gives the first letter in the first line of a block its own style.
-    pub(crate) fn part_first_letter(&mut self, parent: Id, owner: NodeId, tokens: &mut Vec<Token>) {
+    pub(crate) fn part_first_letter(
+        &mut self,
+        parent: Id,
+        owner: NodeId,
+        tokens: &mut Vec<Token<'a>>,
+    ) {
         let node = &self.tree[parent];
         if node.kind != FragmentKind::Box
             || node.anonymous
@@ -87,7 +92,7 @@ impl Builder<'_, '_> {
             return;
         }
         // Markers are not in the text.
-        let is_first = |token: &Token| match token {
+        let is_first = |token: &Token<'_>| match token {
             Token::Text { units, .. } => !collapses(units),
             Token::Box { id, .. } => self.tree[*id].kind != FragmentKind::Marker,
             Token::Break { .. } => true,
@@ -121,7 +126,7 @@ impl Builder<'_, '_> {
             style_owner: *style_owner,
             css: css.clone(),
             from: from + range.start as u32,
-            units: units[range].into(),
+            units: units[range].to_vec().into(),
             letter,
         };
         let before = (start > 0).then(|| part(around, 0..start, None));
@@ -186,8 +191,8 @@ impl Builder<'_, '_> {
         letter: Vec<u16>,
         is_alone: bool,
         [size, sink]: [f32; 2],
-        text: impl FnOnce(Letter) -> Token,
-    ) -> Vec<Token> {
+        text: impl FnOnce(Letter) -> Token<'a>,
+    ) -> Vec<Token<'a>> {
         let around = self.tree[parent].css.clone().expect("a styled block");
         let [over, under] = self.tree.strut(&around).line;
         let line = over + under;

@@ -284,12 +284,13 @@ impl BoxTree<'_> {
             .map(|answer| Rc::clone(&answer.question));
         let known = known.map(|answer| (answer.output.clone(), answer.used));
         let question = asked.unwrap_or_else(|| {
-            Rc::new(Question {
+            let question = Question {
                 input,
                 in_block,
                 lines,
                 subgrid,
-            })
+            };
+            self.questions.share(question)
         });
         if full && self.placing {
             self[id].asked = Some(Rc::clone(&question));
