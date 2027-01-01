@@ -70,6 +70,7 @@ fn a_start_compiles_no_shader() {
         let mut renderer =
             pollster::block_on(StaticRenderer::headless_on(AdapterPreference::Auto)).unwrap();
         renderer.build_vello().unwrap();
+        renderer.build_effects();
         // Presenting copies the scene to the surface with this pipeline.
         wgpu::util::TextureBlitter::new(renderer.device(), wgpu::TextureFormat::Bgra8UnormSrgb);
     });

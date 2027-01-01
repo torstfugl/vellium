@@ -135,13 +135,8 @@ impl Compose {
 pub(super) struct Effects {
     pub counter: Counter,
     bindings: wgpu::BindGroupLayout,
-    replace: wgpu::RenderPipeline,
-    over: wgpu::RenderPipeline,
-    within: wgpu::RenderPipeline,
-    /// The others, which few pages need.
-    cut: OnceCell<wgpu::RenderPipeline>,
-    out: OnceCell<wgpu::RenderPipeline>,
-    xor: OnceCell<wgpu::RenderPipeline>,
+    /// By [`Compose`], each made when a page first needs it.
+    pipelines: [OnceCell<wgpu::RenderPipeline>; 6],
     parts: PipelineParts,
 }
 
@@ -155,6 +150,7 @@ struct PipelineParts {
 
 impl PipelineParts {
     fn pipeline(&self, compose: Compose) -> wgpu::RenderPipeline {
+        let _span = crate::StartupSpan::new("effect-pipeline");
         self.device
             .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("vellium effect pipeline"),
@@ -227,15 +223,19 @@ impl Effects {
         };
         Self {
             counter: Counter::from_env(),
-            replace: parts.pipeline(Compose::Replace),
-            over: parts.pipeline(Compose::Over),
-            within: parts.pipeline(Compose::Within),
-            cut: OnceCell::new(),
-            out: OnceCell::new(),
-            xor: OnceCell::new(),
+            pipelines: Default::default(),
             parts,
             bindings,
         }
+    }
+
+    fn pipeline(&self, compose: Compose) -> &wgpu::RenderPipeline {
+        self.pipelines[compose as usize].get_or_init(|| self.parts.pipeline(compose))
+    }
+
+    /// Makes a pipeline with the shader that all of them share.
+    pub fn build(&self) {
+        self.pipeline(Compose::Over);
     }
 
     pub fn draw(
@@ -327,14 +327,7 @@ impl Effects {
                 ..Default::default()
             });
         }
-        pass.set_pipeline(match compose {
-            Compose::Replace => &self.replace,
-            Compose::Over => &self.over,
-            Compose::Within => &self.within,
-            Compose::Cut => self.cut.get_or_init(|| self.parts.pipeline(compose)),
-            Compose::Out => self.out.get_or_init(|| self.parts.pipeline(compose)),
-            Compose::Xor => self.xor.get_or_init(|| self.parts.pipeline(compose)),
-        });
+        pass.set_pipeline(self.pipeline(compose));
         pass.set_bind_group(0, bind, &[]);
         pass.draw(0..3, 0..1);
     }
@@ -579,6 +572,22 @@ mod tests {
     use super::*;
     use crate::{StaticRenderer, readback_rgba};
     use vellium_canvas::TextPaint;
+
+    /// They take about 10 MB with Mesa's software driver.
+    #[test]
+    fn a_page_without_effects_has_no_pipelines_for_them() {
+        if std::env::var("VELLIUM_GPU_TESTS").as_deref() != Ok("1") {
+            return;
+        }
+        let renderer = pollster::block_on(StaticRenderer::headless()).unwrap();
+        let made = || {
+            let made = renderer.effects.pipelines.iter();
+            made.filter(|pipeline| pipeline.get().is_some()).count()
+        };
+        assert_eq!(made(), 0);
+        renderer.build_effects();
+        assert_eq!(made(), 1);
+    }
 
     #[test]
     fn canvas_text_uses_the_foreground_to_correct_glyph_coverage() {

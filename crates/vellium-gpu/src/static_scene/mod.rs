@@ -263,6 +263,11 @@ impl StaticRenderer {
         Ok(())
     }
 
+    /// Build the shader of groups and filters now rather than at the first of them.
+    pub fn build_effects(&self) {
+        self.effects.build();
+    }
+
     /// Whether the window's Vello renderer, with the working buffers it pools,
     /// currently exists.
     pub fn has_vello(&self) -> bool {
