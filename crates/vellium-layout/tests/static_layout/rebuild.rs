@@ -3130,6 +3130,8 @@ struct Author<'a> {
     anchors: bool,
     /// Whether the page has tables with many rows, which most edits go to.
     tables: bool,
+    /// Whether some edits go to most of a list at once.
+    many: bool,
     /// Whether the page has some of everything.
     joined: bool,
     /// Whether the page has inputs whose parts are in shadow trees.
@@ -3164,6 +3166,7 @@ enum Most {
     Seams,
     Selects,
     Timelines,
+    Many,
 }
 
 impl Author<'_> {
@@ -4219,6 +4222,85 @@ impl Author<'_> {
         }
     }
 
+    /// The same edit to many of the children of an element, mostly of the longest list.
+    fn many_edit(&mut self) {
+        let mut lists = self.model.all();
+        let length = |name: &u32| self.model.nodes[name].children.len();
+        lists.retain(|name| length(name) > 3 && *name >= FIRST);
+        let Some(&longest) = lists.iter().max_by_key(|name| length(name)) else {
+            return;
+        };
+        let list = self.random.pick(&lists);
+        let list = self.random.pick(&[longest, longest, longest, list]);
+        let step = self.random.pick(&[1, 1, 1, 2, 10]);
+        let items = self.model.nodes[&list].children.iter().copied();
+        let mut items: Vec<_> = items.step_by(step).collect();
+        match self.random.below(8) {
+            0 | 1 => {
+                for item in items {
+                    let texts = self.model.below(item);
+                    let is_text = |name: &u32| matches!(self.model.nodes[name].kind, Kind::Text(_));
+                    let texts: Vec<_> = texts.into_iter().filter(is_text).collect();
+                    if !texts.is_empty() {
+                        let (text, words) = (self.random.pick(&texts), self.words());
+                        self.push(Op::SetText(text, words));
+                    }
+                }
+            }
+            2 => {
+                let classes = [self.classes(), self.classes()];
+                for item in items {
+                    if matches!(self.model.nodes[&item].kind, Kind::Element(_)) {
+                        let classes = classes[self.random.below(8) / 7].clone();
+                        self.push(Op::Attribute(item, "class", Some(classes)));
+                    }
+                }
+            }
+            3 | 4 => {
+                let color = self.random.pick(&["red", "#123", ""]);
+                let (name, value) = self.declaration();
+                let (name, value) = self.random.pick(&[(name, value), ("color", color)]);
+                for item in items {
+                    if matches!(self.model.nodes[&item].kind, Kind::Element(_)) {
+                        self.push(Op::Style(item, name, value));
+                    }
+                }
+            }
+            5 => {
+                for item in items {
+                    let children = &self.model.nodes[&list].children;
+                    let at = children.iter().position(|&child| child == item).unwrap();
+                    let before = children.get(at + 1).copied().unwrap_or(0);
+                    let is_row = matches!(self.model.nodes[&item].kind, Kind::Element("tr"));
+                    let new = if is_row {
+                        self.row(2)
+                    } else {
+                        let block = self.name();
+                        self.push(Op::Element(block, "div"));
+                        self.words_in(block);
+                        block
+                    };
+                    self.push(Op::Remove(item));
+                    self.push(Op::Release(item));
+                    self.push(Op::Insert(list, new, before));
+                }
+            }
+            6 => {
+                for at in (1..items.len()).rev() {
+                    items.swap(at, self.random.below(at + 1));
+                }
+                for item in items {
+                    self.push(Op::Insert(list, item, 0));
+                }
+            }
+            _ => {
+                for item in items {
+                    self.push(Op::Remove(item));
+                }
+            }
+        }
+    }
+
     fn color_edit(&mut self) {
         let mut node = self.element();
         // Colors reach further from an element with others in it.
@@ -4245,6 +4327,10 @@ impl Author<'_> {
     }
 
     fn edit(&mut self) {
+        if self.many && self.random.below(4) == 0 {
+            self.many_edit();
+            return;
+        }
         if self.colors && self.random.below(5) != 0 {
             self.color_edit();
             return;
@@ -4487,13 +4573,17 @@ fn write(pack: &Pack, seed: u64, most: Most) -> Vec<Op> {
         lines: most == Most::Lines,
         anchors: most == Most::Anchors,
         joined: matches!(most, Most::Joined | Most::Seams),
-        tables: most == Most::Tables || most == Most::Seams && seed % 3 == 1,
+        tables: most == Most::Tables
+            || most == Most::Seams && seed % 3 == 1
+            || most == Most::Many && seed % 2 == 1,
+        many: most == Most::Many,
         seams: most == Most::Seams,
         controls: most == Most::Controls,
         selects: most == Most::Selects,
         timelines: matches!(most, Most::Timelines),
     };
-    author.page(seed.is_multiple_of(3), seed % 8 == 6);
+    let long = seed % 8 == 6 || most == Most::Many && seed.is_multiple_of(2);
+    author.page(seed.is_multiple_of(3), long);
     for _ in 0..STEPS {
         let edits = if author.random.below(2) == 0 {
             1
@@ -4731,6 +4821,11 @@ fn anchor_edits_give_what_a_new_document_gives() {
 #[test]
 fn table_edits_give_what_a_new_document_gives() {
     run_seeds("VELLIUM_TABLE_SEEDS", "0..8", Most::Tables, false);
+}
+
+#[test]
+fn edits_of_many_boxes_give_what_a_new_document_gives() {
+    run_seeds("VELLIUM_MANY_SEEDS", "0..4", Most::Many, false);
 }
 
 #[test]
