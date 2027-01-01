@@ -23,6 +23,8 @@ use crate::Document;
 pub(crate) struct Timelines {
     /// The elements whose styles name timelines.
     named: RefCell<FxHashSet<NodeId>>,
+    /// Whether any style had to do with timelines so far.
+    met: Cell<bool>,
     /// Whether a name came, went or changed since script asked.
     renamed: Cell<bool>,
     /// Whether any animation goes by another timeline than the clock.
@@ -35,6 +37,14 @@ pub(crate) struct Timelines {
 
 impl Timelines {
     pub fn note_names(&self, id: NodeId, old: &UI, new: &UI) {
+        // Most pages have no timelines. To read the old style of each element
+        // as well would take longer.
+        if !self.met.get() {
+            if !names_timelines(new) && !takes_timelines(new) {
+                return;
+            }
+            self.met.set(true);
+        }
         let [had, has] = [old, new].map(names_timelines);
         if had != has {
             let mut named = self.named.borrow_mut();
