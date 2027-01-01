@@ -82,3 +82,45 @@ test("selectors see the style attribute that script wrote, as in Chromium", gate
   const [chromium, vellium] = await inBoth(page, result);
   assert.deepEqual(vellium, chromium);
 });
+
+const sets = `<!doctype html><body><style>@keyframes a { to { opacity: 0 } }</style><div id=box></div><div id=other></div><script>
+const values = {
+  margin: ["1px", "2px 3px", "4px"], "margin-left": ["5px", "6px"], "margin-inline": ["7px"], padding: ["1px", "2px"], "padding-top": ["3px"], "padding-block": ["4px"], "padding-block-start": ["5px"], "padding-inline-start": ["6px"],
+  border: ["1px solid red", "2px dotted"], "border-top": ["3px solid"], "border-width": ["4px"], "border-top-width": ["5px"], "border-color": ["blue"], "border-top-color": ["lime"], "border-radius": ["3px"],
+  "border-top-left-radius": ["4px"], background: ["red", "none"], "background-color": ["blue", "lime"], "background-position": ["1px 2px"], "background-position-x": ["5px"], flex: ["1", "none"], "flex-grow": ["3"],
+  "flex-flow": ["column wrap"], "flex-direction": ["row"], font: ["12px/20px serif"], "font-size": ["15px"], "line-height": ["30px"], overflow: ["hidden"], "overflow-x": ["scroll"], gap: ["1px"], "row-gap": ["2px"],
+  inset: ["1px"], top: ["2px", "3px"], transition: ["all 1s"], "transition-duration": ["2s"], "transition-property": ["color"], "text-decoration": ["underline"], "text-decoration-color": ["red"],
+  animation: ["a 1s paused", "a 2s paused"], "animation-duration": ["4s"], "animation-name": ["a"], "animation-composition": ["add"],
+  outline: ["1px solid"], "outline-width": ["3px"], "list-style": ["square"], "list-style-type": ["disc"],
+};
+const names = Object.keys(values), groups = Object.groupBy(names, (name) => name.split("-")[0]), out = [];
+// Shorthands are spelled in other ways.
+const looks = ["padding-left", "margin-left", "margin-right", "padding-top", "padding-bottom", "border-top-width", "border-left-width", "border-top-color", "border-left-color", "border-top-style", "border-top-left-radius",
+  "border-top-right-radius", "background-color", "background-position-x", "background-position-y", "flex-grow", "flex-direction", "font-size", "line-height", "overflow-x", "overflow-y", "row-gap", "column-gap",
+  "top", "left", "transition-duration", "transition-property", "text-decoration-color", "text-decoration-line", "animation-duration", "animation-composition",
+  "outline-width", "outline-style", "list-style-type"];
+const shown = (element) => Object.fromEntries(looks.map((name) => [name, getComputedStyle(element).getPropertyValue(name)]));
+for (let seed = 1; seed <= 800; seed++) {
+  let state = seed * 7919 + 13;
+  const next = (count) => { state = Math.imul(state ^ state >>> 15, 0x2c1b3c6d) + 0x9e3779b9 | 0; return Math.floor((state >>> 8) / 16777216 * count); }, pick = (all) => all[next(all.length)];
+  for (let index = 0; index < 5; index++) next(2);
+  const group = pick(Object.values(groups).filter((group) => group.length > 1)), steps = [], used = [];
+  box.style.cssText = "";
+  for (let index = 0; index < 6; index++) {
+    const name = pick(group), value = pick(values[name]), how = next(10);
+    // Taking one side out of a shorthand leaves the others, which is not kept apart here.
+    if (how === 0 && used.every((set) => !name.startsWith(set + "-"))) { box.style.removeProperty(name); steps.push("-" + name); }
+    else if (how === 1) { box.style.cssText += ";" + name + ":" + value; steps.push("+" + name + ":" + value); used.push(name); }
+    else { box.style.setProperty(name, value); steps.push(name + ":" + value); used.push(name); }
+  }
+  // The text says the same as what the steps left.
+  other.style.cssText = box.style.cssText;
+  out.push([steps.join(";"), shown(box), JSON.stringify(shown(other)) === JSON.stringify(shown(box))]);
+}
+window.result = out;</script>`;
+
+test("a shorthand and what it sets count in the order that they were set in", gated, async () => {
+  const [expected, seen] = await inBoth(sets, result);
+  // Chromium can spell them in an order that says something else.
+  for (const [index, [steps, computed]] of expected.entries()) assert.deepEqual(seen[index], [steps, computed, true], steps);
+});

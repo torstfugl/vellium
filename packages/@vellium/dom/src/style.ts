@@ -134,6 +134,90 @@ function* declarations(text: string): IterableIterator<string> {
   if (quote === "" && depth === 0) yield text.slice(start);
 }
 
+const sides = ["top", "right", "bottom", "left"], ends = ["block", "inline"].flatMap(axis => [`${axis}-start`, `${axis}-end`]), lines = ["width", "style", "color"];
+const each = (names: readonly string[], make: (name: string) => string) => names.map(make);
+const inEach = (prefix: string, names: string) => names.split(" ").map(name => `${prefix}-${name}`);
+/** What each shorthand sets, with the shorthands in it. */
+const shorthands = new Map<string, readonly string[]>(Object.entries({
+  "animation-range": inEach("animation-range", "start end"),
+  animation: inEach("animation", "delay direction duration fill-mode iteration-count name play-state range timeline timing-function"),
+  "background-position": inEach("background-position", "x y"), background: inEach("background", "attachment clip color image origin position repeat size"),
+  "border-image": inEach("border-image", "outset repeat slice source width"),
+  ...Object.fromEntries(["block", "inline"].flatMap(axis => [
+    ...lines.map(line => [`border-${axis}-${line}`, [`border-${axis}-start-${line}`, `border-${axis}-end-${line}`]]), [`border-${axis}`, inEach(`border-${axis}`, "start end")],
+  ])),
+  ...Object.fromEntries([...sides, ...ends].map(side => [`border-${side}`, each(lines, line => `border-${side}-${line}`)])),
+  ...Object.fromEntries(lines.map(line => [`border-${line}`, each(sides, side => `border-${side}-${line}`)])),
+  border: [...sides, ...lines, "image"].map(part => `border-${part}`),
+  "border-radius": inEach("border", "top-left-radius top-right-radius bottom-right-radius bottom-left-radius"),
+  ...Object.fromEntries(["margin", "padding", "inset"].flatMap(box => [
+    ...["block", "inline"].map(axis => [`${box}-${axis}`, inEach(`${box}-${axis}`, "start end")]),
+    [box, each(sides, side => box === "inset" ? side : `${box}-${side}`)],
+  ])),
+  "column-rule": inEach("column-rule", "width style color"), columns: ["column-count", "column-width"], container: ["container-name", "container-type"],
+  flex: inEach("flex", "grow shrink basis"), "flex-flow": ["flex-direction", "flex-wrap"],
+  "font-variant": inEach("font-variant", "alternates caps east-asian emoji ligatures numeric position"),
+  font: ["line-height", ...inEach("font", "family feature-settings kerning optical-sizing size size-adjust stretch style variant variation-settings weight")],
+  gap: ["row-gap", "column-gap"], "grid-row": inEach("grid-row", "start end"), "grid-column": inEach("grid-column", "start end"), "grid-area": ["grid-row", "grid-column"],
+  "grid-template": inEach("grid-template", "areas columns rows"), grid: ["grid-template", ...inEach("grid-auto", "columns flow rows")],
+  "list-style": inEach("list-style", "image position type"), mask: inEach("mask", "clip composite image mode origin position repeat size"), "mask-position": inEach("mask-position", "x y"),
+  offset: inEach("offset", "anchor distance path position rotate"), outline: inEach("outline", "color style width"), overflow: ["overflow-x", "overflow-y"],
+  "overscroll-behavior": inEach("overscroll-behavior", "x y"), "place-content": ["align-content", "justify-content"], "place-items": ["align-items", "justify-items"],
+  "place-self": ["align-self", "justify-self"], "position-try": inEach("position-try", "fallbacks order"), "scroll-timeline": inEach("scroll-timeline", "axis name"),
+  "text-decoration": inEach("text-decoration", "color line style thickness"), "text-wrap": inEach("text-wrap", "mode style"),
+  transition: inEach("transition", "behavior delay duration property timing-function"), "view-timeline": inEach("view-timeline", "axis inset name"),
+  "white-space": ["text-wrap-mode", "white-space-collapse"],
+}));
+for (const [shorthand, direct] of shorthands) {
+  const inside = [...direct];
+  for (const name of inside) inside.push(...shorthands.get(name) ?? []);
+  shorthands.set(shorthand, inside);
+}
+/** What a declaration takes out, and the ones that it has to come after to count. */
+type Related = { inside: ReadonlySet<string>; rivals: Set<string> };
+const related = new Map<string, Related>();
+function relatedTo(name: string): Related {
+  let known = related.get(name);
+  if (known === undefined) related.set(name, known = { inside: new Set(shorthands.get(name)), rivals: new Set() });
+  return known;
+}
+for (const [shorthand, inside] of shorthands) {
+  const { rivals } = relatedTo(shorthand);
+  for (const name of inside) relatedTo(name).rivals.add(shorthand);
+  // As `border-color` and `border-top` share a color.
+  for (const [other, its] of shorthands) if (other !== shorthand && !inside.includes(other) && its.some(name => inside.includes(name))) rivals.add(other);
+}
+// The sides of these boxes have names by the flow of the text too, as `margin-left` and `margin-inline`.
+for (const box of ["margin", "padding", "inset", "border"]) {
+  const names = [...properties].filter(name => box === "inset" && sides.includes(name) || name === box || name.startsWith(`${box}-`) && !/^border-(?:collapse|spacing|image)/.test(name));
+  const [flowing, others] = [true, false].map(flows => names.filter(name => /-(?:block|inline|start|end)\b/.test(name) === flows));
+  for (const a of flowing) for (const b of others) {
+    relatedTo(a).rivals.add(b);
+    relatedTo(b).rivals.add(a);
+  }
+}
+
+/** Takes out what a shorthand sets, apart from what is important unless it is so too. */
+function takeInside(values: Map<string, Declaration>, name: string, important: boolean): boolean {
+  const inside = related.get(name)?.inside;
+  if (inside === undefined || inside.size === 0) return false;
+  let changes = false;
+  // Most elements declare little.
+  for (const [other, declared] of values) if (inside.has(other) && (important || !declared.important)) changes = values.delete(other);
+  return changes;
+}
+/** Whether one that sets the property too comes after it. */
+function isCovered(values: ReadonlyMap<string, Declaration>, name: string): boolean {
+  const rivals = related.get(name)?.rivals;
+  if (rivals === undefined || values.size < 2) return false;
+  let isAfter = false;
+  for (const other of values.keys()) {
+    if (other === name) isAfter = true;
+    else if (isAfter && rivals.has(other)) return true;
+  }
+  return false;
+}
+
 const engineSpecified = new Set(["scrollbar-width", "scrollbar-gutter", "scrollbar-color"]);
 
 function specified(owner: InlineStyle, name: string, value: string): string | null {
@@ -150,7 +234,11 @@ function parse(owner: InlineStyle, text: string | null = owner.read()): Map<stri
       if (colon < 0) continue;
       const name = canonical(declaration.slice(0, colon).trim());
       const value = supported(name, owner) ? specified(owner, name, declaration.slice(colon + 1).trim()) : null;
-      if (value) result.set(name, { value, important: false });
+      if (!value) continue;
+      // The last one counts, also over others that are for the same.
+      result.delete(name);
+      takeInside(result, name, false);
+      result.set(name, { value, important: false });
     }
     return result;
   }
@@ -163,6 +251,8 @@ function parse(owner: InlineStyle, text: string | null = owner.read()): Map<stri
     const important = /!\s*important\s*$/i.exec(raw);
     const value = specified(owner, name, raw.slice(0, important?.index ?? raw.length).trim());
     if (value !== null && value !== "" && (important !== null || !result.get(name)?.important)) {
+      result.delete(name);
+      takeInside(result, name, important !== null);
       result.set(name, { value, important: important !== null });
     }
   }
@@ -251,11 +341,9 @@ export class CSSStyleDeclaration {
   set cssText(value: string) {
     const owner = writable(this);
     const next = parse(owner, String(value));
-    const changes = new Map(next);
-    for (const key of parse(owner).keys()) {
-      if (!next.has(key)) changes.set(key, { value: "", important: false });
-    }
-    owner.commit(serialize(next), [...changes]);
+    // First, as one of these can be the shorthand of one that comes.
+    const gone = [...parse(owner).keys()].filter(key => !next.has(key));
+    owner.commit(serialize(next), [...gone.map(key => [key, { value: "", important: false }] as const), ...next]);
   }
 
   get length(): number {
@@ -292,8 +380,10 @@ export class CSSStyleDeclaration {
     const parsed = specified(owner, name, value);
     if (parsed === null) return;
     const declaration = { value: parsed, important: priority === "important" };
-    if (values.get(name)?.value === parsed && values.get(name)?.important === declaration.important) return;
-    // Any other declaration is still what parsing gave.
+    const isCover = related.has(name) && (takeInside(values, name, true) || isCovered(values, name));
+    if (!isCover && values.get(name)?.value === parsed && values.get(name)?.important === declaration.important) return;
+    // Any other declaration is still what parsing gave. This comes last if others set the same.
+    if (isCover) values.delete(name);
     values.set(name, declaration);
     const text = serialize(values);
     written = survives(name, parsed) ? { serial: owner.serial ??= nextSerial++, text, values } : undefined;
@@ -305,9 +395,9 @@ export class CSSStyleDeclaration {
     name = canonical(String(name));
     const values = parse(owner);
     const old = values.get(name);
-    if (old === undefined) return "";
+    if (!takeInside(values, name, true) && old === undefined) return "";
     values.delete(name);
     owner.commit(serialize(values), [[name, { value: "", important: false }]]);
-    return old.value;
+    return old?.value ?? "";
   }
 }
