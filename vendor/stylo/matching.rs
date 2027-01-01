@@ -68,6 +68,19 @@ enum CascadeVisitedMode {
     Visited,
 }
 
+/// The value of an animation or a transition hides what the rules below it depend on. That
+/// has to be known once they count again, or go by something else.
+#[cfg(feature = "servo")]
+pub(crate) fn keep_value_dependencies(style: &mut Arc<ComputedValues>, flags: ComputedValueFlags) {
+    let kept = ComputedValueFlags::value_dependency_flags()
+        | ComputedValueFlags::USES_CONTAINER_UNITS
+        | ComputedValueFlags::tree_counting_function_flags();
+    let kept = flags & kept;
+    if !style.flags.contains(kept) {
+        Arc::make_mut(style).flags |= kept;
+    }
+}
+
 trait PrivateMatchMethods: TElement {
     fn replace_single_rule_node(
         context: &SharedStyleContext,
@@ -593,7 +606,7 @@ trait PrivateMatchMethods: TElement {
         let mut before_change = self.before_change_styles();
         let old_styles = before_change.as_mut().unwrap_or(old_styles);
 
-        let style_changed = self.process_animations_for_style(
+        let (style_changed, rules_flags) = self.process_animations_for_style(
             context,
             &mut old_styles.primary,
             new_resolved_styles.primary_style(),
@@ -639,8 +652,9 @@ trait PrivateMatchMethods: TElement {
                     RuleInclusion::All,
                     PseudoElementResolution::IfApplicable,
                 );
-                new_resolved_styles.primary.style =
-                    resolver.cascade_style_and_visited_with_default_parents(inputs);
+                let mut animated = resolver.cascade_style_and_visited_with_default_parents(inputs);
+                keep_value_dependencies(&mut animated.0, primary_style.flags | rules_flags);
+                new_resolved_styles.primary.style = animated;
                 // A transition of `display` shows what the rules hide.
                 if hidden && !new_resolved_styles.primary_style().get_display().is_none() {
                     resolver.resolve_shown_pseudos(new_resolved_styles);
@@ -697,7 +711,7 @@ trait PrivateMatchMethods: TElement {
             .get(&pseudo_element)
             .filter(|_| was_displayed)
             .cloned();
-        self.process_animations_for_style(
+        let (_, rules_flags) = self.process_animations_for_style(
             context,
             &old_style,
             &style,
@@ -739,7 +753,7 @@ trait PrivateMatchMethods: TElement {
             included_cascade_flags: RuleCascadeFlags::empty(),
         };
 
-        let new_style = StyleResolverForElement::new(
+        let mut new_style = StyleResolverForElement::new(
             *self,
             context,
             RuleInclusion::All,
@@ -750,6 +764,7 @@ trait PrivateMatchMethods: TElement {
             &pseudo_element,
             &new_resolved_styles.primary,
         );
+        keep_value_dependencies(&mut new_style.0, style.flags | rules_flags);
 
         new_resolved_styles
             .pseudos
@@ -789,6 +804,7 @@ trait PrivateMatchMethods: TElement {
             || !same_rules()
     }
 
+    /// Whether the animations changed, and the flags of the style without its transitions.
     #[cfg(feature = "servo")]
     fn process_animations_for_style(
         &self,
@@ -796,7 +812,7 @@ trait PrivateMatchMethods: TElement {
         old_values: &Option<Arc<ComputedValues>>,
         new_values: &Arc<ComputedValues>,
         pseudo: Option<(PseudoElement, &PrimaryStyle)>,
-    ) -> bool {
+    ) -> (bool, ComputedValueFlags) {
         use crate::animation::{AnimationSetKey, AnimationState};
         use crate::properties::{LonghandId, PropertyDeclarationId};
 
@@ -963,7 +979,8 @@ trait PrivateMatchMethods: TElement {
                 .insert(key, animation_set);
         }
 
-        changed_animations
+        let rules_flags = after_change_style.map_or(ComputedValueFlags::empty(), |css| css.flags);
+        (changed_animations, rules_flags)
     }
 
     /// Computes and applies non-redundant damage.
@@ -1192,6 +1209,8 @@ pub trait MatchMethods: TElement {
 
         // First of all, update the styles.
         let old_styles = data.set_styles(new_styles);
+        #[cfg(feature = "servo")]
+        data.note_animation_rules(self.may_have_animations());
 
         let new_primary_style = data.styles.primary.as_ref().unwrap();
 

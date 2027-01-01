@@ -413,6 +413,7 @@ as `xor` and `source-in`, and only those. `ParserContext::is_for_property` in
 `properties/longhands.toml`, `mask-origin` and `mask-composite` are parsed that
 way. In `properties/shorthands.rs`, `mask` writes `no-clip` as Gecko builds do.
 The embedding turns the preference `layout.css.masking.enabled` on.
+
 ## The ends of animations in Servo builds
 
 In `servo/animation.rs`, a transition that is over gives the end value itself.
@@ -420,6 +421,7 @@ Interpolated to its end, one to `transform: none` left an identity matrix behind
 which holds absolutely positioned boxes and stacks. An animation that fills gives
 the interpolated value of its first or last keyframe, as in Chromium, where such
 a matrix stays.
+
 ## Resolve anchor functions in Servo builds
 
 In `values/computed/length_percentage.rs`, `CalcLengthPercentage` can replace
@@ -539,3 +541,20 @@ has `::before` and the others inherit from the style that the element has then.
 `stylesheets/keyframes_rule.rs` let the embedding find the animations whose rule
 changed. `TElement::note_missing_keyframes` in `dom.rs` names the elements with an
 animation that no rule gives keyframes, which stops if it ran.
+
+## Keep what values depend on through animations
+
+Upstream candidate. A style with the value of an animation or a transition did not say any
+more that the rules below it use font or viewport units, container units, queries or
+`sibling-index()`. Once the animation was over, the element did not follow the window, its
+font or its container. `matching.rs` and `traversal.rs` carry those flags over
+(`keep_value_dependencies`). An element whose rules still have the value of a transition
+that has ended is matched again, and not only cascaded (`have_animation_rules` in
+`data.rs`, `has_animation_rules` in `rule_tree/mod.rs`). The flag `HAS_ANIMATION_RULES`
+keeps the answer, as it takes time to look at the rules of every element.
+
+## Follow container queries that have units in them
+
+Upstream candidate. In `style_resolver.rs`, a container query on a pseudo-element that is
+not there passes on to its element that it uses viewport or font units, as it does that it
+is a query. The pseudo-element comes once the query is true.

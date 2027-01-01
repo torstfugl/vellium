@@ -6037,3 +6037,77 @@ fn kept_lines_of_hyphenated_text_give_the_same_width() {
     edits.push(Op::Frame(true, true));
     check_edits(&edits);
 }
+
+/// The value of a transition takes the place of what the rules say, and that can depend on
+/// the window, a container or the parent.
+#[test]
+fn lengths_follow_what_they_depend_on_after_a_transition() {
+    let transition = ("transition", "all .2s");
+    let window = [[640.0, 400.0], [640.0, 300.0], [640.0, 200.0]];
+    let window = window.map(|[width, height]| Op::Resize(width, height));
+    let parent =
+        |property, values: [&'static str; 3]| values.map(|value| Op::Style(100, property, value));
+    let widths = parent("width", ["400px", "300px", "200px"]);
+    let margins = parent("margin-left", ["20px", "30px", "40px"]);
+    for (selector, margin, edits) in [
+        (".a", "10vh", window.clone()),
+        (".a", "10cqb", window.clone()),
+        (".a::before", "10vh", window),
+        (".a", "10cqi", widths),
+        (".a", "inherit", margins),
+    ] {
+        let style = vec![
+            ("content", "'x'"),
+            ("display", "block"),
+            ("margin-left", margin),
+            transition,
+        ];
+        let mut ops = vec![
+            Op::Rule(0, 0, "", selector.into(), style),
+            Op::Element(100, "div"),
+            Op::Insert(super::BODY, 100, 0),
+            Op::Element(101, "div"),
+            Op::Attribute(101, "class", Some("a".into())),
+            Op::Insert(100, 101, 0),
+        ];
+        if margin == "10cqi" {
+            ops.push(Op::Style(100, "container-type", "inline-size"));
+        }
+        ops.push(Op::Frame(true, true));
+        for edit in edits {
+            ops.extend([edit, Op::Frame(true, true)]);
+        }
+        check_edits(&ops);
+    }
+}
+
+/// An element that has no such pseudo-element yet still asks the question.
+#[test]
+fn pseudo_elements_come_when_a_container_query_goes_by_the_window() {
+    for (selector, declaration) in [
+        (".a::before", ("content", "'x'")),
+        (".a::first-letter", ("padding", "3px")),
+    ] {
+        let mut ops = vec![
+            Op::Rule(
+                0,
+                0,
+                "@container (width > 30vw)",
+                selector.into(),
+                vec![declaration],
+            ),
+            Op::Element(100, "div"),
+            Op::Style(100, "container-type", "inline-size"),
+            Op::Style(100, "width", "150px"),
+            Op::Insert(super::BODY, 100, 0),
+        ];
+        ops.extend(block(101, "div", 100, "text"));
+        ops.extend([
+            Op::Attribute(101, "class", Some("a".into())),
+            Op::Frame(true, true),
+            Op::Resize(300.0, 400.0),
+            Op::Frame(true, true),
+        ]);
+        check_edits(&ops);
+    }
+}

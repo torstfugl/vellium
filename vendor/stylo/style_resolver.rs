@@ -1061,7 +1061,9 @@ where
         );
 
         self.pseudo_queries |= matching_context.extra_data.cascade_input_flags
-            & ComputedValueFlags::container_query_flags();
+            & (ComputedValueFlags::container_query_flags()
+                | ComputedValueFlags::USES_VIEWPORT_UNITS_ON_CONTAINER_QUERIES
+                | ComputedValueFlags::USES_FONT_OR_WM_RELATIVE_UNITS_ON_CONTAINER_QUERIES);
         if applicable_declarations.is_empty() {
             return None;
         }

@@ -618,6 +618,26 @@ where
         },
     };
 
+    // Only an element with animations can have their rules. To look at the rules of every
+    // element would take longer.
+    #[cfg(feature = "servo")]
+    if data.has_styles() && element.may_have_animations() {
+        use crate::matching::keep_value_dependencies;
+        if new_styles.primary_style().rules().has_animation_rules() {
+            keep_value_dependencies(&mut new_styles.primary.style.0, data.styles.primary().flags);
+        }
+        for (index, old) in data.styles.pseudos.as_array().iter().enumerate() {
+            let pseudo = PseudoElement::from_eager_index(index);
+            let new = new_styles.pseudos.get(&pseudo);
+            let new = new.filter(|style| style.rules().has_animation_rules());
+            if let Some((old, new)) = old.as_ref().zip(new) {
+                let mut new = new.clone();
+                keep_value_dependencies(&mut new, old.flags);
+                new_styles.pseudos.set(&pseudo, new);
+            }
+        }
+    }
+
     // Nothing matched the pseudo-elements while the element was hidden.
     if cfg!(feature = "servo")
         && !matches!(kind, MatchAndCascade)

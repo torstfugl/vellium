@@ -48,6 +48,10 @@ bitflags! {
         /// The former gives us stronger transitive guarantees that allows us to
         /// apply the style sharing cache to cousins.
         const PRIMARY_STYLE_REUSED_VIA_RULE_NODE = 1 << 2;
+
+        /// See [`ElementStyles::have_animation_rules`]. To look at the rules of each element
+        /// in every traversal would take longer.
+        const HAS_ANIMATION_RULES = 1 << 3;
     }
 }
 
@@ -188,6 +192,13 @@ impl ElementStyles {
     /// Whether this element `display` value is `none`.
     pub fn is_display_none(&self) -> bool {
         self.primary().get_box().get_display().is_none()
+    }
+
+    /// Whether an animation or a transition gave one of the values, also one that has ended.
+    pub fn have_animation_rules(&self) -> bool {
+        let pseudos = self.pseudos.as_array().iter().flatten();
+        let mut styles = self.primary.iter().chain(pseudos);
+        styles.any(|style| style.rules().has_animation_rules())
     }
 
     /// Whether this element uses viewport units.
@@ -547,6 +558,17 @@ impl ElementData {
         mem::replace(&mut self.styles, new_styles.into())
     }
 
+    /// Notes whether the styles that were just set have rules of animations. Only an element
+    /// that can have animations, or had such rules, can get them.
+    pub fn note_animation_rules(&mut self, may_have_animations: bool) {
+        let possible =
+            may_have_animations || self.flags.contains(ElementDataFlags::HAS_ANIMATION_RULES);
+        debug_assert!(possible || !self.styles.have_animation_rules());
+        let has_rules = possible && self.styles.have_animation_rules();
+        self.flags
+            .set(ElementDataFlags::HAS_ANIMATION_RULES, has_rules);
+    }
+
     /// Returns the kind of restyling that we're going to need to do on this
     /// element, based of the stored restyle hint.
     pub fn restyle_kind(&self, shared_context: &SharedStyleContext) -> Option<RestyleKind> {
@@ -565,6 +587,13 @@ impl ElementData {
         }
 
         if needs_to_match_self(hint, style) {
+            return Some(RestyleKind::MatchAndCascade);
+        }
+
+        // The rules can still have the last value of a transition that has ended.
+        if self.flags.contains(ElementDataFlags::HAS_ANIMATION_RULES)
+            && (hint.has_replacements() || needs_to_recascade_self(hint, style))
+        {
             return Some(RestyleKind::MatchAndCascade);
         }
 

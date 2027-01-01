@@ -21,7 +21,8 @@ use style::context::{
     StyleContext,
 };
 use style::data::{
-    ElementData, ElementDataMut, ElementDataRef, ElementStyles, RestyleKind, ViewportUnitUsage,
+    ElementData, ElementDataFlags, ElementDataMut, ElementDataRef, ElementStyles, RestyleKind,
+    ViewportUnitUsage,
 };
 use style::dom::{LayoutIterator, NodeInfo, OpaqueNode, TDocument, TElement, TNode, TShadowRoot};
 use style::global_style_data::GLOBAL_STYLE_DATA;
@@ -1830,6 +1831,7 @@ impl<'doc> DomTraversal<NodeRef<'doc>> for RecalcStyle<'_> {
                 ids.lock().unwrap().push(element.0.id);
             }
             let before = data.styles.clone();
+            let animated = data.flags.contains(ElementDataFlags::HAS_ANIMATION_RULES);
             let document = element.doc();
             let id = element.0.id;
             let mut lists = document.dirty_children.borrow_mut();
@@ -1912,6 +1914,8 @@ impl<'doc> DomTraversal<NodeRef<'doc>> for RecalcStyle<'_> {
                     data.set_traversed_without_styling();
                 }
                 data.styles = before;
+                data.flags
+                    .set(ElementDataFlags::HAS_ANIMATION_RULES, animated);
                 self.5.fetch_or(selection_changed, Ordering::Relaxed);
             } else if !reads_lazy_pseudos && same {
                 // No box is made from these. What is painted over the boxes

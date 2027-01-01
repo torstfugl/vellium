@@ -379,6 +379,15 @@ impl StrongRuleNode {
         }
     }
 
+    /// Whether an animation or a transition gave one of the rules, also one that has ended.
+    pub fn has_animation_rules(&self) -> bool {
+        let lowest_level = CascadeLevel::new(CascadeOrigin::SMILOverride);
+        self.self_and_ancestors()
+            .map(|node| node.cascade_level())
+            .take_while(|level| *level >= lowest_level)
+            .any(CascadeLevel::is_animation)
+    }
+
     /// Get a set of properties whose CascadeLevel are higher than Animations
     /// but not equal to Transitions.
     ///
