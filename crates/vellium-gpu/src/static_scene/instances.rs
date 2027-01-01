@@ -190,6 +190,21 @@ pub(super) struct Clip {
 }
 
 impl Clip {
+    /// The device pixels that can show through, or `None` if there are none.
+    fn reach(
+        &self,
+        node: &vellium_paint::ClipNode,
+        viewport: Viewport,
+        world: Matrix,
+    ) -> Option<PixelRect> {
+        let window = [0, 0, viewport.device[0], viewport.device[1]];
+        // The soft edge of a stretched clip can be wider than a pixel.
+        if self.flags[1] != 0 || !only_moved(world) {
+            return Some(window);
+        }
+        clip_box(window, node, world, viewport.scale as f32)
+    }
+
     /// Whether every pixel of an area is wholly inside.
     fn holds(&self, area: PixelRect, world: Matrix, scale: f32) -> bool {
         if !only_moved(world) || self.flags[1] != 0 {
@@ -311,7 +326,11 @@ impl Prepared {
         let list = &frame.frame.display_list;
         let props = &frame.frame.property_trees;
         let mut scissor = Vec::with_capacity(props.clips.len());
-        let mut clips = Vec::with_capacity(props.clips.len());
+        let mut clips: Vec<Clip> = Vec::with_capacity(props.clips.len());
+        let mut stops = vec![false; props.clips.len()];
+        for effect in props.effects.iter() {
+            stops[effect.clip.0 as usize] = true;
+        }
         for (index, node) in props.clips.iter().enumerate() {
             let mut clip = Clip::zeroed();
             let mut bounds = scissor.get(node.parent.0 as usize).copied().unwrap_or([
@@ -320,7 +339,6 @@ impl Prepared {
                 viewport.device[0],
                 viewport.device[1],
             ]);
-            clip.flags[0] = node.parent.0;
             let world = matrices[node.space.0 as usize];
             if let Some(inverse) = inverse_plane(world) {
                 clip.inverse = inverse;
@@ -359,6 +377,17 @@ impl Prepared {
                 clip.flags[1] = 3;
             }
             scissor.push(bounds);
+            clip.flags[0] = match (index, clip.reach(node, viewport, world)) {
+                (1.., Some(area)) => {
+                    let holds = |id: ClipId| {
+                        let space = props.clips[id.0 as usize].space;
+                        !stops[id.0 as usize]
+                            && clips[id.0 as usize].holds(area, matrices[space.0 as usize], scale)
+                    };
+                    next_cut(&clips, node.parent, holds).0
+                }
+                _ => node.parent.0,
+            };
             clips.push(clip);
         }
         let ramps = Ramps::new(
@@ -891,10 +920,11 @@ impl Prepared {
         while clip != stop {
             let node = &props.clips[clip.0 as usize];
             let world = self.matrices[node.space.0 as usize];
-            if !self.clips[clip.0 as usize].holds(area, world, scale) {
+            let shape = &self.clips[clip.0 as usize];
+            if !shape.holds(area, world, scale) {
                 break;
             }
-            clip = node.parent;
+            clip = ClipId(shape.flags[0]);
         }
         clip
     }
@@ -1065,6 +1095,16 @@ impl Prepared {
             });
         }
     }
+}
+
+/// The first clip from `clip` on that does not hold all that shows through the one
+/// inside of it. The shader goes from each clip to this one for every pixel, and what
+/// is between them takes nothing away. What holds a clip also holds all that it does.
+fn next_cut(clips: &[Clip], mut clip: ClipId, holds: impl Fn(ClipId) -> bool) -> ClipId {
+    while clip != ClipId(0) && holds(clip) {
+        clip = ClipId(clips[clip.0 as usize].flags[0]);
+    }
+    clip
 }
 
 pub(super) fn clip_stop(
@@ -1608,5 +1648,42 @@ impl Ramps {
             rows,
             view: texture.create_view(&Default::default()),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_clip_leads_to_the_next_one_that_can_cut_what_shows_through_it() {
+        let clip = |next: u32, [x, y, width, height]: [f32; 4], radius: f32| {
+            let mut clip = Clip::zeroed();
+            clip.flags[0] = next;
+            clip.shape = [x, y, width, height];
+            clip.radii = [[radius; 4]; 2];
+            clip
+        };
+        let moved = [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ];
+        // The third is inside of the second, whose corners are round.
+        let clips = [
+            clip(0, [0.0; 4], 0.0),
+            clip(0, [0.0, 0.0, 90.0, 90.0], 0.0),
+            clip(0, [0.0, 0.0, 90.0, 90.0], 20.0),
+            clip(2, [1.0, 1.0, 80.0, 80.0], 0.0),
+        ];
+        let next = |area: PixelRect, stop: u32| {
+            let holds = |id: ClipId| id.0 != stop && clips[id.0 as usize].holds(area, moved, 1.0);
+            next_cut(&clips, ClipId(3), holds).0
+        };
+        assert_eq!(next([20, 20, 40, 40], 9), 0);
+        assert_eq!(next([2, 2, 40, 40], 9), 2);
+        assert_eq!(next([0, 0, 40, 40], 9), 3);
+        assert_eq!(next([20, 20, 40, 40], 2), 2);
     }
 }
