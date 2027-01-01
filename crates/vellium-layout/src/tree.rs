@@ -221,6 +221,8 @@ pub(crate) struct RareParts {
     pub details: DetailedLayoutInfo<style::Atom>,
     /// The sizes a table took over from its cell.
     pub cell: Option<table::CellSizes>,
+    /// Whether a cell is in a row or column that is hidden by `visibility: collapse`.
+    pub in_hidden_track: bool,
     /// How many lines it shows, with `-webkit-line-clamp`.
     pub clamps: Option<u32>,
     /// Whether something came after the last of those lines before, so that the
@@ -267,6 +269,7 @@ impl RareParts {
         measured_style: None,
         details: DetailedLayoutInfo::None,
         cell: None,
+        in_hidden_track: false,
         clamps: None,
         clamp_followed: false,
         last_shown: None,

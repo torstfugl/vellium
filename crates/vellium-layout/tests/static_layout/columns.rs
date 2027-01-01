@@ -331,19 +331,21 @@ fn a_kept_cell_has_room_for_its_scrollbar_beside_shared_borders() {
 /// `VELLIUM_LAYOUT_SEEDS=100..200` runs other seeds than the usual few.
 #[test]
 fn random_edits_to_tables_with_columns_match_a_full_layout() {
-    const COLUMNS: [&str; 5] = [
+    const COLUMNS: [&str; 6] = [
         "",
         "background: red",
         "background: linear-gradient(red, blue); width: 50px",
         "width: 30px",
         "visibility: hidden; background: lime",
+        "visibility: collapse",
     ];
-    const ROWS: [&str; 5] = [
+    const ROWS: [&str; 6] = [
         "",
         "position: relative; top: 3px",
         "transform: translate(9px, 4px)",
         "background: yellow",
         "height: 40px",
+        "visibility: collapse",
     ];
     const CELLS: [&str; 7] = [
         "",

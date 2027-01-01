@@ -883,6 +883,11 @@ pub(crate) fn cell_area(rect: vellium_types::Rect, css: &ComputedValues) -> Opti
     })
 }
 
+/// Whether a table leaves out a row or column with this style.
+pub(crate) fn is_collapsed(css: &ComputedValues) -> bool {
+    *css.get_visibility() == style::computed_values::visibility::T::Collapse
+}
+
 /// Whether boxes with these styles have the same corners.
 pub(crate) fn same_corners(a: &ComputedValues, b: &ComputedValues) -> bool {
     let (a, b) = (a.get_border(), b.get_border());

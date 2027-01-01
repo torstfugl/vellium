@@ -336,7 +336,7 @@ select:disabled { opacity: .7; color: light-dark(#808080, #aaa); border-color: r
 :any-link:focus-visible { outline-offset: 1px; }
 input:is([type=checkbox i], [type=radio i]):focus-visible { outline-offset: 2px; }
 iframe:focus-visible { outline: none; }
-table { display: table; border-spacing: 2px; box-sizing: border-box; text-indent: initial; }
+table { display: table; border-collapse: separate; border-spacing: 2px; box-sizing: border-box; text-indent: initial; }
 caption { display: table-caption; text-align: -webkit-center; }
 thead { display: table-header-group; }
 tbody { display: table-row-group; }

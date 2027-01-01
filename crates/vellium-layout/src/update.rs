@@ -912,6 +912,7 @@ impl<'c> Dirty<'_, 'c> {
         (crate::paint::shows_part(new) || is_in_long_table())
             && ![old, new].into_iter().any(is_noted)
             && a.height == b.height
+            && crate::paint::is_collapsed(old) == crate::paint::is_collapsed(new)
             // The table shares them out if it collapses its borders.
             && (!collapses || crate::paint::collapsed_sides(old) == crate::paint::collapsed_sides(new))
             && [&a.top, &a.right, &a.bottom, &a.left] == [&b.top, &b.right, &b.bottom, &b.left]
@@ -1148,6 +1149,7 @@ impl Update<'_> {
             }
             if builder.tree[id].cell.is_some() {
                 builder.fit_into_table(new);
+                builder.tree[new].in_hidden_track = builder.tree[id].in_hidden_track;
                 let old = &builder.tree[id];
                 if builder.tree.boxes.shares_borders(old) {
                     let border = old.style.border;

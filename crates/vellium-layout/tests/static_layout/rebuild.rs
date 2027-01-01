@@ -704,7 +704,10 @@ const LETTERS: [Declaration; 26] = [
 ];
 
 /// What a table takes from its cells, rows and row groups, and what those hold.
-const TABLES: [Declaration; 62] = [
+const TABLES: [Declaration; 65] = [
+    ("visibility", "collapse"),
+    ("visibility", "collapse"),
+    ("visibility", "visible"),
     ("border-collapse", "collapse"),
     ("border-collapse", "separate"),
     ("border-spacing", "0"),
@@ -4827,7 +4830,7 @@ fn anchor_edits_give_what_a_new_document_gives() {
 
 #[test]
 fn table_edits_give_what_a_new_document_gives() {
-    run_seeds("VELLIUM_TABLE_SEEDS", "0..8", Most::Tables, false);
+    run_seeds("VELLIUM_TABLE_SEEDS", "0..12", Most::Tables, false);
 }
 
 #[test]
@@ -6426,5 +6429,21 @@ fn a_fixed_box_stops_scrolling_when_nothing_contains_it() {
         Op::Resize(446.0, 480.0),
         Op::Scroll(2, 22.0, 53.25),
         Op::Frame(true, true),
+    ]);
+}
+
+/// A cell in a hidden row stays hidden when it gets another style.
+#[test]
+fn a_cell_in_a_hidden_row_stays_hidden_after_an_edit() {
+    check_edits(&[
+        Op::Rule(1, 0, "", ".f".into(), vec![("visibility", "collapse")]),
+        Op::Element(101, "div"),
+        Op::Attribute(101, "class", Some("f".into())),
+        Op::Insert(super::BODY, 101, 0),
+        Op::Element(1020, "td"),
+        Op::Insert(101, 1020, 0),
+        Op::Frame(true, true),
+        Op::Style(1020, "text-align", "right"),
+        Op::Frame(false, true),
     ]);
 }

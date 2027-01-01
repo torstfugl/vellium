@@ -1532,6 +1532,7 @@ impl<'a, 'b> Builder<'a, 'b> {
                         is_body: Some(node) != header && Some(node) != footer,
                         height: self.tree.projected(&group_css).size.height,
                     });
+                    grid.hides_group = crate::paint::is_collapsed(&group_css);
                     let around = grid.around(table);
                     grid.group_box = self.part_box(&mut grid, group, node, &group_css, around);
                     for child in self.table_children(node) {
@@ -1556,6 +1557,7 @@ impl<'a, 'b> Builder<'a, 'b> {
         if !fixed || css.get_position().width.is_auto() {
             grid.merge_columns();
         }
+        let hidden = grid.hidden_tracks();
         self.tree[table].content = Content::Table(Box::new(crate::table::Table {
             spacing,
             least_width: 0.0,
@@ -1569,6 +1571,7 @@ impl<'a, 'b> Builder<'a, 'b> {
             parts: grid.parts,
             boxes: grid.boxes,
             collapsed: None,
+            hidden,
             tracks: Default::default(),
         }));
         if collapse {
@@ -1693,7 +1696,8 @@ impl<'a, 'b> Builder<'a, 'b> {
             display => {
                 if !grid.anonymous_row {
                     self.end_anonymous_cell(table, grid);
-                    grid.start_row(None, Dimension::AUTO, group);
+                    let is_hidden = crate::paint::is_collapsed(css);
+                    grid.start_row(None, Dimension::AUTO, is_hidden, group);
                     grid.anonymous_row = true;
                 }
                 if display == Some(DisplayInside::TableCell) {
@@ -1714,7 +1718,7 @@ impl<'a, 'b> Builder<'a, 'b> {
             return;
         };
         let height = self.tree.projected(&css).size.height;
-        grid.start_row(Some(row), height, group);
+        grid.start_row(Some(row), height, crate::paint::is_collapsed(&css), group);
         let part = grid.parts.len() - 1;
         let around = grid.around(table);
         if self.keep_row(grid, part, row, &css, around) {
@@ -2153,6 +2157,8 @@ struct TableGrid {
     column_parts: Vec<crate::table::ColumnPart>,
     boxes: Vec<(usize, Id)>,
     group_box: Option<Id>,
+    /// Whether the current row group is hidden by `visibility: collapse`.
+    hides_group: bool,
     row_box: Option<Id>,
     columns: usize,
     /// The next column to try in the current row.
@@ -2213,9 +2219,32 @@ impl TableGrid {
         self.columns = count;
     }
 
-    fn start_row(&mut self, owner: Option<NodeId>, height: Dimension, group: Option<usize>) {
+    /// Which rows and columns `visibility: collapse` hides, if it does.
+    fn hidden_tracks(&self) -> Option<Box<crate::table::Hidden>> {
+        let is_hidden = |part: &&crate::table::ColumnPart| crate::paint::is_collapsed(&part.css);
+        let mut hidden_columns = self.column_parts.iter().filter(is_hidden).peekable();
+        if hidden_columns.peek().is_none() && !self.rows.iter().any(|row| row.is_hidden) {
+            return None;
+        }
+        let mut columns = vec![false; self.columns];
+        for part in hidden_columns {
+            let end = part.columns.end.min(columns.len());
+            columns[part.columns.start.min(end)..end].fill(true);
+        }
+        let rows = self.rows.iter().map(|row| row.is_hidden).collect();
+        Some(Box::new(crate::table::Hidden { rows, columns }))
+    }
+
+    fn start_row(
+        &mut self,
+        owner: Option<NodeId>,
+        height: Dimension,
+        is_hidden: bool,
+        group: Option<usize>,
+    ) {
         let index = self.rows.len();
-        self.rows.push(crate::table::Row { height });
+        let is_hidden = is_hidden || self.hides_group;
+        self.rows.push(crate::table::Row { height, is_hidden });
         if let Some(owner) = owner {
             self.parts.push(crate::table::Part {
                 owner,
@@ -2278,6 +2307,7 @@ impl TableGrid {
         self.occupied.clear();
         self.anonymous_row = false;
         self.group_box = None;
+        self.hides_group = false;
         self.row_box = None;
     }
 }

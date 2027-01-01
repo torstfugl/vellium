@@ -435,11 +435,8 @@ impl Emitter<'_, '_> {
                 {
                     style.interaction.pointer_events = PointerEvents::None;
                 }
-                if data
-                    .anchored
-                    .as_ref()
-                    .is_some_and(|anchored| anchored.hidden)
-                {
+                let is_hidden = data.anchored.as_ref().is_some_and(|it| it.hidden);
+                if is_hidden || data.in_hidden_track {
                     style.properties.clip_rect = Some(Rect::default());
                 }
                 if data.is_generated_inline() {

@@ -47,6 +47,20 @@ pub(crate) fn compute(tree: &mut BoxTree<'_>, id: Id, input: LayoutInput) -> Lay
         return LayoutOutput::from_outer_size(Size { width, height: 0.0 });
     }
 
+    let hides_columns = matches!(&tree[grid].content, Content::Table(table)
+        if table.hidden.as_ref().is_some_and(|hidden| hidden.columns.contains(&true)));
+    let width = if hides_columns && input.known_dimensions.width.is_none() {
+        // The captions get no more than what is left.
+        let question = LayoutInput {
+            run_mode: RunMode::ComputeSize,
+            ..input
+        };
+        let size = tree.compute_child_layout(grid, question).size;
+        size.width.max(least)
+    } else {
+        width
+    };
+
     let calcs = Rc::clone(&tree.calcs);
     let mut outputs = Vec::with_capacity(children.len());
     let mut captions = Vec::with_capacity(children.len());

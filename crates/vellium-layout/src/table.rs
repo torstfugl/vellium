@@ -10,7 +10,7 @@ pub(crate) mod captioned;
 mod collapsed;
 mod heights;
 
-use std::{collections::BTreeMap, ops::Range, rc::Rc};
+use std::{cmp::Reverse, collections::BTreeMap, ops::Range, rc::Rc};
 
 use rustc_hash::FxHashMap;
 use taffy::{
@@ -60,15 +60,68 @@ pub(crate) struct Table {
     pub(crate) boxes: Vec<(usize, Id)>,
     /// `border-collapse: collapse`.
     pub(crate) collapsed: Option<Box<collapsed::Borders>>,
+    /// `visibility: collapse` of rows and columns.
+    pub(crate) hidden: Option<Box<Hidden>>,
     /// Row edges and the column extent of the last full layout, relative to
     /// the table's border box.
     pub(crate) tracks: Tracks,
+}
+
+/// The rows and columns that take no room, though cells are measured as if they did.
+#[derive(Debug, Default)]
+pub(crate) struct Hidden {
+    pub(crate) rows: Vec<bool>,
+    pub(crate) columns: Vec<bool>,
+}
+
+impl Hidden {
+    /// Whether nothing shows of a cell.
+    fn hides(&self, cell: &Cell) -> bool {
+        let columns = &self.columns[cell.column..];
+        let all = |tracks: &[bool]| !tracks.is_empty() && !tracks.contains(&false);
+        self.rows[cell.row] || all(&columns[..cell.columns.min(columns.len())])
+    }
+
+    fn hides_part(&self, part: &Part) -> bool {
+        !part.rows.is_empty() && !self.rows[part.rows.clone()].contains(&false)
+    }
+}
+
+/// Takes the sizes of hidden tracks away and gives where each track starts, in groups with
+/// the spacing between them, and where the last ends. A hidden track has no spacing.
+fn place_tracks(
+    sizes: &mut [f32],
+    hidden: &[bool],
+    groups: impl Iterator<Item = Range<usize>>,
+    start: f32,
+    spacing: f32,
+) -> (Vec<f32>, f32) {
+    let mut starts = Vec::with_capacity(sizes.len());
+    let mut edge = start;
+    for (index, group) in groups.enumerate() {
+        if index > 0 {
+            edge += spacing;
+        }
+        let mut is_first = true;
+        for track in group {
+            if hidden[track] {
+                sizes[track] = 0.0;
+            } else if !std::mem::take(&mut is_first) {
+                edge += spacing;
+            }
+            starts.push(edge);
+            edge += sizes[track];
+        }
+    }
+    (starts, edge)
 }
 
 #[derive(Debug)]
 pub(crate) struct Row {
     /// The row's own `height`, a minimum for the row.
     pub(crate) height: Dimension,
+    /// Whether `visibility: collapse` takes its room away.
+    pub(crate) is_hidden: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -515,7 +568,13 @@ impl PartBoxes {
                 }
                 None => (&mut *overflow, &mut *candidates),
             };
-            include(overflow, reach);
+            let is_hidden = match (&table.hidden, &tree[id].content) {
+                (Some(hidden), Content::Part(part)) => hidden.hides_part(&table.parts[part.index]),
+                _ => false,
+            };
+            if !is_hidden {
+                include(overflow, reach);
+            }
             output.oof_candidates.translate(location);
             candidates.append(&mut output.oof_candidates);
             if let Some(stack) = &tree[id].stack {
@@ -776,7 +835,14 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
     } else {
         0.0
     };
-    let block_spacing = if row_count > 0 {
+    // Chromium shares a height out as if rows without cells had spacing around them, but
+    // places them without.
+    let row_spacing = if column_count > 0 {
+        spacing.height
+    } else {
+        0.0
+    };
+    let block_spacing = if row_count > 0 && column_count > 0 {
         spacing.height * (row_count + 1) as f32
     } else {
         0.0
@@ -874,11 +940,12 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
     }
     let grid_width = width.max(table_min);
     let target = (grid_width - extras).max(0.0);
-    let widths = if fixed_layout {
+    let mut widths = if fixed_layout {
         distribute_fixed(&columns, target)
     } else {
         distribute_auto(&columns, target, true)
     };
+    let hidden = table.hidden.as_deref();
     let mut lefts = Vec::with_capacity(column_count);
     if rtl {
         let mut edge = grid_width - inset.right - spacing.width;
@@ -902,7 +969,7 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
         .iter()
         .map(|&child| pads_by_percent(&tree[child].style))
         .collect();
-    let span_width = |cell: &Cell| {
+    let span_width = |cell: &Cell, widths: &[f32]| {
         let range = cell.column..(cell.column + cell.columns).min(column_count);
         widths[range.clone()].iter().sum::<f32>()
             + spacing.width * range.len().saturating_sub(1) as f32
@@ -926,12 +993,14 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
     let places = input.run_mode == RunMode::PerformLayout;
     // Nothing in these cells goes by the height of the row.
     let as_measured: Vec<bool> = (table.cells.iter().zip(&children))
-        .map(|(cell, &child)| places && !has_height && stays_as_measured(tree, child, cell))
+        .map(|(cell, &child)| {
+            places && !has_height && hidden.is_none() && stays_as_measured(tree, child, cell)
+        })
         .collect();
     let mut measures = Vec::with_capacity(table.cells.len());
     for (order, (cell, &child)) in table.cells.iter().zip(&children).enumerate() {
         let by_percent = percent_padding[order];
-        let width = span_width(cell);
+        let width = span_width(cell, &widths);
         let basis = if by_percent { measured_width } else { width };
         // The lines that a clamp shows depend on what is before them.
         let known = tree[child].cache.found.as_ref();
@@ -1018,11 +1087,17 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
         };
         content.max(measure.specified)
     };
+    // Where only cells over more rows are on the baseline, the row reaches down to it.
+    let mut hangs = baselines.clone();
+    let single = table.cells.iter().zip(&measures);
+    for (cell, _) in single.filter(|(cell, measure)| cell.rows == 1 && measure.on_baseline) {
+        hangs[cell.row] = None;
+    }
     for (cell, measure) in table.cells.iter().zip(&measures) {
         let row = &mut rows[cell.row];
         if cell.rows > 1 {
             row.starts_span = true;
-            row.height = row.height.max(baselines[cell.row].unwrap_or(0.0));
+            row.height = row.height.max(hangs[cell.row].unwrap_or(0.0));
             continue;
         }
         row.height = row.height.max(needed(cell, measure));
@@ -1036,7 +1111,12 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
     let mut spanning: Vec<usize> = (0..table.cells.len())
         .filter(|&index| table.cells[index].rows > 1)
         .collect();
-    spanning.sort_by_key(|&index| table.cells[index].rows);
+    // A cell within the rows of another one comes before that, and any others go from the
+    // top down.
+    spanning.sort_by_key(|&index| {
+        let cell = &table.cells[index];
+        (cell.row + cell.rows, Reverse(cell.row))
+    });
     for index in spanning {
         let cell = &table.cells[index];
         let range = cell.row..(cell.row + cell.rows).min(row_count);
@@ -1061,7 +1141,7 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
         height - edges - around_groups,
         spacing.height,
     );
-    let heights: Vec<f32> = rows.iter().map(|row| row.height).collect();
+    let mut heights: Vec<f32> = rows.iter().map(|row| row.height).collect();
 
     // A row with no baseline-aligned cell takes its baseline from the lowest
     // content box bottom among its cells.
@@ -1075,22 +1155,58 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
             *baseline = Some(baseline.map_or(bottom, |b| b.max(bottom)));
         }
     }
-    let mut tops = Vec::with_capacity(row_count);
-    let mut edge = inset.top + spacing.height;
-    for height in &heights {
-        tops.push(edge);
-        edge += height + spacing.height;
-    }
+    let mut size = Size { width, height };
+    let mut row_width = row_width;
+    let tops = if let Some(hidden) = hidden {
+        let top = inset.top + row_spacing;
+        let all = heights.iter().sum::<f32>() + row_spacing * row_count.max(1) as f32 + top;
+        let groups = groups.iter().map(|group| group.rows.clone());
+        let (tops, end) = place_tracks(&mut heights, &hidden.rows, groups, top, row_spacing);
+        size.height -= (all - row_spacing - end).max(0.0);
+        let start = inset.left + spacing.width;
+        let columns = std::iter::once(0..column_count);
+        let (starts, end) =
+            place_tracks(&mut widths, &hidden.columns, columns, start, spacing.width);
+        let taken = (row_width - (end - start)).max(0.0);
+        // As in Chromium one that is given its width keeps it, and so do its rows, but
+        // not in a grid.
+        let in_grid = tree[id].parent.is_some_and(|around| {
+            let around = &tree[around];
+            matches!(around.content, Content::Container) && around.style.display == Display::Grid
+        });
+        if input.known_dimensions.width.is_none() || in_grid {
+            size.width -= taken;
+            row_width = end - start;
+        }
+        lefts = starts;
+        if rtl {
+            for (left, width) in lefts.iter_mut().zip(&widths) {
+                *left = size.width - (*left - inset.left) - inset.right - width;
+            }
+        }
+        tops
+    } else {
+        let mut edge = inset.top + row_spacing;
+        let place = |height: &f32| {
+            let top = edge;
+            edge += height + row_spacing;
+            top
+        };
+        heights.iter().map(place).collect()
+    };
     let first_baseline = (0..row_count)
         .find(|&row| occupied[row])
-        .and_then(|row| row_baselines[row].map(|baseline| tops[row] + baseline))
+        .and_then(|row| {
+            let is_hidden = hidden.is_some_and(|hidden| hidden.rows[row]);
+            let baseline = row_baselines[row].filter(|_| !is_hidden);
+            (baseline.is_some() || is_hidden).then(|| tops[row] + baseline.unwrap_or(0.0))
+        })
         .filter(|_| !contain.suppresses_baseline());
     let baselines = Baselines {
         first: first_baseline,
         // Chromium gives a table the same first and last baseline.
         last: first_baseline,
     };
-    let size = Size { width, height };
     if input.run_mode == RunMode::ComputeSize {
         let mut output = LayoutOutput::from_outer_size(size);
         output.baselines = baselines;
@@ -1111,7 +1227,7 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
             })
             .collect::<Vec<_>>();
         let columns = if column_count == 0 {
-            [inset.left; 2]
+            [inset.left, (size.width - inset.right).max(inset.left)]
         } else {
             let first = lefts.iter().copied().fold(f32::INFINITY, f32::min);
             let last = lefts
@@ -1119,7 +1235,14 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
                 .zip(&widths)
                 .map(|(left, width)| left + width)
                 .fold(f32::NEG_INFINITY, f32::max);
-            [first, last]
+            [
+                first,
+                if hidden.is_some() {
+                    first + row_width
+                } else {
+                    last
+                },
+            ]
         };
         let each_column = if table.column_parts.is_empty() {
             Vec::new()
@@ -1143,10 +1266,34 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
     for (order, ((cell, measure), &child)) in
         table.cells.iter().zip(&measures).zip(&children).enumerate()
     {
-        let width = span_width(cell);
+        let mut width = span_width(cell, &widths);
         let rows = cell.row..(cell.row + cell.rows).min(row_count);
-        let height = heights[rows.clone()].iter().sum::<f32>()
+        let mut height = heights[rows.clone()].iter().sum::<f32>()
             + spacing.height * rows.len().saturating_sub(1) as f32;
+        let mut is_hidden = false;
+        if let Some(hidden) = &table.hidden {
+            // It goes from the start of its first track to the end of its last.
+            let [first, last] = match rtl {
+                false => [
+                    cell.column,
+                    (cell.column + cell.columns).min(column_count) - 1,
+                ],
+                true => [
+                    (cell.column + cell.columns).min(column_count) - 1,
+                    cell.column,
+                ],
+            };
+            width = lefts[last] + widths[last] - lefts[first];
+            height = match hidden.rows[cell.row] {
+                true => 0.0,
+                false => tops[rows.end - 1] + heights[rows.end - 1] - tops[cell.row],
+            };
+            is_hidden = hidden.hides(cell);
+        }
+        if tree[child].in_hidden_track != is_hidden {
+            tree[child].in_hidden_track = is_hidden;
+            tree.boxes.mark_stale(child);
+        }
         let last_column = (cell.column + cell.columns).min(column_count) - 1;
         let x = if rtl {
             lefts[last_column]
@@ -1304,7 +1451,10 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
             cell_overflow,
             cell_contain.contains_scrollable_overflow(),
         );
-        include(overflow, reach);
+        // A hidden row still scrolls what is in it, but nothing around does.
+        if !is_hidden || part.is_some() && width > 0.0 {
+            include(overflow, reach);
+        }
     }
     let place = (row_width, rtl, same_tracks);
     parts.place(
@@ -1494,6 +1644,12 @@ fn column_constraints(
             ExpandedDimension::Percent(percent) => (None, Some(percent)),
             _ => (sizes.width.maybe_resolve(None, resolve), None),
         };
+        // A table with a fixed layout is no narrower than those.
+        let min = if fixed_layout {
+            min.max(width.unwrap_or(0.0))
+        } else {
+            min
+        };
         *column = Column {
             min,
             max: width.unwrap_or(0.0).max(min),
@@ -1543,6 +1699,11 @@ fn column_constraints(
             // The widths of `<col>` win over those of cells.
             for index in cell.column..cell.column + span {
                 if !from_columns[index] {
+                    columns[index] = column;
+                } else if let Some(percent) = columns[index].percent
+                    && column.percent > Some(percent)
+                {
+                    // Of two shares the larger one counts.
                     columns[index] = column;
                 }
             }

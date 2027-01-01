@@ -243,7 +243,12 @@ impl<'a> Geometry<'a> {
     pub fn part_overflow(&self, owner: NodeId, around: FragmentId, rect: Rect) -> Rect {
         let looked = &self.index.looked;
         let mut all = rect;
-        let mut add = |cell: &Fragment, groups: Point| {
+        let mut add = |cell: &Fragment, groups: Point, is_own: bool| {
+            // Nothing scrolls what `visibility: collapse` hides, but the row itself.
+            let is_hidden = cell.style.properties.clip_rect == Some(Rect::default());
+            if is_hidden && (!is_own || cell.border_box.size.width == 0.0) {
+                return;
+            }
             looked.set(looked.get() + 1);
             let mut own = cell.border_box;
             if cell.scroll.is_none() {
@@ -276,7 +281,7 @@ impl<'a> Geometry<'a> {
                     boxes.for_each(|cell| {
                         let (groups, is_in) = groups_around(cell);
                         loose |= !is_in;
-                        add(cell, groups);
+                        add(cell, groups, part == owner);
                     });
                 } else if self.document.is_text(child) {
                     loose |= !is_space(self.document, child);
@@ -295,7 +300,7 @@ impl<'a> Geometry<'a> {
                 child
                     .filter(|child| parts.contains(&child.owner))
                     .into_iter()
-                    .for_each(|cell| add(cell, Point::default()));
+                    .for_each(|cell| add(cell, Point::default(), cell.owner == owner));
             }
         }
         all

@@ -30,6 +30,8 @@ pub(crate) struct Borders {
     down: Vec<Edge>,
     /// Where the edges of the columns are in the table's border box.
     lines: Vec<f32>,
+    /// How many edges of each row Chromium keeps.
+    kept: usize,
 }
 
 /// What an edge draws, by its index in the sides, and the box that it is from,
@@ -100,6 +102,12 @@ impl Collector {
         let borders = &mut self.borders;
         let order = self.order;
         self.order += 1;
+        let shows = |side: CollapsedSide| side.side.style != BorderStyle::None;
+        if shows(top) || shows(bottom) || shows(end) {
+            borders.kept = borders.kept.max(columns.end + 1);
+        } else if shows(start) {
+            borders.kept = borders.kept.max(columns.start + 2);
+        }
         for (side, row) in [(top, rows.start), (bottom, rows.end)] {
             let from = row * borders.columns;
             let edges = from + columns.start..from + columns.end;
@@ -167,6 +175,7 @@ impl Borders {
             across: vec![NONE; (rows + 1) * columns],
             down: vec![NONE; rows * (columns + 1)],
             lines: Vec::new(),
+            kept: 0,
         };
         for (cell, _) in cells {
             let (rows, own) = borders.area(cell);
@@ -174,9 +183,11 @@ impl Borders {
                 for column in own.clone() {
                     if row > rows.start {
                         borders.across[row * columns + column] = INSIDE;
+                        borders.kept = borders.kept.max(column + 2);
                     }
                     if column > own.start {
                         borders.down[row * (columns + 1) + column] = INSIDE;
+                        borders.kept = borders.kept.max(column + 2);
                     }
                 }
             }
@@ -259,9 +270,21 @@ impl Borders {
             self.widest(edges.iter().copied()) / 2.0
         };
         let down = |column: usize| {
-            let edges = rows
-                .clone()
-                .map(|row| self.down[row * (self.columns + 1) + column]);
+            let edges = rows.clone().filter_map(|row| {
+                let (mut row, mut column) = (row, column);
+                // Chromium keeps the edges up to the last with a border, one row after the
+                // other, and finds one of a later row past those. It makes room for that
+                // at the end of a cell, but draws none.
+                if column >= self.kept && columns.start < self.kept {
+                    let at = row * self.kept + column;
+                    (row, column) = (at / self.kept, at % self.kept);
+                }
+                let edge = row * (self.columns + 1) + column;
+                self.down
+                    .get(edge)
+                    .filter(|_| column <= self.columns)
+                    .copied()
+            });
             self.widest(edges) / 2.0
         };
         let (start, end) = (down(columns.start), down(columns.end));
