@@ -465,6 +465,13 @@ pub trait LayoutBlockContainer: LayoutPartialTree {
     /// Interpreted in the container's axes (see [`LayoutPartialTree::get_core_container_style`]).
     fn get_block_child_style(&self, child_node_id: NodeId) -> Self::BlockItemStyle<'_>;
 
+    /// Vellium: the only child of a block whose own style is all that decides on its layout, if that
+    /// is text in the flow without a margin, edges or a size. Another block gives none.
+    #[inline(always)]
+    fn only_line(&self, _node: NodeId) -> Option<NodeId> {
+        None
+    }
+
     /// Vellium: whether a block is at least as high as the floats in it, if it has a context of its own.
     #[inline(always)]
     fn grows_with_floats(&self, _node: NodeId) -> bool {

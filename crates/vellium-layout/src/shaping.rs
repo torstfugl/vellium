@@ -20,7 +20,7 @@ use vellium_types::NodeId;
 
 use crate::{
     Css, Id,
-    inline::KEPT_STYLES,
+    inline::{Extents, KEPT_STYLES, LineSpace, Setting, measure_text},
     sharing::{self, Queue, Share, Worker},
 };
 
@@ -123,9 +123,30 @@ pub(crate) struct Paragraph {
     /// Where inline boxes with padding start and end.
     pub edges: Vec<(usize, bool)>,
     pub boxes: Vec<InlineBox>,
+    /// The style and the setting to measure a plain text with, if its box will ask.
+    pub measured_for: Option<(Css, Setting)>,
+}
+
+/// A paragraph that is shaped, and maybe measured.
+pub(crate) struct ShapedText {
+    pub layout: TextLayout<TextBrush>,
+    pub extents: Option<Extents>,
 }
 
 impl Paragraph {
+    /// Shapes the text for its own box and measures it where that is asked for.
+    fn prepare(
+        &self,
+        layout: &mut LayoutContext<TextBrush>,
+        fonts: &mut FontContext,
+        room: &mut TextLayout<TextBrush>,
+    ) -> ShapedText {
+        let layout = self.shape(layout, fonts);
+        let measured_for = self.measured_for.as_ref();
+        let extents = measured_for.map(|(css, setting)| measure_text(&layout, room, css, setting));
+        ShapedText { layout, extents }
+    }
+
     pub fn shape(
         &self,
         layout: &mut LayoutContext<TextBrush>,
@@ -176,12 +197,16 @@ impl Paragraph {
 /// Small paragraphs by their text, to shape those with the same text and
 /// styles once.
 #[derive(Debug, Default)]
-pub(crate) struct ShapingCache(HashMap<Arc<String>, ShapedText>);
+pub(crate) struct ShapingCache(HashMap<Arc<String>, KeptText>);
 
 #[derive(Debug)]
-struct ShapedText {
+struct KeptText {
     style: ShapingStyle,
     layout: Arc<TextLayout<TextBrush>>,
+    /// How large it is in a paragraph with this style.
+    extents: Option<(Css, Extents)>,
+    /// Its last lines, with the style and the space that they are for.
+    lines: Option<(Css, LineSpace, Arc<TextLayout<TextBrush>>)>,
     used: bool,
 }
 
@@ -203,12 +228,73 @@ impl ShapingCache {
         // Keep small reused paragraphs through the next layout, bounded
         // independently of the number of elements in the document.
         if self.0.len() < 2048 {
-            let shaped = ShapedText {
+            let shaped = KeptText {
                 style: paragraph.style.clone(),
                 layout: Arc::clone(layout),
+                extents: None,
+                lines: None,
                 used: true,
             };
             self.0.insert(Arc::clone(&paragraph.text), shaped);
+        }
+    }
+
+    /// How large a text shaped as `layout` is in a paragraph with a style.
+    pub fn extents(
+        &self,
+        text: &String,
+        layout: &Arc<TextLayout<TextBrush>>,
+        css: &Css,
+    ) -> Option<Extents> {
+        let shaped = self.0.get(text)?;
+        let (known, extents) = shaped.extents.as_ref()?;
+        let same = Arc::ptr_eq(&shaped.layout, layout) && style::servo_arc::Arc::ptr_eq(known, css);
+        same.then_some(*extents)
+    }
+
+    pub fn keep_extents(
+        &mut self,
+        text: &String,
+        layout: &Arc<TextLayout<TextBrush>>,
+        css: &Css,
+        extents: Extents,
+    ) {
+        if let Some(shaped) = self.0.get_mut(text)
+            && Arc::ptr_eq(&shaped.layout, layout)
+        {
+            shaped.extents = Some((css.clone(), extents));
+        }
+    }
+
+    /// The lines of a text shaped as `layout` that the last paragraph with this style
+    /// had in such a space. Most columns of a table have some texts many times.
+    pub fn lines(
+        &self,
+        text: &String,
+        layout: &Arc<TextLayout<TextBrush>>,
+        css: &Css,
+        space: LineSpace,
+    ) -> Option<Arc<TextLayout<TextBrush>>> {
+        let shaped = self.0.get(text)?;
+        let (style, known, lines) = shaped.lines.as_ref()?;
+        let same = Arc::ptr_eq(&shaped.layout, layout)
+            && style::servo_arc::Arc::ptr_eq(style, css)
+            && *known == space;
+        same.then(|| Arc::clone(lines))
+    }
+
+    pub fn keep_lines(
+        &mut self,
+        text: &String,
+        layout: &Arc<TextLayout<TextBrush>>,
+        css: &Css,
+        space: LineSpace,
+        lines: &Arc<TextLayout<TextBrush>>,
+    ) {
+        if let Some(shaped) = self.0.get_mut(text)
+            && Arc::ptr_eq(&shaped.layout, layout)
+        {
+            shaped.lines = Some((css.clone(), space, Arc::clone(lines)));
         }
     }
 
@@ -228,7 +314,7 @@ fn next_ticket() -> Ticket {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-type ShapedAhead = (Ticket, Paragraph, TextLayout<TextBrush>);
+type ShapedAhead = (Ticket, Paragraph, ShapedText);
 
 /// What a worker shapes at once, and with what.
 struct Part {
@@ -310,7 +396,7 @@ impl Ahead {
     }
 
     /// The shaped paragraph with this ticket, if it is there.
-    pub fn take_ready(&mut self, ticket: Ticket) -> Option<(Paragraph, TextLayout<TextBrush>)> {
+    pub fn take_ready(&mut self, ticket: Ticket) -> Option<(Paragraph, ShapedText)> {
         while let Some(part) = self.queue.as_mut().and_then(Queue::ready) {
             store(&mut self.shaped, part);
         }
@@ -319,11 +405,7 @@ impl Ahead {
 
     /// The shaped paragraph with this ticket. Without one the caller has to
     /// shape it.
-    pub fn take(
-        &mut self,
-        ticket: Ticket,
-        fonts: &mut Fonts,
-    ) -> Option<(Paragraph, TextLayout<TextBrush>)> {
+    pub fn take(&mut self, ticket: Ticket, fonts: &mut Fonts) -> Option<(Paragraph, ShapedText)> {
         let first = self.first;
         let queue = self.queue.as_mut().filter(|_| ticket > first)?;
         loop {
@@ -342,7 +424,7 @@ impl Ahead {
     }
 }
 
-type ShapedByTicket = FxHashMap<Ticket, (Paragraph, TextLayout<TextBrush>)>;
+type ShapedByTicket = FxHashMap<Ticket, (Paragraph, ShapedText)>;
 
 fn store(shaped: &mut ShapedByTicket, part: Vec<ShapedAhead>) {
     shaped.extend(
@@ -356,8 +438,9 @@ fn shape_part(
     layout: &mut LayoutContext<TextBrush>,
     fonts: &mut FontContext,
 ) -> Vec<ShapedAhead> {
+    let mut room = TextLayout::new();
     let shape = |(ticket, paragraph): (Ticket, Paragraph)| {
-        let shaped = paragraph.shape(layout, fonts);
+        let shaped = paragraph.prepare(layout, fonts, &mut room);
         (ticket, paragraph, shaped)
     };
     paragraphs.into_iter().map(shape).collect()
@@ -376,7 +459,7 @@ pub(crate) fn helpers(paragraphs: usize, bytes: usize) -> usize {
 pub(crate) fn shape_all(
     paragraphs: Vec<Paragraph>,
     fonts: &mut Fonts,
-) -> (Arc<Vec<Paragraph>>, Vec<Option<TextLayout<TextBrush>>>) {
+) -> (Arc<Vec<Paragraph>>, Vec<Option<ShapedText>>) {
     let bytes = paragraphs.iter().map(|one| one.text.len()).sum();
     let helpers = helpers(paragraphs.len(), bytes);
     let paragraphs = Arc::new(paragraphs);
@@ -386,8 +469,9 @@ pub(crate) fn shape_all(
         let paragraphs = Arc::clone(&paragraphs);
         Box::new(move || {
             if let Some(shapers) = shapers.filter(|_| !share.is_empty()) {
+                let mut room = TextLayout::new();
                 shapers.with(|layout, fonts| {
-                    share.work(|index| paragraphs[index].shape(layout, fonts));
+                    share.work(|index| paragraphs[index].prepare(layout, fonts, &mut room));
                 });
             }
         })
@@ -395,8 +479,9 @@ pub(crate) fn shape_all(
     let Fonts {
         layout, context, ..
     } = fonts;
+    let mut room = TextLayout::new();
     let shaped = sharing::share(paragraphs.len(), helpers, help, |index| {
-        paragraphs[index].shape(layout, context)
+        paragraphs[index].prepare(layout, context, &mut room)
     });
     (paragraphs, shaped)
 }

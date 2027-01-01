@@ -1205,6 +1205,7 @@ impl<'a, 'b> Builder<'a, 'b> {
         let has_items = matches!(node.style.display, Display::Flex | Display::Grid);
         inline.continues = !has_items && !self.tree.split_children(parent).1.is_empty();
         inline.groups = self.take_groups();
+        inline.is_measured = self.asks_for_width(owner, css);
         // Relative inline boxes go on after the block that ends this line.
         tokens.extend(self.movers.iter().cloned().map(Token::Relative));
         if self.align != VerticalAlign::BASELINE {
@@ -1233,6 +1234,28 @@ impl<'a, 'b> Builder<'a, 'b> {
         self.tree[parent].children.push(id);
         self.tree.note_text(id);
         self.tree[parent].floats_pass_line |= took_floats;
+    }
+
+    /// Whether a box goes by how wide the text in it is.
+    fn asks_for_width(&self, owner: NodeId, css: &Css) -> bool {
+        use style::computed_values::flex_direction::T as Direction;
+        if css.get_display().inside() == DisplayInside::TableCell
+            || css.get_box().float.is_floating()
+        {
+            return true;
+        }
+        let parent = self.document.flat_parent(owner);
+        let Some(around) = parent.and_then(|parent| self.document.computed_style(parent)) else {
+            return false;
+        };
+        match around.get_display().inside() {
+            DisplayInside::Flex => matches!(
+                around.get_position().flex_direction,
+                Direction::Row | Direction::RowReverse
+            ),
+            DisplayInside::Grid => true,
+            _ => false,
+        }
     }
 
     /// Floats with no line to be on are blocks like others. Tells whether there

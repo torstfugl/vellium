@@ -25,7 +25,7 @@ use crate::{
     fragments::Placed,
     fragments::glyphs::{LineItem, list_new},
     relative::{Mover, Relative},
-    shaping::{self, Paragraph, RunStyles, ShapingCache, ShapingStyle, Span},
+    shaping::{self, Paragraph, RunStyles, ShapedText, ShapingCache, ShapingStyle, Span},
     sources::{Source, Sources},
     tree::{BoxTree, Content, Footing},
 };
@@ -271,6 +271,8 @@ pub(crate) struct Inline {
     pub(crate) continues: bool,
     /// Whether a block in one of its inline boxes ends it.
     pub(crate) goes_on: bool,
+    /// Whether the box around it is as wide as its content, or asks for that.
+    pub(crate) is_measured: bool,
     /// Where text can wrap though it cannot in the inline box that ends there.
     wraps_after: Vec<usize>,
     /// The inline boxes in it that its lines place by their content.
@@ -332,6 +334,7 @@ fn unsized_object(id: Id, kind: InlineBoxKind, index: usize) -> InlineBox {
 }
 
 /// What the lines of a paragraph go by besides its style and its width.
+#[derive(Debug)]
 pub(crate) struct Setting {
     continues: bool,
     tabs: bool,
@@ -423,11 +426,57 @@ pub(crate) fn break_text(
     room_for_edges
 }
 
+/// How large a text is, and how far down its first and its last baseline are.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Extent {
+    size: Size<f32>,
+    baselines: Baselines,
+}
+
+/// A text at its least and at its greatest width.
+pub(crate) type Extents = [Extent; 2];
+
+/// Measures a text without anything else in it at both widths. Its lines go into
+/// `room`.
+pub(crate) fn measure_text(
+    layout: &TextLayout<TextBrush>,
+    room: &mut TextLayout<TextBrush>,
+    css: &Css,
+    setting: &Setting,
+) -> Extents {
+    room.take_shaped(layout);
+    setting.apply(room, css, None);
+    let wrap = (WrapStyle::Fill, vellium_text::hyphen_cost(css), usize::MAX);
+    let mut content = None;
+    let mut measure = |space, content: &mut _| {
+        break_text(room, space, (true, None), wrap, content);
+        let baseline = |line: parley::Line<'_, TextBrush>| line.metrics().baseline;
+        Extent {
+            size: Size {
+                width: Inline::width(room, f32::NEG_INFINITY),
+                height: room.height(),
+            },
+            baselines: Baselines {
+                first: room.lines().next().map(baseline),
+                last: room.lines().next_back().map(baseline),
+            },
+        }
+    };
+    let least = measure(AvailableSpace::MinContent, &mut content);
+    // Most short texts have no place to wrap at.
+    if content.is_some_and(|content| content.min == content.max) {
+        return [least; 2];
+    }
+    [least, measure(AvailableSpace::MaxContent, &mut None)]
+}
+
 /// A paragraph shaped around inline boxes of these sizes.
 #[derive(Debug)]
 pub(crate) struct Shaped {
     pub boxes: Vec<InlineBox>,
     pub layout: Arc<TextLayout<TextBrush>>,
+    /// What came of it with the style of the paragraph, if it was asked for.
+    pub extents: Option<Extents>,
 }
 
 impl Shaped {
@@ -436,16 +485,22 @@ impl Shaped {
     fn shared(
         shapes: &mut ShapingCache,
         paragraph: &Paragraph,
-        layout: TextLayout<TextBrush>,
+        ShapedText { layout, extents }: ShapedText,
         shares: bool,
     ) -> Self {
         let layout = Arc::new(layout);
         if shares {
             shapes.insert(paragraph, &layout);
+            if let Some((extents, (css, setting))) = extents.zip(paragraph.measured_for.as_ref())
+                && !setting.continues
+            {
+                shapes.keep_extents(&paragraph.text, &layout, css, extents);
+            }
         }
         Self {
             boxes: paragraph.boxes.clone(),
             layout,
+            extents,
         }
     }
 
@@ -640,7 +695,7 @@ pub(crate) struct LineVariant {
 
 /// The room there is for lines.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct LineSpace {
+pub(crate) struct LineSpace {
     width: AvailableSpace,
     /// Whether the text can choose its width up to that.
     open: bool,
@@ -669,6 +724,32 @@ impl LineCache {
         }
         self.shapes.finish_layout();
         self.styles.finish_layout();
+    }
+
+    /// Shapes a paragraph around boxes of these sizes, unless another one had the same
+    /// text and styles.
+    fn shape(
+        &mut self,
+        inline: &Inline,
+        around: (NodeId, &Css),
+        boxes: Vec<InlineBox>,
+        fonts: &mut Fonts,
+        count: &mut u64,
+    ) -> Arc<TextLayout<TextBrush>> {
+        let paragraph = inline.paragraph(around, boxes, &mut self.styles, fonts);
+        let shares = inline.shares_shaping();
+        if shares && let Some(known) = self.shapes.get(&inline.text, &paragraph.style) {
+            return known;
+        }
+        *count += 1;
+        let Fonts {
+            layout, context, ..
+        } = fonts;
+        let layout = Arc::new(paragraph.shape(layout, context));
+        if shares {
+            self.shapes.insert(&paragraph, &layout);
+        }
+        layout
     }
 
     /// Keeps the lines of a paragraph that is gone for one that takes its place with
@@ -776,6 +857,7 @@ impl Inline {
             hyphenates: false,
             continues: false,
             goes_on: false,
+            is_measured: false,
             wraps_after: Vec::new(),
             groups: Vec::new(),
             layout: None,
@@ -1526,6 +1608,7 @@ impl Inline {
             },
             edges,
             boxes,
+            measured_for: None,
         }
     }
 
@@ -1556,6 +1639,7 @@ impl Inline {
         Some(Shaped {
             boxes: shaped.boxes.clone(),
             layout: Arc::clone(&shaped.layout),
+            extents: None,
         })
     }
 
@@ -1612,6 +1696,22 @@ impl Inline {
             spans.retain(|span| !span.range.is_empty());
             spans.sort_by_key(|span| span.range.start);
         }
+    }
+
+    /// Whether nothing else is in it, not even the edge of an inline box.
+    pub(crate) fn has_only_text(&self) -> bool {
+        self.objects.is_empty() && !self.text.is_empty()
+    }
+
+    /// Whether there is nothing in it but text that is as large at its least and its
+    /// greatest width as [`measure_text`] says.
+    fn is_plain(&self, css: &Css) -> bool {
+        use style::values::specified::box_::DisplayInside;
+        self.objects.is_empty()
+            && self.groups.is_empty()
+            && !(self.hyphenates || self.is_control || self.single_line)
+            && !(self.text.is_empty() || self.text.ends_with('\n'))
+            && css.get_display().inside() != DisplayInside::Flex
     }
 
     fn shares_shaping(&self) -> bool {
@@ -2022,7 +2122,10 @@ impl BoxTree<'_> {
         };
         let boxes = inline.objects.iter().map(place).collect();
         let styles = &mut self.lines.styles;
-        let paragraph = inline.paragraph((node.owner, css), boxes, styles, self.fonts);
+        let mut paragraph = inline.paragraph((node.owner, css), boxes, styles, self.fonts);
+        if inline.is_measured && inline.is_plain(css) {
+            paragraph.measured_for = Some((css.clone(), inline.setting()));
+        }
         let known = inline.shares_shaping()
             && (!ahead.texts.insert(Arc::clone(&inline.text))
                 || (self.lines.shapes)
@@ -2110,18 +2213,93 @@ impl BoxTree<'_> {
         true
     }
 
+    /// What a plain text answers to the question for its least or its greatest width.
+    /// That for the other one mostly follows.
+    fn extent(
+        &mut self,
+        id: Id,
+        inline: &mut Inline,
+        input: &LayoutInput,
+        width: AvailableSpace,
+    ) -> Option<Extent> {
+        let node = &self.boxes[id];
+        let css = node.css.as_ref().expect("inline formatting style");
+        let which = match width {
+            AvailableSpace::MinContent => 0,
+            AvailableSpace::MaxContent => 1,
+            AvailableSpace::Definite(_) => return None,
+        };
+        if input.run_mode != RunMode::ComputeSize
+            || input.known_dimensions.width.is_some()
+            || input.parent_size.width.is_some()
+            || self.clamp.is_some()
+            || !inline.is_plain(css)
+        {
+            return None;
+        }
+        let cache = &mut *self.lines;
+        let mut shaped = inline.unbroken.take().unwrap_or_else(|| {
+            inline.space = None;
+            let layout = match cache.kept(node.owner, inline, css, None) {
+                Some(kept) => Arc::clone(kept),
+                None => {
+                    let count = &mut self.counts.paragraphs_shaped;
+                    cache.shape(inline, (node.owner, css), Vec::new(), self.fonts, count)
+                }
+            };
+            Shaped {
+                boxes: Vec::new(),
+                layout,
+                extents: None,
+            }
+        });
+        let extents = match shaped.extents {
+            Some(extents) => extents,
+            None => {
+                let setting = inline.setting();
+                let shares = inline.shares_shaping() && !inline.continues;
+                let shared =
+                    shares.then(|| cache.shapes.extents(&inline.text, &shaped.layout, css));
+                shared.flatten().unwrap_or_else(|| {
+                    let room = Arc::make_mut(cache.measure.get_or_insert_default());
+                    let extents = measure_text(&shaped.layout, room, css, &setting);
+                    if shares {
+                        let shapes = &mut cache.shapes;
+                        shapes.keep_extents(&inline.text, &shaped.layout, css, extents);
+                    }
+                    extents
+                })
+            }
+        };
+        shaped.extents = Some(extents);
+        inline.unbroken = Some(shaped);
+        Some(extents[which])
+    }
+
     fn format_lines(
         &mut self,
         id: Id,
         input: LayoutInput,
         available: Size<AvailableSpace>,
-        around: Option<&mut BlockContext<'_>>,
+        mut around: Option<&mut BlockContext<'_>>,
     ) -> InlineOutput {
         let content = std::mem::replace(&mut self[id].content, Content::Container);
         let Content::Inline(mut inline) = content else {
             unreachable!("inline layout expected")
         };
         self.take_shaped(&mut inline, true);
+        let has_floats = around
+            .as_mut()
+            .is_some_and(|around| around.has_active_floats(0.0));
+        if !has_floats && let Some(extent) = self.extent(id, &mut inline, &input, available.width) {
+            self[id].content = Content::Inline(inline);
+            return InlineOutput {
+                size: extent.size,
+                baselines: extent.baselines,
+                out_of_flow: OofCandidates::NONE,
+                reach: None,
+            };
+        }
         let foreseen = self.foresight.as_mut();
         let foreseen = foreseen.and_then(|foresight| foresight.take(id));
         let css = self[id].css.clone().expect("inline formatting style");
@@ -2397,6 +2575,7 @@ impl BoxTree<'_> {
             unbroken = Some(Shaped {
                 boxes: foreseen.boxes,
                 layout: Arc::clone(&foreseen.layout),
+                extents: None,
             });
             known_space = None;
             found = usable.then_some((foreseen.layout, foreseen.items));
@@ -2431,6 +2610,7 @@ impl BoxTree<'_> {
             unbroken = kept.map(|layout| Shaped {
                 boxes: Vec::new(),
                 layout: Arc::clone(layout),
+                extents: None,
             });
         }
         // The least and the greatest width come from lines that nothing else needs.
@@ -2454,26 +2634,27 @@ impl BoxTree<'_> {
             // Intrinsic widths and final layout use the same shaping.
             if !unbroken.as_mut().is_some_and(|shaped| shaped.fit(boxes)) {
                 let boxes: Vec<_> = objects.iter().map(|object| object.0.clone()).collect();
-                let paragraph =
-                    inline.paragraph((owner, &css), boxes.clone(), &mut cache.styles, fonts);
-                let known = inline
-                    .shares_shaping()
-                    .then(|| cache.shapes.get(&inline.text, &paragraph.style))
-                    .flatten();
-                let layout = known.unwrap_or_else(|| {
-                    *shaped += 1;
-                    let Fonts {
-                        layout, context, ..
-                    } = &mut **fonts;
-                    let layout = Arc::new(paragraph.shape(layout, context));
-                    if inline.shares_shaping() {
-                        cache.shapes.insert(&paragraph, &layout);
-                    }
-                    layout
+                let layout = cache.shape(&inline, (owner, &css), boxes.clone(), fonts, shaped);
+                unbroken = Some(Shaped {
+                    boxes,
+                    layout,
+                    extents: None,
                 });
-                unbroken = Some(Shaped { boxes, layout });
             }
             let shaped = unbroken.take().expect("shaped text");
+            // Others can have the same text in the same space.
+            let shares = Arc::strong_count(&shaped.layout) > 1
+                && inline.shares_shaping()
+                && !(measures || beside_floats || inline.continues)
+                && groups.is_empty();
+            if shares
+                && let shapes = &cache.shapes
+                && let Some(lines) = shapes.lines(&inline.text, &shaped.layout, &css, space)
+            {
+                boxes_around = Some(shaped.boxes);
+                return lines;
+            }
+            let shared = shares.then(|| Arc::clone(&shaped.layout));
             let mut lines = if measures {
                 let mut room = cache.measure.take().unwrap_or_default();
                 Arc::make_mut(&mut room).take_shaped(&shaped.layout);
@@ -2547,17 +2728,22 @@ impl BoxTree<'_> {
                 (wrap, hyphen_cost, most),
                 &mut content,
             );
+            if let Some(shaped) = shared {
+                let shapes = &mut cache.shapes;
+                shapes.keep_lines(&inline.text, &shaped, &css, space, &lines);
+            }
             lines
         };
         let layout = same.unwrap_or_else(build);
         inline.space = match (boxes_around.is_some(), &measured_from) {
-            (true, None) => Some(space).filter(|_| !beside_floats),
+            (true, None) => (!beside_floats).then_some(space),
             _ => known_space,
         };
         inline.unbroken = match boxes_around {
             Some(boxes) => Some(Shaped {
                 boxes,
                 layout: measured_from.unwrap_or_else(|| Arc::clone(&layout)),
+                extents: None,
             }),
             None => unbroken,
         };
@@ -3093,6 +3279,7 @@ mod tests {
         initial.unbroken = Some(Shaped {
             boxes: Vec::new(),
             layout: Arc::clone(&layout),
+            extents: None,
         });
         initial.space = space(width, None);
         cache.keep(owner, &initial, &css);

@@ -1033,6 +1033,27 @@ impl LayoutBlockContainer for BoxTree<'_> {
             clamp.note_height(height);
         }
     }
+    fn only_line(&self, id: Id) -> Option<Id> {
+        let node = &self[id];
+        let &[line] = &*node.children else {
+            return None;
+        };
+        let inline = &self[line];
+        let is_plain = self.clamp.is_none()
+            && matches!(&inline.content, Content::Inline(text) if text.has_only_text())
+            && matches!(node.content, Content::Container)
+            && matches!(node.style.display, Display::Block | Display::FlowRoot)
+            && node.rare.as_ref().is_none_or(|rare| {
+                rare.stack.is_none()
+                    && rare.gutter == Default::default()
+                    && rare.percentage_height.is_none()
+                    && rare.limits.is_none()
+                    && rare.clamps.is_none()
+            })
+            && inline.limits.is_none()
+            && inline.style.margin == Rect::zero();
+        is_plain.then_some(line)
+    }
     fn grows_with_floats(&self, id: Id) -> bool {
         self[id].clamps.is_none()
     }

@@ -761,6 +761,18 @@ impl<'a> BoxTree<'a> {
                 && !forgetful.contains(&id)
                 && node.anchored.is_none()
                 && old.full.is_some();
+            // A block asks about text alone in it without the floats there could be.
+            same &= !(matches!(&self[id].content, Content::Inline(text) if !text.has_only_text())
+                && old
+                    .full
+                    .as_ref()
+                    .is_some_and(|full| full.question.in_block.is_none())
+                && parent.is_some_and(|parent| {
+                    matches!(
+                        self[parent].style.display,
+                        taffy::Display::Block | taffy::Display::FlowRoot
+                    )
+                }));
             for answer in old.sizes.iter().chain(old.full.as_deref()) {
                 if !same {
                     break;

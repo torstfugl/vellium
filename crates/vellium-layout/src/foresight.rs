@@ -20,6 +20,9 @@ use crate::{
 /// The least text in a page that is worth it.
 pub(crate) const LEAST: usize = 30_000;
 
+/// A shorter text has its lines sooner than another thread could hand them over.
+const SHORT: usize = 80;
+
 /// How much text goes to a worker at once, and how much is on its way.
 const PART: usize = 6_000;
 const WINDOW: usize = 12 * PART;
@@ -52,7 +55,7 @@ pub(crate) struct Foreseen {
 fn break_ahead(part: Vec<Paragraph>) -> Vec<Foreseen> {
     let lines = |paragraph: Paragraph| {
         let Paragraph { css, width, .. } = paragraph;
-        let Shaped { boxes, layout } = paragraph.shaped;
+        let Shaped { boxes, layout, .. } = paragraph.shaped;
         let mut lines = unshared(layout);
         let layout = Arc::make_mut(&mut lines);
         paragraph.setting.apply(layout, &css, Some(width));
@@ -110,7 +113,7 @@ impl Foresight {
         while let Some((id, around)) = pending.pop() {
             let node = &tree[id];
             if let Content::Inline(inline) = &node.content {
-                if !inline.text.is_empty() && !inline.is_field() {
+                if inline.text.len() >= SHORT && !inline.is_field() {
                     bytes += inline.text.len();
                     let count = groups.len();
                     let group = *groups.entry(around).or_insert(count);

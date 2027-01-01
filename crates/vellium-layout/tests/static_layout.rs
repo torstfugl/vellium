@@ -76,6 +76,8 @@ mod late_tests;
 mod library_tests;
 #[path = "static_layout/masks.rs"]
 mod mask_tests;
+#[path = "static_layout/measured.rs"]
+mod measured_tests;
 #[path = "static_layout/nesting.rs"]
 mod nesting_tests;
 #[path = "static_layout/offsets.rs"]

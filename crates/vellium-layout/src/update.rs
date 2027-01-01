@@ -96,7 +96,15 @@ impl LayoutEngine {
         let mut tables = Tables::default();
         let mut kept_root = None;
         if let Some(old) = &mut retained {
-            self.leftovers.start(old.boxes.len());
+            // The pass that makes late fragments follows right after such an update.
+            let discards = all_changes.is_none_or(|changes| {
+                !(changes.children.is_empty()
+                    && changes.styles.is_empty()
+                    && changes.content.is_empty())
+            });
+            if discards {
+                self.leftovers.start(old.boxes.len());
+            }
             self.out.clear_marks(&mut old.boxes, fragments);
             tree.boxes = std::mem::take(&mut old.boxes);
             tree.calcs = std::mem::take(&mut old.calcs);

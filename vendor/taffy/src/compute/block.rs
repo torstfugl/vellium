@@ -491,6 +491,197 @@ pub fn compute_block_layout(
     inputs: LayoutInput,
     block_ctx: Option<&mut BlockContext<'_>>,
 ) -> LayoutOutput {
+    if block_ctx.is_none() {
+        if let Some(output) = compute_around_line(tree, node_id, inputs) {
+            #[cfg(debug_assertions)]
+            debug_assert_eq!(output, compute_any_block(tree, node_id, inputs, None), "a block around its text");
+            return output;
+        }
+    }
+    compute_any_block(tree, node_id, inputs, block_ctx)
+}
+
+/// Vellium: the layout of a block with a context of its own and nothing in it but its text, as
+/// [`compute_any_block`] has it. Cells, flex items and the like are mostly that.
+fn compute_around_line<Tree: LayoutBlockContainer>(
+    tree: &mut Tree,
+    node_id: NodeId,
+    inputs: LayoutInput,
+) -> Option<LayoutOutput> {
+    let line = tree.only_line(node_id)?;
+    let LayoutInput { parent_size, available_space, run_mode, sizing_mode, axis, .. } = inputs;
+    if inputs.vertical_margins_are_collapsible != Line::FALSE || run_mode == RunMode::PerformHiddenLayout {
+        return None;
+    }
+    let style = tree.get_block_container_style(node_id);
+    let overflow = style.overflow();
+    let contain = style.contain();
+    if overflow.x.is_scroll_container()
+        || overflow.y.is_scroll_container()
+        || contain.establishes_independent_formatting_context()
+        || style.aspect_ratio().is_some()
+        || style.align_content().keyword != AlignContentKeyword::Normal
+    {
+        return None;
+    }
+    let direction = style.direction();
+    let text_align = style.text_align();
+    let raw_margin = style.margin();
+    let raw_padding = style.padding();
+    let raw_border = style.border();
+    let edges = |tree: &Tree, width: Option<f32>| {
+        (
+            raw_padding.resolve_or_zero(width, |val, basis| tree.calc(val, basis)),
+            raw_border.resolve_or_zero(width, |val, basis| tree.calc(val, basis)),
+        )
+    };
+    let (padding, border) = edges(tree, parent_size.width);
+    let edge_sizes = (padding + border).sum_axes();
+    let adjustment = if style.box_sizing() == BoxSizing::ContentBox { edge_sizes } else { Size::ZERO };
+    let resolve = |size: Size<Option<f32>>| size.maybe_add(adjustment);
+    let size = resolve(style.size().maybe_resolve(parent_size, |val, basis| tree.calc(val, basis)));
+    let min_size = resolve(style.min_size().maybe_resolve(parent_size, |val, basis| tree.calc(val, basis)));
+    let max_size = resolve(style.max_size().maybe_resolve(parent_size, |val, basis| tree.calc(val, basis)));
+    drop(style);
+
+    let inherent = sizing_mode == SizingMode::InherentSize;
+    let fixed = min_size.zip_map(max_size, |min, max| match (min, max) {
+        (Some(min), Some(max)) if max <= min => Some(min),
+        _ => None,
+    });
+    let asked = if inherent { size.maybe_clamp(min_size, max_size) } else { Size::NONE };
+    let known = inputs.known_dimensions.or(fixed).or(asked).maybe_max(edge_sizes);
+    let measures = run_mode == RunMode::ComputeSize;
+    if measures {
+        match (known.width, known.height) {
+            (Some(width), Some(height)) => return Some(LayoutOutput::from_outer_size(Size { width, height })),
+            (Some(width), None) if axis == RequestedAxis::Horizontal => {
+                return Some(LayoutOutput::from_outer_size(Size { width, height: 0.0 }));
+            }
+            _ => {}
+        }
+    }
+    let width = known.width.unwrap_or_else(|| {
+        let available = Size {
+            width: available_space.width.maybe_sub(edge_sizes.width),
+            height: AvailableSpace::MinContent,
+        };
+        let horizontal = crate::AbsoluteAxis::Horizontal;
+        let none = Size::NONE;
+        let width =
+            tree.measure_child_size(line, none, none, available, SizingMode::InherentSize, horizontal, Line::TRUE);
+        (width.max(0.0) + edge_sizes.width)
+            .maybe_clamp(min_size.width, max_size.width)
+            .maybe_max(Some(edge_sizes.width))
+    });
+    if measures {
+        if let Some(height) = known.height {
+            return Some(LayoutOutput::from_outer_size(Size { width, height }));
+        }
+        if axis == RequestedAxis::Horizontal {
+            return Some(LayoutOutput::from_outer_size(Size { width, height: 0.0 }));
+        }
+    }
+
+    let (padding, border) = edges(tree, Some(parent_size.width.unwrap_or(width)));
+    let inset = padding + border;
+    let inner_width = (width - inset.horizontal_axis_sum()).max(0.0);
+    let percentage_height = known
+        .height
+        .filter(|_| inputs.known_dimensions_are_definite.height)
+        .or(if inherent { size.height.maybe_max(min_size.height) } else { None })
+        .maybe_sub(inset.vertical_axis_sum());
+    let mut content = tree.compute_child_layout(
+        line,
+        LayoutInput {
+            run_mode,
+            sizing_mode: SizingMode::InherentSize,
+            axis: RequestedAxis::Both,
+            known_dimensions: Size { width: Some(inner_width), height: None },
+            known_dimensions_are_definite: Size { width: true, height: true },
+            parent_size: Size { width: Some(inner_width), height: percentage_height },
+            available_space: Size {
+                width: AvailableSpace::Definite(inner_width),
+                height: AvailableSpace::MaxContent,
+            },
+            vertical_margins_are_collapsible: Line::TRUE,
+        },
+    );
+    if content.margins_can_collapse_through || !content.oof_candidates.is_empty() {
+        return None;
+    }
+    let mut location = Point {
+        x: match direction {
+            Direction::Ltr => inset.left,
+            Direction::Rtl => width - inset.right - content.size.width,
+        },
+        y: inset.top,
+    };
+    let free = (inner_width - content.size.width).max(0.0);
+    match (text_align, direction) {
+        (TextAlign::LegacyLeft, Direction::Rtl) => location.x -= free,
+        (TextAlign::LegacyRight, Direction::Ltr) => location.x += free,
+        (TextAlign::LegacyCenter, Direction::Ltr) => location.x += free / 2.0,
+        (TextAlign::LegacyCenter, Direction::Rtl) => location.x -= free / 2.0,
+        _ => {}
+    }
+    let content_height = f32_max(0.0, location.y + content.size.height + inset.bottom);
+    let height = known
+        .height
+        .unwrap_or(content_height.maybe_clamp(min_size.height, max_size.height))
+        .maybe_max(Some(edge_sizes.height));
+    let size = Size { width, height };
+    let margin = |side: LengthPercentageAuto| {
+        CollapsibleMarginSet::from_margin(side.resolve_or_zero(parent_size.width, |val, basis| tree.calc(val, basis)))
+    };
+    let mut output = LayoutOutput {
+        baselines: Baselines::from_first(content.baselines.first.map(|baseline| location.y + baseline)),
+        top_margin: margin(raw_margin.top),
+        bottom_margin: margin(raw_margin.bottom),
+        ..LayoutOutput::from_outer_size(size)
+    };
+    if measures {
+        return Some(output);
+    }
+    let overflow = content.scrollable_overflow_rect;
+    content.oof_candidates = OofCandidates::NONE;
+    let layout = Layout { size: content.size, scrollable_overflow_rect: overflow, location, ..Layout::with_order(0) };
+    tree.set_unrounded_layout(line, &layout);
+    let around = ScrollableOverflowContainer {
+        parent_is_scroll_container: false,
+        parent_size: Size { width: inner_width + padding.horizontal_axis_sum(), height: 0.0 },
+        reversed: Point { x: direction.is_rtl(), y: false },
+        padding,
+    };
+    let at = Point { x: location.x - inset.left + padding.left, y: location.y - border.top };
+    let visible = Point { x: Overflow::Visible, y: Overflow::Visible };
+    let mut reach = Rect::ZERO.union(compute_scrollable_overflow_contribution(
+        at,
+        content.size,
+        overflow.rect(),
+        Rect::ZERO,
+        visible,
+        Contain::NONE,
+        &around,
+        Rect::ZERO,
+    ));
+    let inside = size - border.sum_axes();
+    if direction.is_rtl() {
+        reach = reach.union(Rect { right: inside.width.max(0.0), ..Rect::ZERO });
+    }
+    output.scrollable_overflow_rect =
+        finalize_scrollable_overflow(reach, inside, Point { x: direction.is_rtl(), y: false }, false);
+    output.oof_positioning_area =
+        Some(OofPositioningArea { size: inside, offset: Point { x: border.left, y: border.top } });
+    Some(output)
+}
+
+fn compute_any_block(
+    tree: &mut impl LayoutBlockContainer,
+    node_id: NodeId,
+    inputs: LayoutInput,
+    block_ctx: Option<&mut BlockContext<'_>>,
+) -> LayoutOutput {
     let LayoutInput { known_dimensions, parent_size, run_mode, .. } = inputs;
     let style = tree.get_block_container_style(node_id);
 
