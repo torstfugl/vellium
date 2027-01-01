@@ -240,6 +240,22 @@ impl BoxTree<'_> {
         self[id].flow = flow;
     }
 
+    /// Where the contents in the flow end, with the padding after them, from the edge of
+    /// the padding.
+    pub fn flow_end(&self, id: Id, basis: Option<f32>, output: &LayoutOutput) -> f32 {
+        let style = &self[id].style;
+        let resolve = |calc, basis| self.calcs.resolve(calc, basis);
+        let padding = style.padding.resolve_or_zero(basis, resolve);
+        let border = style.border.resolve_or_zero(basis, resolve);
+        let size = (output.size - border.sum_axes()).map(|size| size.max(0.0));
+        let origin = Point {
+            x: -border.left,
+            y: -border.top,
+        };
+        let reversed = output.scrollable_overflow_rect.is_reversed();
+        self.flow(id, origin, size, padding, reversed).bottom
+    }
+
     fn in_flow(&self, id: Id) -> bool {
         let style = &self[id].style;
         !style.position.is_out_of_flow() && style.display != taffy::Display::None

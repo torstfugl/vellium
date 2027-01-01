@@ -614,12 +614,12 @@ impl BoxTree<'_> {
             if matches!(tree[id].content, Content::Container) {
                 tree.measure_scrolled(id, input.parent_size.width, &mut output);
             }
-            tree.add_legend(id, &mut output);
+            tree.add_legend(id, input.parent_size.width, &mut output);
             if tree[id].has_marker {
                 tree.place_marker(id, &input, &mut output);
             }
             tree.reach_moved_children(id, input.parent_size.width, &mut output);
-            taffy::compute_oof_layout(tree, id, &mut output);
+            tree.place_others(id, &mut output);
             if matches!(display, Display::Block | Display::FlowRoot)
                 && matches!(tree[id].content, Content::Container | Content::Segment(_))
                 && !tree[id].style.contain.suppresses_baseline()

@@ -33,6 +33,9 @@ pub(crate) struct Legend {
     pub gap: LegendGap,
     /// The boxes in the legend that something around the fieldset may place.
     candidates: OofCandidates,
+    /// Whether the height leaves out the other contents, which are in a box as high as
+    /// they are then, with the padding after them.
+    is_contained: bool,
 }
 
 /// Whether an element is the child that a fieldset shows on its border.
@@ -78,6 +81,7 @@ impl BoxTree<'_> {
                 end: 0.0,
                 gap: LegendGap::default(),
                 candidates: OofCandidates::new(),
+                is_contained: false,
             }));
         }
     }
@@ -150,6 +154,9 @@ impl BoxTree<'_> {
             }
             contained_height = Some(size.height);
             input.known_dimensions.height = contained_height;
+        } else if is_contained[1] {
+            // The legend does not make a given height larger either.
+            contained_height = input.known_dimensions.height;
         }
 
         let width = input.known_dimensions.width.expect("a width by now");
@@ -250,6 +257,7 @@ impl BoxTree<'_> {
             output.oof_candidates.translate(location);
             let rare = self[id].legend.as_mut().expect("a legend");
             rare.end = end;
+            rare.is_contained = is_contained[1] && style.size.height.is_auto();
             rare.candidates = output.oof_candidates;
             rare.gap = LegendGap {
                 inset: ((size.height - border.top) / 2.0).max(0.0),
@@ -270,7 +278,7 @@ impl BoxTree<'_> {
     }
 
     /// Adds what comes out of the legend to that of the other contents.
-    pub fn add_legend(&mut self, id: Id, output: &mut LayoutOutput) {
+    pub fn add_legend(&mut self, id: Id, basis: Option<f32>, output: &mut LayoutOutput) {
         if self[id].legend.is_none() {
             return;
         }
@@ -278,9 +286,20 @@ impl BoxTree<'_> {
         let mut candidates = std::mem::replace(&mut legend.candidates, OofCandidates::new());
         output.oof_candidates.append(&mut candidates);
         let overflow = output.scrollable_overflow_rect;
+        let is_contained = legend.is_contained;
+        let bottom = if is_contained {
+            self.flow_end(id, basis, output)
+        } else {
+            0.0
+        };
+        let resolve = |handle, basis| self.calcs.resolve(handle, basis);
+        let padding = self[id].style.padding.resolve_or_zero(basis, resolve);
+        let legend = self[id].legend.as_mut().expect("a legend");
+        // The box of the other contents has room for its padding at least.
+        let least = bottom.max(padding.vertical_axis_sum());
         legend.gap.content = vellium_types::Size {
             width: overflow.rect().right,
-            height: overflow.rect().bottom,
+            height: overflow.rect().bottom.max(least),
         };
         let (end, top) = (legend.end, legend.gap.border);
         let node = &self[self[id].children[0]];
@@ -288,6 +307,11 @@ impl BoxTree<'_> {
         let left = self[id].style.border.left;
         let left = left.resolve_or_zero(None, |handle, basis| self.calcs.resolve(handle, basis));
         let at = node.layout.location;
+        if crate::reach::scrolls(&self[id].style) {
+            // The legend is beside what the fieldset scrolls.
+            output.scrollable_overflow_rect = moved_down(overflow, end - top);
+            return;
+        }
         // Whatever is around the fieldset knows of its own border only.
         output.scrollable_overflow_rect = union(
             moved_down(overflow, end - top),
@@ -300,14 +324,37 @@ impl BoxTree<'_> {
         );
     }
 
+    /// Places the boxes that are out of the flow. They count in what a fieldset scrolls.
+    pub fn place_others(&mut self, id: Id, output: &mut LayoutOutput) {
+        if self[id].legend.is_none() {
+            taffy::compute_oof_layout(self, id, output);
+            return;
+        }
+        let overflow = output.scrollable_overflow_rect;
+        output.scrollable_overflow_rect =
+            ScrollableOverflow::new(Rect::ZERO, overflow.is_reversed());
+        taffy::compute_oof_layout(self, id, output);
+        let placed = output.scrollable_overflow_rect.rect();
+        output.scrollable_overflow_rect = union(overflow, placed);
+        let legend = self[id].legend.as_mut().expect("a legend");
+        let content = &mut legend.gap.content;
+        content.width = content.width.max(placed.right);
+        content.height = content.height.max(placed.bottom);
+    }
+
     /// Counts the legend as border in the layout of a fieldset.
     pub fn include_legend(&mut self, id: Id) {
         let node = &mut self[id];
         if let Some(legend) = &node.legend {
             let down = legend.gap.border - legend.end;
             node.layout.border.top = legend.end;
+            let overflow = moved_down(node.layout.scrollable_overflow_rect, down);
+            let mut rect = overflow.rect();
+            if crate::reach::scrolls(&node.style) && !overflow.is_reversed().y {
+                rect.top = rect.top.max(0.0);
+            }
             node.layout.scrollable_overflow_rect =
-                moved_down(node.layout.scrollable_overflow_rect, down);
+                ScrollableOverflow::new(rect, overflow.is_reversed());
         }
     }
 }

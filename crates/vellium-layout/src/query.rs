@@ -1176,6 +1176,11 @@ impl<'a> Geometry<'a> {
             ),
             _ => (right, bottom),
         };
+        // A fieldset scrolls its contents in a box of their own, and is as wide and high
+        // as with no scrollbar itself.
+        let bars = first.scroll.as_deref().map(|scroll| scroll.gutter);
+        let bars = bars.filter(|_| self.document.html_element(owner) == Some("fieldset"));
+        let bars = bars.unwrap_or_default();
         BoxMetrics {
             offset_parent,
             offset_top: round(top_left.y - origin.y),
@@ -1192,11 +1197,15 @@ impl<'a> Geometry<'a> {
                         + first
                             .scroll
                             .as_deref()
-                            .map_or(0.0, |scroll| scroll.gutter.left),
+                            .map_or(0.0, |scroll| scroll.gutter.left)
+                        - bars.left,
                 )
             },
-            client_width: client_size(client.size.width, first.border_box.size.width),
-            client_height: client_size(client_height, first.border_box.size.height),
+            client_width: client_size(
+                client.size.width + bars.left + bars.right,
+                first.border_box.size.width,
+            ),
+            client_height: client_size(client_height + bars.bottom, first.border_box.size.height),
             scroll_width: if inline {
                 0
             } else {
