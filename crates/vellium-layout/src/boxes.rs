@@ -221,22 +221,22 @@ impl<'a, 'b> Builder<'a, 'b> {
         let fallbacks = self
             .cascade
             .position_fallbacks(self.document, node.owner, &css);
-        let calcs = Rc::get_mut(&mut self.tree.calcs).expect("styles are projected before layout");
+        let tree = &mut *self.tree;
         let options = std::iter::once(css).chain(fallbacks).map(|css| {
-            let style = calcs.style(&css);
+            let style = Rc::unwrap_or_clone(tree.projected(&css));
             (css, style)
         });
-        self.tree[id].anchored = Some(Box::new(Anchored::new(options)));
+        let anchored = Anchored::new(options);
+        self.tree[id].anchored = Some(Box::new(anchored));
     }
 
     fn new_box_inside(&mut self, owner: NodeId, css: Css) -> Id {
         let css = crate::controls::toggle_style(self.document, owner, css);
-        let mut style = Rc::get_mut(&mut self.tree.calcs)
-            .expect("styles are projected before layout")
-            .style(&css);
+        let mut style = self.tree.projected(&css);
         if let Some(plan) =
             crate::controls::build(self.document, self.cascade, self.tree.fonts, owner, &css)
         {
+            let mut style = Rc::unwrap_or_clone(style);
             style.item_is_compressible_replaced = true;
             if style.min_size.width.is_auto()
                 && matches!(
@@ -253,6 +253,7 @@ impl<'a, 'b> Builder<'a, 'b> {
         }
         let replacement = self.replacement(owner);
         if let Some((mut size, replacement)) = replacement {
+            let mut style = Rc::unwrap_or_clone(style);
             style.item_is_replaced = true;
             if matches!(replacement, Replacement::Svg) {
                 // SVG width and height attributes are presentation hints and
@@ -303,10 +304,10 @@ impl<'a, 'b> Builder<'a, 'b> {
         let is_fieldset = self.document.html_element(owner) == Some("fieldset");
         let is_legend = crate::fieldset::is_rendered_legend(self.document, owner);
         if is_legend && style.size.width == Dimension::AUTO {
-            style.size.width = Dimension::fit_content();
+            Rc::make_mut(&mut style).size.width = Dimension::fit_content();
         }
         if (is_fieldset || is_legend) && style.display == Display::Block {
-            style.display = Display::FlowRoot;
+            Rc::make_mut(&mut style).display = Display::FlowRoot;
         }
         let id = self.tree.add(
             owner,
@@ -352,6 +353,8 @@ impl<'a, 'b> Builder<'a, 'b> {
     fn fill(&mut self, id: Id, owner: NodeId, css: &Css) {
         let inner = self.tree[id].style.display;
         let mut tokens = std::mem::take(&mut self.tokens);
+        // Enough for the text of a few inline boxes.
+        tokens.reserve(16);
         // Lines among the items of a `-webkit-box` have a box together.
         let flex_or_grid = matches!(inner, Display::Flex | Display::Grid)
             && css.get_display().inside() != DisplayInside::WebkitBox;
@@ -492,9 +495,7 @@ impl<'a, 'b> Builder<'a, 'b> {
         let Some(css) = css.filter(|css| !css.get_display().is_none()) else {
             return;
         };
-        let mut style = Rc::get_mut(&mut self.tree.calcs)
-            .expect("projection precedes layout")
-            .style(&css);
+        let mut style = Rc::unwrap_or_clone(self.tree.projected(&css));
         // Nothing in the top layer is in the flow, or scrolls the page.
         style.position = taffy::Position::Fixed;
         // Without insets it is in the corner of the viewport.
@@ -661,10 +662,8 @@ impl<'a, 'b> Builder<'a, 'b> {
                 || crate::paint::groups_inline(&style)
                 || is_noted(&style);
             if relative {
-                let taffy = Rc::get_mut(&mut self.tree.calcs)
-                    .expect("styles are projected before layout")
-                    .style(&style);
-                let mover = Mover::new(owner, style.clone(), taffy);
+                let taffy = self.tree.projected(&style);
+                let mover = Mover::new(owner, style.clone(), Rc::unwrap_or_clone(taffy));
                 tokens.push(Token::Relative(mover.clone()));
                 self.movers.push(mover);
             }
@@ -714,11 +713,8 @@ impl<'a, 'b> Builder<'a, 'b> {
             if let Some((enter, _)) = controls {
                 tokens.push(Token::Bidi(enter));
             }
-            let edge_style = crate::paint::has_inline_box(&style).then(|| {
-                Rc::get_mut(&mut self.tree.calcs)
-                    .expect("styles are projected before layout")
-                    .style(&style)
-            });
+            let edge_style =
+                crate::paint::has_inline_box(&style).then(|| self.tree.projected(&style));
             if let Some(edge_style) = &edge_style {
                 self.inline_edge(owner, &style, edge_style, true, tokens);
             }
@@ -834,7 +830,7 @@ impl<'a, 'b> Builder<'a, 'b> {
         &mut self,
         owner: NodeId,
         css: &Css,
-        style: &Style<style::Atom>,
+        style: &Rc<Style<style::Atom>>,
         start: bool,
         tokens: &mut Vec<Token<'a>>,
     ) {
@@ -860,7 +856,7 @@ impl<'a, 'b> Builder<'a, 'b> {
             owner,
             FragmentKind::Box,
             Some(css.clone()),
-            style.clone(),
+            Rc::clone(style),
             Content::InlineEdge(left),
         );
         self.tree[edge].claims = taffy::ContainingBlockClaims::NONE;
@@ -1168,9 +1164,7 @@ impl<'a, 'b> Builder<'a, 'b> {
         let align = std::mem::replace(&mut self.align, VerticalAlign::BASELINE);
         let struts = std::mem::take(&mut self.struts);
         let groups = std::mem::take(&mut self.groups);
-        let style = Rc::get_mut(&mut self.tree.calcs)
-            .expect("projection precedes layout")
-            .style(css);
+        let style = self.tree.projected(css);
         let id = self
             .tree
             .add(owner, kind, Some(css.clone()), style, Content::Container);
@@ -1316,9 +1310,7 @@ impl<'a, 'b> Builder<'a, 'b> {
             CssDisplay::Table
         };
         let table_css = self.cascade.anonymous_style(css, display);
-        let style = Rc::get_mut(&mut self.tree.calcs)
-            .expect("styles are projected before layout")
-            .style(&table_css);
+        let style = self.tree.projected(&table_css);
         let table = self.tree.add(
             owner,
             FragmentKind::Box,
@@ -1538,7 +1530,7 @@ impl<'a, 'b> Builder<'a, 'b> {
                         rows: grid.rows.len()..grid.rows.len(),
                         is_group: true,
                         is_body: Some(node) != header && Some(node) != footer,
-                        height: self.projected(&group_css).size.height,
+                        height: self.tree.projected(&group_css).size.height,
                     });
                     let around = grid.around(table);
                     grid.group_box = self.part_box(&mut grid, group, node, &group_css, around);
@@ -1584,13 +1576,6 @@ impl<'a, 'b> Builder<'a, 'b> {
             let parts: Vec<_> = parts.iter().filter_map(style).collect();
             crate::table::collapse(self.tree, table, &parts);
         }
-    }
-
-    /// The style that layout takes from computed values.
-    fn projected(&mut self, css: &Css) -> Style<style::Atom> {
-        Rc::get_mut(&mut self.tree.calcs)
-            .expect("styles are projected before layout")
-            .style(css)
     }
 
     /// Finds the columns and column groups among the children of a table.
@@ -1674,7 +1659,7 @@ impl<'a, 'b> Builder<'a, 'b> {
     }
 
     fn column_sizes(&mut self, css: &Css) -> crate::table::ColumnSizes {
-        let style = self.projected(css);
+        let style = self.tree.projected(css);
         crate::table::ColumnSizes {
             width: style.size.width,
             min_width: style.min_size.width,
@@ -1728,11 +1713,7 @@ impl<'a, 'b> Builder<'a, 'b> {
         let Some(css) = self.document.computed_style(row) else {
             return;
         };
-        let height = Rc::get_mut(&mut self.tree.calcs)
-            .expect("styles are projected before layout")
-            .style(&css)
-            .size
-            .height;
+        let height = self.tree.projected(&css).size.height;
         grid.start_row(Some(row), height, group);
         let part = grid.parts.len() - 1;
         let around = grid.around(table);
@@ -1861,9 +1842,7 @@ impl<'a, 'b> Builder<'a, 'b> {
             grid.boxes.push((part, id));
             return Some(id);
         }
-        let style = Rc::get_mut(&mut self.tree.calcs)
-            .expect("styles are projected before layout")
-            .style(css);
+        let style = self.tree.projected(css);
         // The table sizes it, and it has no edges of its own.
         let style = Style {
             direction: style.direction,
@@ -1898,9 +1877,7 @@ impl<'a, 'b> Builder<'a, 'b> {
             &parent_css,
             style::values::specified::box_::Display::TableCell,
         );
-        let style = Rc::get_mut(&mut self.tree.calcs)
-            .expect("styles are projected before layout")
-            .style(&css);
+        let style = self.tree.projected(&css);
         let cell = self.tree.add(
             owner,
             FragmentKind::Box,
@@ -2009,10 +1986,7 @@ impl<'a, 'b> Builder<'a, 'b> {
             // Kept from the table this one replaces, which did collapse them.
             let node = &mut self.tree[child];
             let css = node.css.clone().expect("the style of a cell");
-            let border = Rc::get_mut(&mut self.tree.calcs)
-                .expect("styles are projected before layout")
-                .style(&css)
-                .border;
+            let border = self.tree.projected(&css).border;
             let style = Style {
                 border,
                 ..Style::clone(&self.tree[child].style)

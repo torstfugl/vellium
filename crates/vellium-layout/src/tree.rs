@@ -79,7 +79,12 @@ pub(crate) struct BoxTree<'a> {
     pub without_shortcuts: bool,
     pub questions: Questions,
     styles: Styles,
+    projected: Projected,
 }
+
+/// What layout takes from each computed style, by its address, which the entry keeps
+/// alive.
+type Projected = FxHashMap<*const ComputedValues, (Css, Rc<taffy::Style<style::Atom>>)>;
 
 /// The last box style made from each computed style and for each kind of box,
 /// by the address of the computed style, which the entry keeps alive. The style
@@ -662,6 +667,7 @@ impl<'a> BoxTree<'a> {
             without_shortcuts: false,
             questions: Questions::default(),
             styles: Styles::default(),
+            projected: Projected::default(),
         }
     }
 
@@ -831,14 +837,24 @@ impl<'a> BoxTree<'a> {
         }
     }
 
+    /// The style that layout takes from computed values.
+    pub fn projected(&mut self, css: &Css) -> Rc<taffy::Style<style::Atom>> {
+        let (_, style) = self.projected.entry(&raw const **css).or_insert_with(|| {
+            let calcs = Rc::get_mut(&mut self.calcs).expect("styles are projected before layout");
+            (css.clone(), Rc::new(calcs.style(css)))
+        });
+        Rc::clone(style)
+    }
+
     pub fn add(
         &mut self,
         owner: NodeId,
         kind: FragmentKind,
         css: Option<Css>,
-        style: taffy::Style<style::Atom>,
+        style: impl Into<Rc<taffy::Style<style::Atom>>>,
         content: Content,
     ) -> Id {
+        let style = style.into();
         let claims = if kind == FragmentKind::Viewport {
             ContainingBlockClaims::ALL
         } else {
@@ -853,9 +869,9 @@ impl<'a> BoxTree<'a> {
         let (_, shared) = self
             .styles
             .entry(key)
-            .or_insert_with(|| (css_of_style.cloned(), Rc::default()));
-        if **shared != style {
-            *shared = Rc::new(style);
+            .or_insert_with(|| (css_of_style.cloned(), Rc::clone(&style)));
+        if !Rc::ptr_eq(shared, &style) && **shared != *style {
+            *shared = style;
         }
         let style = Rc::clone(shared);
         let clamps = css

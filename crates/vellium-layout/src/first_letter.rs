@@ -159,14 +159,13 @@ impl<'a> Builder<'a, '_> {
         } else {
             // Only the sides move what is on the line.
             let edges = crate::paint::has_inline_box(&css).then(|| {
-                let mut style = Rc::get_mut(&mut self.tree.calcs)
-                    .expect("styles are projected before layout")
-                    .style(&css);
+                let mut projected = self.tree.projected(&css);
+                let style = Rc::make_mut(&mut projected);
                 let none = taffy::LengthPercentage::length(0.0);
                 (style.padding.top, style.padding.bottom) = (none, none);
                 (style.border.top, style.border.bottom) = (none, none);
                 (style.margin.top, style.margin.bottom) = (none.into(), none.into());
-                style
+                projected
             });
             if let Some(edges) = &edges {
                 self.inline_edge(owner, &css, edges, true, &mut parts);
