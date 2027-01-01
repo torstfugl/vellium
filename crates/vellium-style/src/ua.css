@@ -148,6 +148,7 @@ button, input:is([type=button i], [type=submit i], [type=reset i]) {
 input:is([type=button i], [type=submit i], [type=reset i]), select {
   white-space: pre;
 }
+input:is([type=button i], [type=submit i], [type=reset i]), [draggable=true i] { user-select: none; }
 input[type=image i] { cursor: pointer; }
 input:is([type=button i], [type=submit i], [type=reset i], [type=checkbox i], [type=radio i], [type=range i], [type=hidden i]), input:disabled, textarea:disabled {
   cursor: default;

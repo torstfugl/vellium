@@ -253,6 +253,19 @@ fn a_missing_image_with_alt_text_has_the_ratio_of_its_attributes() {
 }
 
 #[test]
+fn what_can_be_dragged_is_left_out_of_a_selection() {
+    for (markup, select) in [
+        (r#"<p id="x" draggable="TRUE">a</p>"#, "none"),
+        (r#"<p id="x" draggable="false">a</p>"#, "auto"),
+        (r##"<a id="x" href="#">a</a>"##, "auto"),
+        (r#"<input id="x" type="submit"></input>"#, "none"),
+        (r#"<button id="x">a</button>"#, "auto"),
+    ] {
+        check(&[(markup, &[("user-select", select)])]);
+    }
+}
+
+#[test]
 fn controls_have_the_cursors_of_chromium() {
     let text = "text search tel url email password number other";
     let arrow = "range checkbox radio submit reset button hidden";
