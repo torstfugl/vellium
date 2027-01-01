@@ -859,7 +859,7 @@ fn append_hit_regions(
                 props: paint.decoration,
                 shape: RoundedRect::new(bounds, Default::default()),
                 pointer_events: fragment.style.pointer_events,
-                cursor: Default::default(),
+                cursor: Cursor::Default,
                 listeners: mirror.path_listeners(target),
                 scroll,
                 scrollbar: Some(crate::ScrollbarRegion { bar, viewport }),

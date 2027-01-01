@@ -793,6 +793,8 @@ fn scrollbar_capture_and_generations_belong_to_the_presented_document() {
             .scrollbar_at(point)
             .expect("presented vertical scrollbar");
         assert_eq!(hit.node.owner, owner);
+        let cursor = hit_test(&snapshot, point).unwrap().cursor;
+        assert_eq!(cursor, vellium_types::fragment::Cursor::Default);
         let axis = hit.axis.unwrap();
         let captured = snapshot
             .captured_scrollbar(owner, axis as usize, Point { x: 170., y: 180. })
