@@ -268,7 +268,8 @@ fn a_worker_reports_unhandled_rejections() {
         .eval(r#"globalThis.log = []; new Worker("/w.js").onmessage = e => log.push(e.data); 0"#)
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(20);
-    while runner.eval("log.length").unwrap() == "0" {
+    // The worker hands the error over once its listener has sent the message.
+    while runner.eval("log.length").unwrap() == "0" || recorder.0.lock().unwrap().is_empty() {
         assert!(Instant::now() < deadline, "the worker never reported");
         std::thread::sleep(Duration::from_millis(5));
         runner.run_ready().unwrap();
