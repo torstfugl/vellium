@@ -110,6 +110,8 @@ pub(crate) struct Segment {
     /// Bounds around what the items paint, once they are known, or that the
     /// fragments of the items cannot wait.
     pub ink: Option<Option<vellium_types::Rect>>,
+    /// Whether something other than paint once needed what the items have.
+    pub asked: bool,
 }
 
 impl Default for Segment {
@@ -133,6 +135,7 @@ impl Default for Segment {
             inner: false,
             negative: false,
             ink: None,
+            asked: false,
         }
     }
 }
@@ -717,6 +720,10 @@ impl BoxTree<'_> {
         }
         for &segment in &items {
             self[segment].segment = None;
+            // The stack noted the items in it, and has to come to the segment now.
+            if self[segment].emission.touched && !self[id].emission.below.contains(&segment) {
+                self[id].emission.below.push(segment);
+            }
         }
         for segment in old.into_values() {
             self.drop_segment(segment);

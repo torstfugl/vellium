@@ -88,6 +88,10 @@ impl Retired {
     fn pop(&mut self) -> Option<FragmentId> {
         std::mem::replace(&mut self.first, self.rest.pop_front())
     }
+
+    fn all(self) -> impl Iterator<Item = FragmentId> {
+        self.first.into_iter().chain(self.rest)
+    }
 }
 
 impl FragmentIds {
@@ -143,18 +147,21 @@ impl FragmentIds {
         FragmentId(self.last)
     }
 
+    /// The ids that no fragment took, but those of carets.
     fn unclaimed(&mut self) -> Vec<FragmentId> {
         self.release_own();
-        let ids = self.retired.drain().map(|(_, ids)| ids);
-        let ids = ids.flat_map(|ids| ids.first.into_iter().chain(ids.rest));
-        let ids = self.gone.drain(..).chain(ids).collect();
-        if self.gone.capacity() > KEPT_ROOM {
-            self.gone = Vec::new();
-        }
+        let mut ids = std::mem::take(&mut self.gone);
+        let unclaimed = self.retired.extract_if(|key, _| key.1 != CARET);
+        ids.extend(unclaimed.flat_map(|(_, ids)| ids.all()));
         if self.retired.capacity() > KEPT_ROOM {
-            self.retired = FxHashMap::default();
+            self.retired.shrink_to_fit();
         }
         ids
+    }
+
+    fn unclaimed_carets(&mut self) -> Vec<FragmentId> {
+        let ids = self.retired.drain();
+        ids.flat_map(|(_, ids)| ids.all()).collect()
     }
 }
 
@@ -276,6 +283,11 @@ impl Output {
             }
             _ => {}
         }
+    }
+
+    /// Whether the paragraphs have no highlights, which are added to their fragments.
+    pub fn has_no_highlights(&self) -> bool {
+        self.marks.painted.is_empty()
     }
 
     fn forget_field(&mut self, owner: NodeId) {
@@ -505,13 +517,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.out.pass = self.out.pass.wrapping_add(1);
         // A group's id is never given to another segment, whose items would
         // otherwise keep their place in the old one's space.
-        for id in std::mem::take(&mut self.tree.boxes.dropped) {
-            self.out.unmake(id);
-            if let Some(fragment) = self.fragments.nodes.remove(&id) {
-                self.out.moved |= fragment.kind != FragmentKind::Text;
-                self.out.removed.push(fragment);
-            }
-        }
+        let dropped = std::mem::take(&mut self.tree.boxes.dropped);
+        self.remove(dropped);
         let around = Around {
             fragment: None,
             origin: Point::default(),
@@ -528,9 +535,17 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
         self.underline_composition();
         self.paint_highlights(highlights);
+        // The caret looks for a fragment of its element among all of them.
+        let unclaimed = self.out.ids.unclaimed();
+        self.remove(unclaimed);
         self.fragments.caret = self.out.field_caret;
         self.out.document_caret = self.paint_document_caret();
-        for id in self.out.ids.unclaimed() {
+        let carets = self.out.ids.unclaimed_carets();
+        self.remove(carets);
+    }
+
+    fn remove(&mut self, ids: Vec<FragmentId>) {
+        for id in ids {
             self.out.unmake(id);
             if let Some(fragment) = self.fragments.nodes.remove(&id) {
                 self.out.moved |= fragment.kind != FragmentKind::Text;
@@ -928,9 +943,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
     fn leave_for_later(&mut self, segment: Id, group: FragmentId, ink: Rect) {
         self.out.late.insert(group, segment);
         let known = &self.fragments.nodes[&group];
-        if !matches!(known.content, FragmentContent::Late) || known.ink_overflow() != Some(ink) {
+        if !matches!(known.content, FragmentContent::Late)
+            || known.ink_overflow() != Some(ink)
+            || !known.children.is_empty()
+        {
             let group = self.fragments.nodes.get_mut(&group).expect("a group");
             group.content = FragmentContent::Late;
+            group.children = Box::default();
             group.set_ink_overflow(Some(ink));
         }
     }

@@ -20,14 +20,14 @@ use vellium_mirror::Document;
 use vellium_style::Cascade;
 use vellium_types::{
     NodeId, Point, Rect,
-    fragment::{BorderStyle, FragmentId, FragmentKind, PositionKind},
+    fragment::{BorderStyle, FragmentId, FragmentKind, FragmentTree, PositionKind},
 };
 
 use crate::{
     Css, Id,
     boxes::Principals,
     controls::Kind,
-    fragments::{edges, inset},
+    fragments::{Output, edges, inset},
     inline::Inline,
     paint,
     reach::scrolls,
@@ -116,6 +116,19 @@ pub(crate) fn segments_around(
     principals: &Principals,
     node: NodeId,
 ) -> Vec<Id> {
+    let mut segments = all_segments_around(document, boxes, principals, node);
+    let late = segments.iter().rposition(|&id| boxes[id].emission.waits());
+    segments.truncate(late.map_or(0, |last| last + 1));
+    segments
+}
+
+/// The segments around the box of a node, inner ones first.
+fn all_segments_around(
+    document: &Document,
+    boxes: &Boxes,
+    principals: &Principals,
+    node: NodeId,
+) -> Vec<Id> {
     let around = |&node: &NodeId| {
         document
             .flat_parent(node)
@@ -123,23 +136,25 @@ pub(crate) fn segments_around(
     };
     let mut nodes = std::iter::successors(Some(node), around);
     let mut next = nodes.find_map(|node| principals.get(&node).copied());
-    let (mut segments, mut late) = (Vec::new(), 0);
+    let mut segments = Vec::new();
     while let Some(id) = next {
         if matches!(boxes[id].content, Content::Segment(_)) {
             segments.push(id);
-            if boxes[id].emission.waits() {
-                late = segments.len();
-            }
         }
         next = boxes.layout_parent(id);
     }
-    segments.truncate(late);
     segments
 }
+
+/// How many scrollports from the screen a group is that can wait again. Paint goes one
+/// further than what shows, and more while it scrolls.
+const NEAR: f32 = 2.5;
 
 /// Decides which segments the next emission leaves for later.
 pub(crate) struct Planner<'a, 'b> {
     pub tree: &'a mut BoxTree<'b>,
+    /// Those of the last update.
+    pub fragments: &'a FragmentTree,
     pub principals: &'a Principals,
     /// See [`Wanted::scrolled`].
     pub scrolled: &'a [NodeId],
@@ -293,20 +308,27 @@ impl<'a> Margins<'a> {
 
 impl Planner<'_, '_> {
     /// Marks the segments among those that the emission visits.
-    pub fn plan(mut self, root: Id, late: &mut Late, wanted: &Wanted) {
+    pub fn plan(mut self, root: Id, out: &mut Output, wanted: &Wanted) {
         for id in &self.tree.boxes.dropped {
-            late.remove(*id);
+            out.late.remove(*id);
         }
         let mut open = FxHashSet::default();
         for &node in &wanted.nodes {
-            let segments = segments_around(
+            let segments = all_segments_around(
                 self.margins.document,
                 &self.tree.boxes,
                 self.principals,
                 node,
             );
+            for &segment in &segments {
+                if let Content::Segment(data) = &mut self.tree[segment].content {
+                    data.asked = true;
+                }
+            }
             open.extend(segments);
         }
+        let closes = !wanted.all && self.tree.leaves_late && out.has_no_highlights();
+        let late = &out.late;
         open.extend(wanted.groups.iter().filter_map(|id| late.0.get(id)));
         if wanted.all {
             open.extend(late.0.values());
@@ -320,10 +342,15 @@ impl Planner<'_, '_> {
         while let Some(id) = pending.pop() {
             let node = &self.tree[id];
             let is_segment = matches!(node.content, Content::Segment(_));
-            if is_segment && node.emission.waits() {
+            if is_segment && closes && !open.contains(&id) && self.can_close(id) {
+                self.close(id, out);
+            }
+            if is_segment && self.tree[id].emission.waits() {
+                let node = &self.tree[id];
                 // Only the part of a large one that changed is looked at again.
                 let is_split = node.emission.late && self.holds_segments(id);
-                if !wanted.all && !is_split && !open.contains(&id) && self.ink_of(id).is_some() {
+                let can_wait = !(wanted.all || is_split || open.contains(&id));
+                if can_wait && !self.is_shown(id) && self.ink_of(id).is_some() {
                     self.tree[id].emission.late = true;
                     continue;
                 }
@@ -333,6 +360,138 @@ impl Planner<'_, '_> {
             }
             pending.extend(self.tree.to_visit(id));
         }
+    }
+
+    /// Whether most of what is in a segment changed that nobody looks at, so that it
+    /// can wait again instead of being made anew.
+    fn can_close(&mut self, id: Id) -> bool {
+        let node = &self.tree[id];
+        let Content::Segment(data) = &node.content else {
+            return false;
+        };
+        if data.asked || node.emission.late || !node.emission.touched || self.holds_segments(id) {
+            return false;
+        }
+        let is_touched = |id: &&Id| self.tree[**id].emission.touched;
+        if 2 * node.children.iter().filter(is_touched).count() < node.children.len() {
+            return false;
+        }
+        // The items of a new segment can have the fragments that they had in another.
+        let own = |id: &Id| self.tree[*id].emission.fragment;
+        let known = own(&id).or_else(|| node.children.iter().find_map(own));
+        if known.is_none_or(|known| self.is_near(known)) {
+            return false;
+        }
+        let (mut stale, mut changed, mut count) = (0, 0, 0);
+        let mut pending = node.children.clone();
+        while let Some(id) = pending.pop() {
+            let node = &self.tree[id];
+            let emission = &node.emission;
+            stale += usize::from(emission.stale);
+            changed += usize::from(emission.stale || emission.recolored);
+            count += 1;
+            let moves =
+                matches!(&node.content, Content::Inline(text) if !text.relatives.is_empty());
+            if moves
+                || !node.hoisted.is_empty()
+                || !self.tree.is_plain(node)
+                || self.margins.is_animated(node.owner)
+            {
+                return false;
+            }
+            if let Some(css) = &node.css
+                && self.margins.of(css, false).is_none()
+            {
+                return false;
+            }
+            pending.extend_from_slice(&self.tree[id].children);
+        }
+        // A fragment that only gets other colors is kept with less work than a new one.
+        2 * changed > count && 8 * stale > count
+    }
+
+    /// Whether a fragment is on the screen or so close that a frame can show it soon. One
+    /// that is not known yet is as well.
+    fn is_near(&self, id: FragmentId) -> bool {
+        let nodes = &self.fragments.nodes;
+        let Some(fragment) = nodes.get(&id) else {
+            return true;
+        };
+        let mut rect = fragment.border_box;
+        let mut parent = fragment.parent;
+        while let Some(around) = parent.and_then(|id| nodes.get(&id)) {
+            if around.kind == FragmentKind::Group {
+                rect.origin = around.border_box.origin.offset(rect.origin);
+            }
+            if let Some(frame) = &around.scroll {
+                rect.origin.x -= frame.offset.x;
+                rect.origin.y -= frame.offset.y;
+                let port = frame.scrollport;
+                let [x, y] = [port.size.width, port.size.height].map(|size| NEAR * size);
+                let is_near = rect.max_x() > port.origin.x - x
+                    && rect.origin.x < port.max_x() + x
+                    && rect.max_y() > port.origin.y - y
+                    && rect.origin.y < port.max_y() + y;
+                if !is_near {
+                    return false;
+                }
+            }
+            parent = around.parent;
+        }
+        true
+    }
+
+    /// Whether a frame at rest paints a segment where the layout put it. It would only
+    /// find that out from paint otherwise, which then has to start again.
+    fn is_shown(&self, id: Id) -> bool {
+        let mut rect = Rect::default();
+        let size = self.tree[id].layout.size;
+        (rect.size.width, rect.size.height) = (size.width, size.height);
+        let mut next = Some(id);
+        while let Some(id) = next {
+            let node = &self.tree[id];
+            let (at, size) = (node.layout.location, node.layout.size);
+            if scrolls(&node.style) || node.kind == FragmentKind::Viewport {
+                let fragment = node.emission.fragment;
+                let fragment = fragment.and_then(|id| self.fragments.nodes.get(&id));
+                let frame = fragment.and_then(|fragment| fragment.scroll.as_deref());
+                let offset = frame.map_or_else(Point::default, |frame| frame.offset);
+                rect.origin.x -= offset.x;
+                rect.origin.y -= offset.y;
+                let is_shown = rect.max_x() > -size.width
+                    && rect.origin.x < 2.0 * size.width
+                    && rect.max_y() > -size.height
+                    && rect.origin.y < 2.0 * size.height;
+                if !is_shown {
+                    return false;
+                }
+            }
+            rect.origin = rect.origin.offset(Point { x: at.x, y: at.y });
+            next = self.tree.boxes.layout_parent(id);
+        }
+        true
+    }
+
+    /// Takes the fragments away that are in a segment. They get other ids when they are
+    /// made again.
+    fn close(&mut self, id: Id, out: &mut Output) {
+        let mut pending = self.tree[id].children.clone();
+        while let Some(id) = pending.pop() {
+            let node = &mut self.tree[id];
+            out.retire(node, self.fragments, true);
+            if let Content::Inline(inline) = &mut node.content {
+                inline.flow = None;
+                inline.placed.clear();
+                inline.tops = Box::default();
+            }
+            node.emission = Emission {
+                stale: true,
+                ..Emission::default()
+            };
+            pending.extend_from_slice(&node.children);
+        }
+        self.tree[id].emission.late = true;
+        self.tree.counts.groups_closed += 1;
     }
 
     fn holds_segments(&self, id: Id) -> bool {

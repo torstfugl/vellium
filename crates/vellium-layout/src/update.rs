@@ -305,11 +305,12 @@ impl LayoutEngine {
         if tree.boxes.has_segments && (!wanted.all || !self.out.late.is_empty()) {
             let planner = Planner {
                 tree: &mut tree,
+                fragments,
                 principals: &principals,
                 scrolled: &wanted.scrolled,
                 margins: Margins::new(document, cascade, &mut self.images),
             };
-            planner.plan(root, &mut self.out.late, &wanted);
+            planner.plan(root, &mut self.out, &wanted);
             self.out.flows.missing.watch(true);
         }
         let mut emitter = Emitter::new(
@@ -872,12 +873,17 @@ impl<'c> Dirty<'_, 'c> {
             matches!(table, Some(BoxNode { content: Content::Table(table), .. })
                 if table.is_long && !table.parts[index].is_group)
         };
+        let table = self
+            .boxes
+            .table_of_cell(part)
+            .map(|id| &self.boxes[id].content);
+        let collapses = matches!(table, Some(Content::Table(table)) if table.collapsed.is_some());
         let (a, b) = (old.get_position(), new.get_position());
         (crate::paint::shows_part(new) || is_in_long_table())
             && ![old, new].into_iter().any(is_noted)
             && a.height == b.height
             // The table shares them out if it collapses its borders.
-            && crate::paint::collapsed_sides(old) == crate::paint::collapsed_sides(new)
+            && (!collapses || crate::paint::collapsed_sides(old) == crate::paint::collapsed_sides(new))
             && [&a.top, &a.right, &a.bottom, &a.left] == [&b.top, &b.right, &b.bottom, &b.left]
             // An anonymous cell takes its style from the part.
             && !part.children.iter().any(|&child| self.boxes[child].anonymous)
@@ -905,8 +911,8 @@ impl<'c> Dirty<'_, 'c> {
             // The row draws its background in the shape of the cells that show.
             && old.get_visibility() == new.get_visibility()
             && crate::paint::same_corners(old, new)
-            // They only matter if the table collapses its borders.
-            && crate::paint::collapsed_sides(old) == crate::paint::collapsed_sides(new)
+            && (!self.cell(node).is_some_and(|cell| self.boxes.shares_borders(cell))
+                || crate::paint::collapsed_sides(old) == crate::paint::collapsed_sides(new))
     }
 
     /// Whether a cell can get a new box while the table keeps all that it made from

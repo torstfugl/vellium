@@ -20,6 +20,8 @@ pub struct LayoutCounts {
     pub fragments_changed: u64,
     /// Segments made, where no old one had the same items.
     pub segments_built: u64,
+    /// Groups of fragments that wait again after most of what is in them changed.
+    pub groups_closed: u64,
     /// Stacks given segments, and those kept or made flat, by reason.
     pub stacks_segmented: u64,
     pub stacks_rejected: [u64; StackFallback::ALL.len()],
@@ -48,7 +50,7 @@ impl std::fmt::Display for LayoutCounts {
         write!(
             f,
             "vellium-layout counts taffy_calls={} taffy_cache_hits={} layouts_recomputed={} \
-             segments_recomputed={} paragraphs_shaped={} boxes_visited={} fragments_changed={} segments_built={}\n\
+             segments_recomputed={} paragraphs_shaped={} boxes_visited={} fragments_changed={} segments_built={} groups_closed={}\n\
              vellium-layout stacks segmented={} rejected=",
             self.taffy_calls,
             self.taffy_cache_hits,
@@ -58,6 +60,7 @@ impl std::fmt::Display for LayoutCounts {
             self.boxes_visited,
             self.fragments_changed,
             self.segments_built,
+            self.groups_closed,
             self.stacks_segmented,
         )?;
         list(

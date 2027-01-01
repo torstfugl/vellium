@@ -130,6 +130,13 @@ impl<'a> Page<'a> {
         [laid_out, painted - laid_out].map(|time| time.as_secs_f64() * 1000.0)
     }
 
+    /// Lays the page out and leaves the rest.
+    fn lay_out(&mut self) -> LayoutCounts {
+        self.edits.flush(&mut [&mut self.engine]);
+        self.engine.update_layout(&input()).unwrap();
+        self.engine.layout_counts()
+    }
+
     fn counts(&mut self) -> LayoutCounts {
         self.update();
         self.engine.layout_counts()
@@ -272,18 +279,50 @@ fn a_row_of_a_long_table_changes_alone() {
     }
 }
 
-/// The boxes of the rows stay when all of them get a background.
+/// The boxes of the rows stay when all of them get other colors.
 #[test]
-fn a_background_on_each_row_lays_out_nothing() {
+fn colors_on_each_row_lay_out_nothing() {
     let pack = Fixture::new(CSS).pack();
     for kind in [Kind::Table, Kind::Flex, Kind::Block] {
         let mut page = Page::new(&pack, kind, 200);
-        for color in ["#def", "transparent"] {
-            for row in &page.rows {
-                page.edits.inline_style(row.node, "background-color", color);
+        for property in ["background-color", "color"] {
+            for color in ["#def", "#123"] {
+                for row in &page.rows {
+                    page.edits.inline_style(row.node, property, color);
+                }
+                let counts = page.lay_out();
+                assert_eq!(counts.layouts_recomputed, 0, "{property}: {counts}");
+                // Fragments that only get another color stay where they are.
+                assert!(property != "color" || counts.groups_closed == 0, "{counts}");
             }
-            let counts = page.counts();
-            assert_eq!(counts.layouts_recomputed, 0, "{counts}");
+        }
+    }
+}
+
+/// When each row changes, the rows far from the screen wait for their fragments again,
+/// and what the change leaves behind waits until there is time for it.
+#[test]
+fn a_change_of_each_row_leaves_work_for_later() {
+    let pack = Fixture::new(CSS).pack();
+    for kind in [Kind::Table, Kind::Flex, Kind::Block] {
+        for name in ["class on each row", "replace all"] {
+            let (_, change) = STEPS.iter().find(|step| step.0 == name).unwrap();
+            let mut page = Page::new(&pack, kind, 1000);
+            page.update();
+            assert!(!page.engine.has_idle_work());
+            change(&mut page, 0);
+            let counts = page.lay_out();
+            assert!(page.engine.has_late_fragments(), "{name}: {counts}");
+            assert!(
+                name == "replace all" || counts.groups_closed > 30,
+                "{name}: {counts}"
+            );
+            let mut parts = 0;
+            while page.engine.do_idle_work().unwrap() {
+                parts += 1;
+            }
+            assert!((60..2000).contains(&parts), "{name}: {parts}");
+            assert!(!page.engine.has_idle_work());
         }
     }
 }

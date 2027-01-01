@@ -1636,13 +1636,17 @@ impl DocumentEngine for StaticDocument<'_> {
     }
 
     fn do_idle_work(&mut self) -> Result<bool, EngineError> {
-        let is_done = !self.changed && !self.cascade_dirty && !self.layout.outdated;
-        if let Some(first) = self.layout.out.late.first().filter(|_| is_done) {
-            self.make_late_fragments(Some(&[first]))?;
+        // An update can come before all of it is free.
+        if !self.layout.leftovers.is_empty() {
+            self.layout.leftovers.free_part();
             return Ok(self.has_idle_work());
         }
-        self.layout.leftovers.free_part();
-        Ok(!self.layout.leftovers.is_empty())
+        let is_done = !self.changed && !self.cascade_dirty && !self.layout.outdated;
+        let Some(first) = self.layout.out.late.first().filter(|_| is_done) else {
+            return Ok(false);
+        };
+        self.make_late_fragments(Some(&[first]))?;
+        Ok(self.has_idle_work())
     }
 
     fn scroll_offsets(&self) -> Vec<ScrollerOffset> {

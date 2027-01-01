@@ -12,8 +12,8 @@ use vellium_types::{
     DocumentId, NodeId, Point, Rect, ScrollOffset,
     engine::{
         Affinity, CaretAlter, CaretDirection, CaretGranularity, CaretMove, CaretPosition,
-        DocumentEngine, FrameInput, IntersectionOptions, PointerUnit, Pseudo, Query, ResizeBox,
-        ScrollSync,
+        DocumentEngine, FrameInput, IntersectionOptions, PointerUnit, ProgressOf, ProgressRequest,
+        Pseudo, Query, QueryValue, ResizeBox, ScrollSync,
     },
     fragment::{FragmentContent, FragmentId, FragmentKind, FragmentTree},
     journal::Opcode,
@@ -275,7 +275,7 @@ impl Page {
         let stack = self.pages[list];
         let at = random.below(self.blocks[list].len());
         let block = self.blocks[list][at];
-        match random.below(12) {
+        match random.below(14) {
             0 | 1 => {
                 for _ in 0..random.pick(&[1, 1, 3, 40]) {
                     let plain = random.pick(&[2, 30]);
@@ -312,6 +312,27 @@ impl Page {
                 random.pick(&["page", "page rtl", "page tight"]),
             ),
             8 => edits.attribute(block, "style", random.pick(&HEIGHTS)),
+            // Most of what is in a list changes at once.
+            9 => {
+                let colors = [
+                    "color: red",
+                    "background: #cfc",
+                    "padding: 1px",
+                    "font-size: 14px",
+                ];
+                let style = random.pick(&colors);
+                for &block in &self.blocks[list] {
+                    edits.attribute(block, "style", style);
+                }
+            }
+            10 => {
+                let from = random.below(100);
+                for (index, (node, length)) in self.texts.iter_mut().enumerate() {
+                    let text = sentence(from + index, 1 + (from + index) % 9);
+                    *length = text.encode_utf16().count() as u32;
+                    edits.set_text(*node, &text);
+                }
+            }
             _ => edits.attribute(self.node(random), "class", random.pick(&CLASSES)),
         }
     }
@@ -517,8 +538,58 @@ fn check_all(engines: &mut [StaticDocument<'_>; 2], input: &FrameInput<'_>, log:
     same_lines(dumps, "the tree", log);
 }
 
-/// Returns how many groups waited in all, and how often paint asked for some.
-fn run(seed: u64) -> [usize; 2] {
+/// What scroll timelines go by. vellium-dom asks for it again only after the moment of
+/// the layout changed.
+struct Watched {
+    asked: [ProgressRequest; 3],
+    known: Option<(u64, String)>,
+}
+
+impl Watched {
+    fn new(page: &Page, seed: u64) -> Self {
+        let mut random = Random(seed.wrapping_mul(0xd1b5_4a32_d192_ed03) | 1);
+        let asked = [
+            ProgressOf::Subject,
+            ProgressOf::Subject,
+            ProgressOf::Around(None),
+        ];
+        Self {
+            asked: asked.map(|of| ProgressRequest {
+                node: id(page.node(&mut random)),
+                of,
+                horizontal: false,
+            }),
+            known: None,
+        }
+    }
+
+    fn check(
+        &mut self,
+        [late, whole]: &mut [StaticDocument<'_>; 2],
+        input: &FrameInput<'_>,
+        log: &str,
+    ) {
+        let document = late.snapshot().1.document();
+        let ask = |engine: &mut StaticDocument<'_>| {
+            let asked = &self.asked;
+            let query = Query::ScrollProgress { document, asked };
+            format!("{:?}", engine.query(input, query).unwrap())
+        };
+        let moment = late.query(input, Query::LayoutMoment(document)).unwrap();
+        let QueryValue::Number(moment) = moment else {
+            panic!("the moment of the layout")
+        };
+        let known = self.known.take();
+        let known = known.filter(|(at, _)| *at == moment.to_bits());
+        let known = known.unwrap_or_else(|| (moment.to_bits(), ask(late)));
+        same([&known.1, &ask(whole)], "what timelines go by", log);
+        self.known = Some(known);
+    }
+}
+
+/// Returns how many groups waited in all, how often paint asked for some, and how many
+/// waited again.
+fn run(seed: u64) -> [usize; 3] {
     let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
     let pack = Fixture::new(CSS).pack();
     let platform = random.pick(&[EditingPlatform::Unix, EditingPlatform::Windows]);
@@ -527,8 +598,9 @@ fn run(seed: u64) -> [usize; 2] {
     let mut page = Page::build(&mut edits, &mut random, seed % 4 == 3);
     let mut frame = input();
     let mut log = format!("seed {seed}\n");
-    let (mut waited, mut asked) = (0, 0);
+    let (mut waited, mut asked, mut closed) = (0, 0, 0);
     let mut offsets = Vec::new();
+    let mut watched = Watched::new(&page, seed);
     for step in 0..7 {
         if step > 0 {
             for _ in 0..random.below(4) {
@@ -596,6 +668,9 @@ fn run(seed: u64) -> [usize; 2] {
             },
             ..frame
         };
+        if seed.is_multiple_of(2) {
+            watched.check(&mut engines, &input, &format!("{log}step {step}"));
+        }
         for number in 0..random.below(14) {
             let log = format!("{log}step {step}, question {number}");
             match random.below(10) {
@@ -651,6 +726,7 @@ fn run(seed: u64) -> [usize; 2] {
                 }
             }
             waited = waited.max(late_groups(engines[0].snapshot().0).len());
+            closed += engines[0].layout_counts().groups_closed as usize;
         }
         if random.below(3) == 0 {
             check_all(&mut engines, &input, &log);
@@ -658,7 +734,7 @@ fn run(seed: u64) -> [usize; 2] {
         log += &format!("step {step} is fine\n");
     }
     check_all(&mut engines, &frame, &log);
-    [waited, asked]
+    [waited, asked, closed]
 }
 
 #[test]
@@ -666,11 +742,22 @@ fn readers_get_what_they_get_with_all_fragments_made() {
     let asked = std::env::var("VELLIUM_LATE_SEEDS");
     let seeds = asked.clone().unwrap_or_else(|_| "0..12".into());
     let (from, to) = seeds.split_once("..").expect("a range of seeds");
-    let mut most = [0; 2];
+    let mut most = [0; 3];
     for seed in from.parse().unwrap()..to.parse().unwrap() {
         let counts = run(seed);
-        most = [most[0].max(counts[0]), most[1].max(counts[1])];
+        most = std::array::from_fn(|index| most[index].max(counts[index]));
     }
     // The random pages have to be some that let fragments wait.
-    assert!(asked.is_ok() || most[0] > 10 && most[1] > 1, "{most:?}");
+    assert!(
+        asked.is_ok() || most[0] > 10 && most[1] > 1 && most[2] > 10,
+        "{most:?}"
+    );
+}
+
+/// Rows that get another group around them, and a caret in a block whose group waits again.
+#[test]
+fn pages_that_once_read_otherwise_give_what_they_give_with_all_fragments_made() {
+    for seed in [400_007, 510_249] {
+        run(seed);
+    }
 }

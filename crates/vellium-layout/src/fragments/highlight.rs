@@ -277,6 +277,10 @@ fn selection_layer<'a>(
 }
 
 impl Painted {
+    pub fn is_empty(&self) -> bool {
+        self.paragraphs.is_empty() && self.selection.is_none() && self.last.is_none()
+    }
+
     pub fn holds(&self, paragraph: FlowId) -> bool {
         self.paragraphs.contains_key(&paragraph)
     }
