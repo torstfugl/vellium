@@ -1,0 +1,9 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<!-- The cursor that controls and links have by themselves, in an element that has another. -->
+<meta charset=utf-8>
+<body><div id=around style="cursor:wait"></div><script>const r={};
+const ask=markup=>{const box=document.createElement("div");box.innerHTML=markup;around.append(box);let at=box;while(at.firstElementChild)at=at.firstElementChild;r[markup]=getComputedStyle(at).cursor};
+for(const type of ["text","search","tel","url","email","password","number","date","month","week","time","datetime-local","range","color","checkbox","radio","file","submit","image","reset","button","hidden","BUTTON","other"])for(const state of ["","disabled","readonly"])ask(`<input type=${type} ${state}>`);
+for(const markup of ["<input>","<textarea>","<textarea disabled>","<textarea readonly>","<select>","<select disabled>","<select multiple><option>","<select><optgroup>","<button>","<button disabled>","<button><span>","<label>","<label><a href=x>","<a href=x><label>","<a>","<a href=x>","<p contenteditable><a>","<p contenteditable><a href=x>","<p contenteditable><a href=x contenteditable=false>","<p contenteditable><label>","<fieldset disabled><input>","<fieldset disabled><textarea>","<fieldset disabled><input type=image>","<summary>","<meter>","<progress>","<svg><text>"])ask(markup);
+window.result=r</script>

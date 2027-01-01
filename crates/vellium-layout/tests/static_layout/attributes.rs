@@ -251,3 +251,34 @@ fn a_missing_image_with_alt_text_has_the_ratio_of_its_attributes() {
         assert_eq!(rect(&mut page, "x")[2..], [300.0, 150.0], "{markup}");
     }
 }
+
+#[test]
+fn controls_have_the_cursors_of_chromium() {
+    let text = "text search tel url email password number other";
+    let arrow = "range checkbox radio submit reset button hidden";
+    let inputs = [(text, "text"), (arrow, "default"), ("image", "pointer")]
+        .into_iter()
+        .flat_map(|(types, cursor)| types.split(' ').map(move |name| (name, cursor)))
+        .flat_map(|(name, cursor)| {
+            let input = |state| format!(r#"<input id="x" type="{name}"{state}></input>"#);
+            [
+                (input(""), cursor),
+                (input(r#" readonly="""#), cursor),
+                (input(r#" disabled="""#), "default"),
+            ]
+        });
+    let others = [
+        (r#"<textarea id="x"></textarea>"#, "text"),
+        (r#"<textarea id="x" disabled=""></textarea>"#, "default"),
+        (r#"<select id="x"></select>"#, "default"),
+        (r#"<button><b id="x">a</b></button>"#, "default"),
+        (r#"<label id="x">a</label>"#, "default"),
+        (r#"<summary id="x">a</summary>"#, "wait"),
+        (r##"<a id="x" href="#">a</a>"##, "pointer"),
+    ];
+    let others = others.map(|(markup, cursor)| (markup.to_owned(), cursor));
+    for (markup, cursor) in inputs.chain(others) {
+        let markup = format!(r#"<div style="cursor: wait">{markup}</div>"#);
+        check(&[(&markup, &[("cursor", cursor)])]);
+    }
+}

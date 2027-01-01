@@ -93,6 +93,7 @@ sup { vertical-align: super; }
 s, del { text-decoration: line-through; }
 ins, u { text-decoration: underline; }
 a:any-link { color: #0000ee; text-decoration: underline; cursor: pointer; }
+a:any-link:read-write { cursor: text; }
 
 hr { margin-block: .5em; margin-inline: auto; border: 1px inset; color: gray; overflow: hidden; }
 canvas, video { overflow: clip; }
@@ -111,7 +112,9 @@ button, input, select, textarea {
   text-align: start;
   letter-spacing: normal;
   word-spacing: normal;
+  cursor: default;
 }
+label { cursor: default; }
 input, select {
   overflow: clip;
 }
@@ -119,6 +122,7 @@ input, textarea {
   padding: 1px 2px;
   border: 2px inset #767676;
   background-color: white;
+  cursor: text;
 }
 textarea {
   font-family: monospace;
@@ -143,6 +147,10 @@ button, input:is([type=button i], [type=submit i], [type=reset i]) {
 }
 input:is([type=button i], [type=submit i], [type=reset i]), select {
   white-space: pre;
+}
+input[type=image i] { cursor: pointer; }
+input:is([type=button i], [type=submit i], [type=reset i], [type=checkbox i], [type=radio i], [type=range i], [type=hidden i]), input:disabled, textarea:disabled {
+  cursor: default;
 }
 input:is([type=checkbox i], [type=radio i]) {
   box-sizing: border-box;
