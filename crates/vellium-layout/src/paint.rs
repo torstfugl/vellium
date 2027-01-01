@@ -738,7 +738,7 @@ pub(crate) fn is_inert(css: &ComputedValues) -> bool {
     css.get_inherited_ui().slow_clone__moz_inert() == style::values::specified::ui::Inert::Inert
 }
 
-fn interaction(css: &ComputedValues) -> InteractionValues {
+pub(crate) fn interaction(css: &ComputedValues) -> InteractionValues {
     use style::values::specified::ui::{CursorKind, PointerEvents as CssPointerEvents};
     InteractionValues {
         pointer_events: match css.get_pointer_events() {

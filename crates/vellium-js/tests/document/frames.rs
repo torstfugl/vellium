@@ -217,7 +217,7 @@ fn dev_frame_redirects_stay_on_the_app_origin_and_removal_cancels_load() {
     );
 }
 
-fn real_frame_runner(
+pub(super) fn real_frame_runner(
     pack: &Pack,
     origin: Instant,
 ) -> (

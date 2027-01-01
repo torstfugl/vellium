@@ -469,6 +469,7 @@ impl<'engine> RealmInit<'_, 'engine> {
             overlay_dirty: false,
             staging: Default::default(),
             scroll_dirty: false,
+            dragging: false,
             scroll_delivery: Vec::new(),
             tap,
             parsed: Default::default(),

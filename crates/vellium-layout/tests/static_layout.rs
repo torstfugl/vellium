@@ -32,6 +32,8 @@ mod anchor_tests;
 mod at_rule_tests;
 #[path = "static_layout/attributes.rs"]
 mod attribute_tests;
+#[path = "static_layout/auto_cursor.rs"]
+mod auto_cursor_tests;
 #[path = "static_layout/canvas.rs"]
 mod canvas;
 #[path = "static_layout/canvas_fonts.rs"]

@@ -153,6 +153,9 @@ pub trait WindowContext: Send + Sync {
         None
     }
 
+    /// What `cursor: auto` is under the mouse, each time that changes.
+    fn auto_cursor(&self, _cursor: crate::fragment::Cursor) {}
+
     /// Called once the document can accept host tasks, after its initial viewport.
     fn connect_accessibility(
         &self,

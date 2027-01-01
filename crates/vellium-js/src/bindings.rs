@@ -13,7 +13,7 @@ use vellium_types::{
         ParsedName, ParsedNode, ProgressOf, ProgressRequest, Pseudo, Query, QueryValue,
         ScrollProgress, SelectMode,
     },
-    fragment::{FragmentTree, MirrorRead},
+    fragment::{Cursor, FragmentTree, MirrorRead},
     journal::Opcode,
     render::{DragImageSpec, FrameId, FramePainter, FrameTick},
 };
@@ -33,6 +33,8 @@ pub(crate) struct Bridge<'engine> {
     pub overlay_dirty: bool,
     pub staging: Staging,
     pub scroll_dirty: bool,
+    /// Whether the image of a drag follows the pointer.
+    pub dragging: bool,
     pub scroll_delivery: Vec<ScrollOffset>,
     pub tap: Option<Tap>,
     pub parsed: fragment::Parsed,
@@ -126,6 +128,23 @@ impl Bridge<'_> {
             |painter, tree, mirror| painter.hit_test(tree, mirror, point),
         );
         self.shutdown.engine(hit)
+    }
+
+    /// What `cursor: auto` is at a point of the last layout, on `target` or what
+    /// the painter finds there.
+    pub fn auto_cursor(
+        &mut self,
+        target: Option<NodeId>,
+        point: Point,
+    ) -> Result<Cursor, DocumentError> {
+        if self.dragging {
+            return Ok(Cursor::Default);
+        }
+        let target = match target {
+            Some(target) => target,
+            None => self.hit(point)?.unwrap_or(NodeId::NONE),
+        };
+        Ok(self.engine.auto_cursor(target, point))
     }
 
     /// What the painter knows as one box can be an SVG, whose parts the engine finds.
@@ -228,6 +247,7 @@ impl Bridge<'_> {
 
     pub fn set_drag_image(&mut self, raw_id: u32, hotspot: Point, pointer: Point) {
         let node = NodeId::from_raw(raw_id);
+        self.dragging = !node.is_none();
         if node.is_none() {
             let (fragments, mirror) = self.engine.snapshot();
             self.painter.set_drag_image(fragments, mirror, None, None);

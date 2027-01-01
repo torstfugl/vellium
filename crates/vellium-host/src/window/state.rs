@@ -784,6 +784,11 @@ impl WindowState {
         })
     }
 
+    pub(super) fn auto_cursor(&mut self, cursor: vellium_types::fragment::Cursor) {
+        self.input.auto = cursor;
+        self.refresh_cursor();
+    }
+
     fn refresh_cursor(&mut self) {
         let snapshot = self.threads.hits.latest();
         self.input

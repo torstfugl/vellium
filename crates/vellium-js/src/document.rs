@@ -8,6 +8,7 @@ mod accessibility;
 mod context;
 #[cfg(test)]
 mod context_tests;
+mod cursor;
 mod frame_messages;
 mod frame_viewport;
 mod frames;
@@ -392,6 +393,7 @@ pub struct DocumentRunner<'engine> {
     children: Vec<Realm>,
     pointer_documents: std::collections::HashMap<i32, vellium_types::DocumentId>,
     drop_document: Option<vellium_types::DocumentId>,
+    cursor: cursor::AutoCursor,
     window_active: bool,
     window_visible: bool,
     memory_visibility: WindowVisibilityUpdate,
@@ -553,6 +555,7 @@ impl<'engine> DocumentRunner<'engine> {
             children: Vec::new(),
             pointer_documents: Default::default(),
             drop_document: None,
+            cursor: Default::default(),
             window_active: true,
             window_visible: true,
             memory_visibility: WindowVisibilityUpdate::default(),
@@ -1306,11 +1309,13 @@ impl<'engine> DocumentRunner<'engine> {
         cancelable: bool,
         coordinates: Option<&dyn vellium_types::render::InputCoordinates>,
     ) -> Result<InputResult, DocumentError> {
-        if self.menu.is_some() {
+        let result = if self.menu.is_some() {
             self.menu_input(task, cancelable, coordinates)
         } else {
             self.dispatch_input(task, cancelable, coordinates)
-        }
+        }?;
+        self.mouse_went(task, coordinates)?;
+        Ok(result)
     }
 
     fn dispatch_input(
@@ -1715,6 +1720,7 @@ impl<'engine> DocumentRunner<'engine> {
             self.isolate
                 .enter(child, |scope, realm| realm.finish_render(scope, entries))?;
         }
+        self.tell_cursor()?;
         self.report_if_long(start);
         self.enter(|scope, realm| {
             realm.finish_render(scope, intersections.clone())?;

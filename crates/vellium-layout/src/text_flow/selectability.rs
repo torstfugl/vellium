@@ -5,10 +5,10 @@ use style::values::specified::{
     ui::UserSelect,
 };
 use vellium_mirror::Document;
-use vellium_types::NodeId;
+use vellium_types::{NodeId, Point, fragment::Cursor, journal::ElementState};
 
-use super::{Caret, beside};
-use crate::LayoutEngine;
+use super::{Caret, Flows, beside, is_control};
+use crate::{LayoutEngine, query::Geometry};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SelectionUnit {
@@ -111,6 +111,19 @@ pub(super) fn selectable(document: &Document, node: NodeId, editing: bool) -> bo
         && !matches!(used(document, node, editing), Used::None(_))
 }
 
+/// Whether a press on the text starts a selection. As in Chromium, one in a
+/// button does not, unless `user-select` asks for it there.
+fn starts_selection(document: &Document, text: NodeId) -> bool {
+    let is_auto = |&node: &NodeId| {
+        let css = document.computed_style(node);
+        css.is_none_or(|css| *css.get_user_select() == UserSelect::Auto)
+    };
+    let in_button = ancestors(document, text)
+        .take_while(is_auto)
+        .any(|node| document.html_element(node) == Some("button"));
+    !in_button && selectable(document, text, false)
+}
+
 pub(super) fn editable_range(document: &Document, anchor: Caret, focus: Caret) -> bool {
     editable(document, anchor.0) && editable(document, focus.0)
 }
@@ -126,6 +139,40 @@ pub(super) fn block(document: &Document, node: NodeId) -> NodeId {
             })
         })
         .unwrap_or(document.root())
+}
+
+impl Flows {
+    /// What `cursor: auto` is at a client point that hit an element: the cursor
+    /// of text over text to select and in editable content, as in Chromium.
+    pub(crate) fn auto_cursor(&self, geometry: &Geometry<'_>, hit: NodeId, point: Point) -> Cursor {
+        let document = geometry.document;
+        let Some(css) = document.computed_style(hit) else {
+            return Cursor::Default;
+        };
+        let own = crate::paint::interaction(&css).cursor;
+        if own != Cursor::Auto {
+            return own;
+        }
+        let fixed = ElementState::DISABLED.bits() | ElementState::READ_ONLY.bits();
+        let is_text = if is_control(document, hit) {
+            document.is_text_control(hit) && document.control_state(hit).bits() & fixed == 0
+        } else if matches!(
+            document.svg_element(hit),
+            Some("text" | "tspan" | "textPath")
+        ) {
+            starts_selection(document, hit)
+        } else {
+            editable(document, hit)
+                || self
+                    .text_at(geometry, hit, point)
+                    .is_some_and(|text| starts_selection(document, text))
+        };
+        if is_text {
+            Cursor::Text
+        } else {
+            Cursor::Default
+        }
+    }
 }
 
 impl LayoutEngine {

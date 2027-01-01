@@ -28,8 +28,8 @@ use vellium_types::{
         TextMetrics,
     },
     fragment::{
-        DisplayKind, Fragment, FragmentContent, FragmentId, FragmentKind, FragmentTree, MirrorRead,
-        PaintValues,
+        Cursor, DisplayKind, Fragment, FragmentContent, FragmentId, FragmentKind, FragmentTree,
+        MirrorRead, PaintValues,
     },
     journal::{FOCUS_BLUR, FOCUS_PREVENT_SCROLL, Opcode, Record, SELECTION_KEEP_SCROLL},
     render::{FrameDemand, ResourceSender, ResourceUpdate, Viewport},
@@ -1882,6 +1882,15 @@ impl DocumentEngine for StaticDocument<'_> {
         self.observers
             .intersection
             .retain(|r| r.observer != observer);
+    }
+
+    fn auto_cursor(&mut self, hit: NodeId, point: Point) -> Cursor {
+        // What the painter knows as one box can be an SVG.
+        let inside = self.svg_hits(hit, point).first().copied();
+        let flows = &self.layout.out.flows;
+        let cursor = flows.auto_cursor(&self.geometry(), inside.unwrap_or(hit), point);
+        self.boxes.missing.take();
+        cursor
     }
 
     fn query(

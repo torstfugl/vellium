@@ -558,6 +558,8 @@ pub(crate) fn run_packed(
         runner.enable_window_menu(move || menu_document(&resources, &painter), activate);
     }
     if let Some(window) = window_context {
+        let context = Arc::clone(&window);
+        runner.set_cursor_sink(move |cursor| context.auto_cursor(cursor));
         let tasks = wake_tasks.clone();
         if let Some(publish) = window.connect_accessibility(Box::new(move |request| {
             let _ = tasks.send(DocumentTask::Accessibility(request));

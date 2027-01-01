@@ -251,7 +251,7 @@ impl<'a> Page<'a> {
         }
     }
 
-    fn text_rects(&mut self, text: usize) -> Vec<Rect> {
+    pub fn text_rects(&mut self, text: usize) -> Vec<Rect> {
         let node = NodeId::from_raw(self.texts[text]);
         let query = Query::TextRects {
             node,

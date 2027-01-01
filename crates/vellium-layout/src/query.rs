@@ -781,6 +781,13 @@ impl<'a> Geometry<'a> {
         })
     }
 
+    /// The point in the coordinates of the fragment's (scrolled) content.
+    pub(crate) fn content_point(&self, fragment: &Fragment, point: Point) -> Option<Point> {
+        let scroll = fragment.scroll.as_deref().map(|frame| frame.offset);
+        let point = self.document_point(fragment, point)?;
+        Some(point.offset(scroll.unwrap_or_default()))
+    }
+
     /// The grip of a resizable box at a client point: the box's size, the size
     /// that `width` and `height` set, the axes that can change, the side that
     /// the grip is on, and the matrix from the client to the box.

@@ -41,6 +41,8 @@ pub(crate) struct InputRouter {
     touch_id: i32,
     request: u32,
     cursor: Cursor,
+    /// What the document says that `cursor: auto` is under the mouse.
+    pub auto: Cursor,
 }
 
 impl Default for InputRouter {
@@ -56,6 +58,7 @@ impl Default for InputRouter {
             touch_id: 1,
             request: 0,
             cursor: Cursor::Auto,
+            auto: Cursor::Auto,
         }
     }
 }
@@ -519,7 +522,10 @@ impl InputRouter {
                 };
                 hit_test(hit, view.css(position))
             })
-            .map_or(Cursor::Auto, |hit| hit.cursor)
+            .map_or(Cursor::Auto, |hit| match hit.cursor {
+                Cursor::Auto => self.auto,
+                cursor => cursor,
+            })
     }
 }
 
@@ -1342,6 +1348,19 @@ mod tests {
         assert_eq!(
             router.cursor_at(Some(viewport), Some(&snapshot)),
             Cursor::Pointer
+        );
+        // What the document says counts only where the cursor is `auto`.
+        router.auto = Cursor::Text;
+        assert_eq!(
+            router.cursor_at(Some(viewport), Some(&snapshot)),
+            Cursor::Pointer
+        );
+        for region in Arc::make_mut(&mut Arc::get_mut(&mut snapshot).unwrap().regions.regions) {
+            region.cursor = Cursor::Auto;
+        }
+        assert_eq!(
+            router.cursor_at(Some(viewport), Some(&snapshot)),
+            Cursor::Text
         );
         assert_eq!(cursor_icon(Cursor::Pointer), Some(CursorIcon::Pointer));
         assert_eq!(cursor_icon(Cursor::None), None);

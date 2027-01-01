@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use rustc_hash::FxHashSet;
 
-use crate::fragment::{FragmentId, FragmentTree, MirrorRead};
+use crate::fragment::{Cursor, FragmentId, FragmentTree, MirrorRead};
 use crate::journal::{AtomKind, Record};
 use crate::render::{FrameTick, Viewport};
 use crate::{DocumentNode, NodeId, Point, Rect};
@@ -162,6 +162,12 @@ pub trait DocumentEngine {
             .values()
             .filter(|f| f.owner == owner)
             .find_map(|f| f.embedded_viewport())
+    }
+
+    /// What `cursor: auto` is at a client point of the last layout that hit an
+    /// element. This lays nothing out.
+    fn auto_cursor(&mut self, _hit: NodeId, _point: Point) -> Cursor {
+        Cursor::Default
     }
 
     fn query(

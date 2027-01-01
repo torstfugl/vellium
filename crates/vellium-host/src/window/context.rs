@@ -201,6 +201,12 @@ impl WindowContext for Context {
         self.embedder.clone()
     }
 
+    fn auto_cursor(&self, cursor: vellium_types::fragment::Cursor) {
+        if !self.current.closed() {
+            let _ = (self.current.events)(Event::AutoCursor(self.current.id, cursor));
+        }
+    }
+
     fn connect_accessibility(
         &self,
         receive: vellium_types::host::AccessibilityReceiver,
@@ -451,6 +457,11 @@ mod tests {
         let pack = fixture_pack();
         let url = crate::document::document_location(&pack).unwrap().0;
         let context = Context::new(ids, &lease, url, pack, "main".into());
+        let text = vellium_types::fragment::Cursor::Text;
+        context.auto_cursor(text);
+        assert!(
+            matches!(events.try_recv(), Ok(Event::AutoCursor(owner, cursor)) if owner == id && cursor == text)
+        );
         let publish = context.connect_accessibility(Box::new(|_| {})).unwrap();
         assert!(
             matches!(events.try_recv(), Ok(Event::DocumentAccessibility(owner, DocumentOutput::Ready(_))) if owner == id)
@@ -474,6 +485,7 @@ mod tests {
         );
         drop(lease);
         publish(focus);
+        context.auto_cursor(text);
         assert!(context.connect_accessibility(Box::new(|_| {})).is_none());
         assert!(matches!(events.try_recv(), Err(mpsc::TryRecvError::Empty)));
     }

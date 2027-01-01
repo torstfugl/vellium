@@ -11,6 +11,8 @@ mod canvas_tests;
 mod clip_only_tests;
 #[path = "document/css.rs"]
 mod css_tests;
+#[path = "document/cursor.rs"]
+mod cursor_tests;
 #[path = "document/data.rs"]
 mod data_tests;
 #[path = "document/domparser.rs"]

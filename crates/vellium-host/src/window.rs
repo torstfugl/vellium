@@ -560,6 +560,7 @@ enum Event {
     WaylandDropComplete(crate::drop_wayland::WaylandDropComplete),
     OpenAuxiliary(context::Lease, url::Url),
     FocusWindow(AppWindowId),
+    AutoCursor(AppWindowId, vellium_types::fragment::Cursor),
     CloseAuxiliary(AppWindowId),
     OpenWindow(WindowOptions, OpenWindowReply),
     Embedded(embedded::Command),
@@ -1569,6 +1570,13 @@ impl ApplicationHandler<Event> for App {
                     && let Some(window) = self.windows.get_mut(address)
                 {
                     window.focus();
+                }
+            }
+            Event::AutoCursor(id, cursor) => {
+                if let Ok(address) = self.windows.lookup(Some(id))
+                    && let Some(window) = self.windows.get_mut(address)
+                {
+                    window.auto_cursor(cursor);
                 }
             }
             Event::CloseAuxiliary(id) => {

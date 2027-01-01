@@ -410,6 +410,23 @@ impl Flows {
         }
         .at(hit)
     }
+
+    /// The text right in the element `hit` that is at a client point.
+    fn text_at(&self, geometry: &Geometry<'_>, hit: NodeId, point: Point) -> Option<NodeId> {
+        let document = geometry.document;
+        let children = document.flat_children(hit);
+        let texts = children.iter().filter(|&&node| document.is_text(node));
+        let mut last = None;
+        texts
+            .flat_map(|&node| self.of_text(node))
+            .filter(|&id| last.replace(id) != Some(id))
+            .filter_map(|id| {
+                let flow = self.get(id)?;
+                let container = geometry.tree.nodes.get(&flow.fragment)?;
+                flow.text_at(geometry.content_point(container, point)?)
+            })
+            .find(|&text| document.flat_parent(text) == Some(hit))
+    }
 }
 
 /// How high the boxes of highlighted text are.
@@ -559,6 +576,30 @@ impl Flow {
             }
         }
         stops
+    }
+
+    /// The text at a point in the space of the fragment that holds the flow.
+    fn text_at(&self, point: Point) -> Option<NodeId> {
+        let (x, y) = (point.x - self.origin.x, point.y - self.origin.y);
+        self.painted_lines().enumerate().find_map(|(index, line)| {
+            // Text can be higher than its line, or moved off it.
+            let metrics = line.metrics();
+            let top = metrics.block_min_coord.min(metrics.content_block_min_coord);
+            let bottom = metrics.block_max_coord.max(metrics.content_block_max_coord);
+            let moved = self.moved.iter().any(|moved| moved.line == index);
+            if !moved && !(top..bottom).contains(&y) {
+                return None;
+            }
+            let vertical = Vertical::new(&line);
+            let stops = self.stops(index, &line);
+            let stop = stops.iter().find(|stop| {
+                let (top, height) = vertical.of(stop);
+                matches!(stop.kind, StopKind::Text | StopKind::Hanging)
+                    && stop.x.contains(&x)
+                    && (top..top + height).contains(&y)
+            })?;
+            Some(self.source(stop.bytes.start)?.range.node)
+        })
     }
 
     /// The end of each line that a selection of `bytes` goes on after, which
@@ -953,22 +994,12 @@ impl<'a> Finder<'a, '_> {
             .is_some_and(|point| fragment.border_box.contains(point))
     }
 
-    /// The point in the coordinates of the fragment's (scrolled) content.
-    fn content_point(&self, fragment: &Fragment) -> Option<Point> {
-        let point = self.geometry.document_point(fragment, self.point)?;
-        let scroll = fragment
-            .scroll
-            .as_deref()
-            .map_or(Point::default(), |frame| frame.offset);
-        Some(Point {
-            x: point.x + scroll.x,
-            y: point.y + scroll.y,
-        })
-    }
-
     fn flow_distance(&self, flow: &Flow) -> Option<f32> {
         let container = self.geometry.tree.nodes.get(&flow.fragment)?;
-        Some(distance(flow.bounds(), self.content_point(container)?))
+        Some(distance(
+            flow.bounds(),
+            self.geometry.content_point(container, self.point)?,
+        ))
     }
 
     fn in_box(&self, fragment: &'a Fragment) -> Option<Caret> {
@@ -976,7 +1007,7 @@ impl<'a> Finder<'a, '_> {
         if fragment.kind.is_replaced() || is_control(document, fragment.owner) {
             return self.around(fragment);
         }
-        let point = self.content_point(fragment)?;
+        let point = self.geometry.content_point(fragment, self.point)?;
         // The children of groups count as the fragment's own, placed by
         // their groups' origins.
         let mut candidates: Vec<(Candidate<'a>, Point)> = Vec::new();
@@ -1100,7 +1131,7 @@ impl<'a> Finder<'a, '_> {
 
     fn in_flow(&self, flow: &'a Flow) -> Option<Caret> {
         let container = self.geometry.tree.nodes.get(&flow.fragment)?;
-        let point = self.content_point(container)?;
+        let point = self.geometry.content_point(container, self.point)?;
         let x = point.x - flow.origin.x;
         let y = point.y - flow.origin.y;
         // Displaced text is where it is painted, and not on its line. A hit
