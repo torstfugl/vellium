@@ -691,6 +691,9 @@ pub enum Query<'a> {
         pseudo: Option<Pseudo>,
         property: &'a str,
     },
+    /// The used `transform` of an element as the matrix in its computed style,
+    /// but with all digits of its numbers.
+    Transform(NodeId),
     Selector {
         scope: NodeId,
         selector: &'a str,

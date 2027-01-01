@@ -1,0 +1,8 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<!-- The digits of a computed transform, and of a matrix that a script gets through one. -->
+<meta charset=utf-8>
+<body style="margin:0"><div id=box style="width:300px"><svg id=s width=200 height=100></svg></div><script>const r={};
+for(const transform of ["none","scale(.98)","scale(1.1) rotate(10deg)","matrix(.1,.2,.3,.4,5.5,6.6)","translate(33.333px,1e-7px)","translateX(33.3333%)","translateX(123456.789px)","translateY(-.00001px)","rotate(45deg) skewX(3deg)","rotate(90deg)","rotateY(30deg)","perspective(100px) translateZ(20px)","translateZ(1e-8px)","scale(-1e-30)","scale(.0001)","scale(.00001234567)","scale(.00009999999)","scale(1.99999951)","scale(99999.95)","scale(123456)","scale(999999.5)","scale(1e5)","scale(1e6)","scale(1234565)","scale(1e22)","scale(0)","rotate(180deg)","rotate(450deg) translate(100px,3px)","rotateX(90deg)","skewX(90deg)","rotate(1turn) scale(-1)","rotate(.1deg)"]){box.style.transform=transform;r[transform]=getComputedStyle(box).transform}
+box.style.transform="rotate(10deg) scale(1.2345678)";const m=s.getScreenCTM();r.screen=[m.a,m.b,m.c,m.d].map(n=>n.toFixed(9));
+window.result=r</script>

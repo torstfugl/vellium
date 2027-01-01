@@ -6219,8 +6219,8 @@ function svgStep(element: SVGElement): Matrix4[] {
 function svgOnScreen(svg: SVGElement): Matrix4[] {
   let turn = identity4 as Matrix4;
   for (let node: Element | null = svg; node !== null; node = flatParentElement(node)) {
-    const own = nativeRead(node, 4, { property: "transform", pseudo: null }) as string;
-    if (own === "none" || own === "") continue;
+    const own = nativeRead(node, 37) as string;
+    if (own === "none") continue;
     const { a, b, c, d } = new DOMMatrix(own).multiply(flatMatrix(turn));
     turn = [a, b, 0, 0, c, d, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
   }

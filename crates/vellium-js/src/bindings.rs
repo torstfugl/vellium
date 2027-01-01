@@ -764,6 +764,7 @@ fn prepare_query(
         }
         34 => Query::TimelineAnimations(id),
         36 => Query::LayoutMoment(id),
+        37 => Query::Transform(id),
         35 => {
             let args = Local::<v8::Array>::try_from(arg).ok()?;
             let css = args.get_index(scope, 0)?;

@@ -1895,6 +1895,7 @@ impl DocumentEngine for StaticDocument<'_> {
             | Query::Scrollport(id)
             | Query::ScrollProgress { document: id, .. }
             | Query::BoxMetrics(id)
+            | Query::Transform(id)
             | Query::SvgHits(id, _)
             | Query::SvgBBox(id)
             | Query::SvgLength(id)
@@ -2083,6 +2084,13 @@ impl DocumentEngine for StaticDocument<'_> {
                 pseudo,
                 property,
             )),
+            Query::Transform(_) => {
+                let css = self.document.computed_style(node);
+                let used = css
+                    .zip(self.geometry().boxes(node).next())
+                    .and_then(|(css, part)| query::used_transform(&css, part, |n| n.to_string()));
+                QueryValue::String(used.unwrap_or_else(|| "none".into()))
+            }
             Query::SvgHits(_, point) => QueryValue::Nodes(self.svg_hits(node, point)),
             Query::SvgBBox(_) => QueryValue::Rect(
                 self.svg_bounds(node)

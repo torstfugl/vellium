@@ -1715,6 +1715,74 @@ fn usable_box_inside(fragment: &Fragment, border: Edges<f32>) -> Rect {
         .map_or(inside_border, |scroll| inset(inside_border, scroll.gutter))
 }
 
+/// The transform of a box as one matrix, with its numbers written by `number`.
+pub(crate) fn used_transform(
+    css: &style::properties::ComputedValues,
+    fragment: &Fragment,
+    number: impl Fn(f64) -> String,
+) -> Option<String> {
+    use style::values::computed::CSSPixelLength;
+    let transform = css.get_transform();
+    if transform.0.is_empty() {
+        return Some("none".into());
+    }
+    let reference = transform_reference_box(fragment);
+    let basis = euclid::rect(
+        CSSPixelLength::new(0.0),
+        CSSPixelLength::new(0.0),
+        CSSPixelLength::new(reference.size.width),
+        CSSPixelLength::new(reference.size.height),
+    );
+    let (matrix, is_3d) = transform.to_transform_3d_matrix_f64(Some(&basis)).ok()?;
+    let (function, values): (_, &[f64]) = if is_3d {
+        ("matrix3d", &matrix.to_array())
+    } else {
+        (
+            "matrix",
+            &[
+                matrix.m11, matrix.m12, matrix.m21, matrix.m22, matrix.m41, matrix.m42,
+            ],
+        )
+    };
+    // What is left of the sine or cosine of a right angle is 0 in Chromium.
+    let largest = values.iter().fold(0.0_f64, |most, n| most.max(n.abs()));
+    let least = (largest * 1e-15).min(1e-9);
+    let values = values
+        .iter()
+        .map(|&n| {
+            if n.abs() <= least {
+                "0".into()
+            } else {
+                number(n)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(format!("{function}({values})"))
+}
+
+/// A number as C's `%.6g` writes it, which Chromium uses in a matrix.
+fn six_digits(number: f64) -> String {
+    if !number.is_finite() {
+        return number.to_string().replace("inf", "infinity");
+    }
+    let digits = format!("{number:.5e}");
+    let (mantissa, exponent) = digits.split_once('e').expect("an exponent");
+    let trim = |digits: &str| -> String {
+        let digits = digits.trim_end_matches('0');
+        digits.trim_end_matches('.').into()
+    };
+    let exponent: i32 = exponent.parse().expect("a whole exponent");
+    match usize::try_from(5 - exponent) {
+        Ok(0) => format!("{number:.0}"),
+        Ok(decimals) if exponent >= -4 => trim(&format!("{number:.decimals$}")),
+        _ => {
+            let sign = if exponent < 0 { '-' } else { '+' };
+            format!("{}e{sign}{:02}", trim(mantissa), exponent.abs())
+        }
+    }
+}
+
 fn used_value(
     geometry: &Geometry<'_>,
     css: &style::properties::ComputedValues,
@@ -1754,34 +1822,7 @@ fn used_value(
     };
     let value = match property {
         Transform => {
-            let transform = css.get_transform();
-            if transform.0.is_empty() {
-                return Some("none".into());
-            }
-            let reference = transform_reference_box(fragment);
-            let basis = euclid::rect(
-                CSSPixelLength::new(0.0),
-                CSSPixelLength::new(0.0),
-                CSSPixelLength::new(reference.size.width),
-                CSSPixelLength::new(reference.size.height),
-            );
-            let (matrix, is_3d) = transform.to_transform_3d_matrix_f64(Some(&basis)).ok()?;
-            let (function, values): (_, &[f64]) = if is_3d {
-                ("matrix3d", &matrix.to_array())
-            } else {
-                (
-                    "matrix",
-                    &[
-                        matrix.m11, matrix.m12, matrix.m21, matrix.m22, matrix.m41, matrix.m42,
-                    ],
-                )
-            };
-            let values = values
-                .iter()
-                .map(|&n| if n == 0.0 { "0".into() } else { n.to_string() })
-                .collect::<Vec<_>>()
-                .join(", ");
-            return Some(format!("{function}({values})"));
+            return used_transform(css, fragment, six_digits);
         }
         TransformOrigin => {
             let props = &fragment.style.properties;

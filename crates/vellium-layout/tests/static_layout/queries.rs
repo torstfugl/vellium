@@ -561,6 +561,62 @@ fn resolves_geometry_and_styles_after_scroll() {
 }
 
 #[test]
+fn a_matrix_in_a_computed_style_has_six_digits() {
+    let cases = [
+        ("scale(.98)", "matrix(0.98, 0, 0, 0.98, 0, 0)"),
+        (
+            "translate(33.333px, 1e-7px)",
+            "matrix(1, 0, 0, 1, 33.333, 1e-07)",
+        ),
+        (
+            "translate(123456.789px, -.00001px)",
+            "matrix(1, 0, 0, 1, 123457, -1e-05)",
+        ),
+        ("scale(.0001, 100000)", "matrix(0.0001, 0, 0, 100000, 0, 0)"),
+        (
+            "scale(999999.5, 1234565)",
+            "matrix(1e+06, 0, 0, 1.23456e+06, 0, 0)",
+        ),
+        ("rotate(90deg)", "matrix(0, 1, -1, 0, 0, 0)"),
+        ("skewX(90deg)", "matrix(1, 0, 1.63312e+16, 1, 0, 0)"),
+        (
+            "rotateY(30deg)",
+            "matrix3d(0.866025, 0, -0.5, 0, 0, 1, 0, 0, 0.5, 0, 0.866025, 0, 0, 0, 0, 1)",
+        ),
+        (
+            "rotate(-270deg) translate(100px, 3px)",
+            "matrix(0, 1, -1, 0, -3, 100)",
+        ),
+    ];
+    let mut f = Fixture::new("");
+    let boxes = cases.map(|(transform, _)| {
+        let style = format!("transform: {transform}");
+        f.element(BODY, "div", &[("style", &style)])
+    });
+    let pack = f.pack();
+    let (sender, _receiver) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://app.test/".parse().unwrap(), sender).unwrap();
+    let frame = input();
+    for (node, (transform, matrix)) in boxes.into_iter().zip(cases) {
+        let query = Query::ComputedStyle {
+            node: id(node),
+            pseudo: None,
+            property: "transform",
+        };
+        let style = engine.query(&frame, query).unwrap();
+        assert_eq!(style, QueryValue::String(matrix.into()), "{transform}");
+    }
+    // What works with the numbers gets all of them.
+    let exact = engine
+        .query(&frame, Query::Transform(id(boxes[0])))
+        .unwrap();
+    let scale = f64::from(0.98_f32);
+    let matrix = format!("matrix({scale}, 0, 0, {scale}, 0, 0)");
+    assert_eq!(exact, QueryValue::String(matrix));
+}
+
+#[test]
 fn focuses_once_and_keeps_prevent_scroll_and_fixed_geometry() {
     let mut f = Fixture::new(
         "
