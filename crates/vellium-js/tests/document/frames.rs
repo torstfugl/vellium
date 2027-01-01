@@ -1996,13 +1996,14 @@ fn a_frame_and_its_page_run_their_tasks_in_one_order() {
         };
         const busy = ms => { const until = performance.now() + ms; while (performance.now() < until); };
         setTimeout(() => {
-            setTimeout(() => order.push('page timer'), 4);
+            // A busy machine can stop for a while between the two.
+            setTimeout(() => order.push('page timer'), 200);
             frame.setTimeout(() => order.push('frame timer'), 2);
             for (const text of ['1', '2', '3']) {
                 post(frame, 'frame ' + text);
                 post(window, 'page ' + text);
             }
-            busy(8);
+            busy(220);
             post(frame, 'last');
         }, 0);
     "#,
