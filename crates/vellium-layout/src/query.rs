@@ -12,7 +12,9 @@ use style::values::specified::box_::ScrollbarGutter;
 use vellium_mirror::Document;
 use vellium_types::{
     NodeId, Point, Rect, Size,
-    engine::{BoxMetrics, ScrollAxis, ScrollProgress},
+    engine::{
+        BoxMetrics, ProgressOf, ProgressRequest, Pseudo, ScrollAxis, ScrollProgress, StickyRoom,
+    },
     fragment::{
         DisplayKind, Edges, Fragment, FragmentContent, FragmentId, FragmentKind, FragmentTree,
         GeometryBox, Position2D, PositionKind, PropertyValues, ScrollFrame, StickyConstraints,
@@ -299,6 +301,26 @@ impl<'a> Geometry<'a> {
         all
     }
 
+    /// The first box of the `::before` or `::after` of an element.
+    fn pseudo_box(&self, owner: NodeId, pseudo: Pseudo) -> Option<&'a Fragment> {
+        let kind = match pseudo {
+            Pseudo::Before => FragmentKind::Before,
+            Pseudo::After => FragmentKind::After,
+            _ => return None,
+        };
+        let mut inside: Vec<_> = self.boxes(owner).collect();
+        inside.reverse();
+        while let Some(fragment) = inside.pop() {
+            if fragment.owner == owner && fragment.kind == kind {
+                return Some(fragment);
+            }
+            let children = fragment.children.iter().rev();
+            let children = children.filter_map(|id| self.tree.nodes.get(id));
+            inside.extend(children.filter(|child| child.owner == owner));
+        }
+        None
+    }
+
     /// The areas an element covers, each with a fragment in whose space it is.
     pub fn areas(&self, owner: NodeId) -> Vec<(&'a Fragment, Rect)> {
         let areas = self.placed_areas(owner).into_iter();
@@ -490,61 +512,187 @@ impl<'a> Geometry<'a> {
     }
 
     /// How far the box of an element is scrolled, or the scroller around it with
-    /// the place that a subject has in there.
-    pub(crate) fn scroll_progress(&self, node: NodeId, is_subject: bool) -> Option<ScrollProgress> {
+    /// the place that a subject has in there. `drawn` is where an element
+    /// without a box of its own is, in the space of a fragment around it.
+    pub(crate) fn scroll_progress(
+        &self,
+        request: ProgressRequest,
+        drawn: Option<(&'a Fragment, Rect)>,
+    ) -> Option<ScrollProgress> {
+        let ProgressRequest {
+            node,
+            of,
+            horizontal,
+        } = request;
         let scrolls = |f: &&Fragment| {
-            f.scroll
-                .as_deref()
-                .is_some_and(|s| s.scroll_x || s.scroll_y)
+            let scroll = f.scroll.as_deref();
+            scroll.is_some_and(|s| s.scroll_x || s.scroll_y) && !f.kind.is_replaced()
         };
-        let (scroller, subject) = if is_subject {
-            let first = self.boxes(node).next()?;
-            let subject = bounding(
-                self.boxes(node)
-                    .map(|f| self.tree.resolve(f.id, f.border_box)),
-            );
-            let mut scroller = None;
+        let around = |first: &'a Fragment| {
             let mut inner = first;
-            for around in self.ancestors(first) {
-                if self.is_root_fixed(inner) {
+            while let Some(parent) = inner.parent.filter(|_| !self.is_root_fixed(inner)) {
+                // What is placed absolutely does not scroll with all that it is in.
+                let outside = inner.style.stacking.position;
+                let outside = matches!(outside, PositionKind::Absolute | PositionKind::Fixed);
+                let holder = inner.containing_block.filter(|_| outside);
+                let Some(around) = self.tree.nodes.get(&holder.unwrap_or(parent)) else {
                     break;
-                }
+                };
                 if scrolls(&around) {
-                    scroller = Some(around);
-                    break;
+                    return around;
                 }
                 inner = around;
             }
-            (scroller.unwrap_or_else(|| self.viewport()), subject)
-        } else {
-            let own = if node == self.document.root() {
-                Some(self.viewport())
-            } else {
-                self.boxes(node).next()
-            };
-            (own.filter(scrolls)?, Rect::default())
+            self.viewport()
+        };
+        // The fragment that something without a box is in can be the scroller.
+        let within = |fragment: &'a Fragment| {
+            Some(fragment)
+                .filter(scrolls)
+                .unwrap_or_else(|| around(fragment))
+        };
+        let sticks = |fragment: &'a Fragment| {
+            let mut inside = std::iter::once(fragment).chain(self.ancestors(fragment));
+            inside.find(|f| f.sticky.is_some())
+        };
+        let (scroller, subject, sticky) = match of {
+            ProgressOf::Scroller => {
+                let own = if node == self.document.root() {
+                    Some(self.viewport())
+                } else {
+                    self.boxes(node).next()
+                };
+                (own.filter(scrolls)?, Rect::default(), None)
+            }
+            ProgressOf::Subject => {
+                let areas = self.areas(node);
+                if let Some(&(first, _)) = areas.first() {
+                    let resolved = areas.iter();
+                    let resolved = resolved.map(|(f, area)| self.tree.resolve(f.id, *area));
+                    let mut area = bounding(resolved);
+                    if is_inline_slice(first)
+                        && let Some(origin) = self.text_origin(first)
+                    {
+                        area.origin = origin;
+                    }
+                    (around(first), area, sticks(first))
+                } else {
+                    let (fragment, rect) = drawn?;
+                    let area = self.tree.resolve(fragment.id, rect);
+                    (within(fragment), area, sticks(fragment))
+                }
+            }
+            ProgressOf::Part(pseudo) => {
+                let part = self.pseudo_box(node, pseudo)?;
+                let area = self.tree.resolve(part.id, part.border_box);
+                (around(part), area, sticks(part))
+            }
+            ProgressOf::Around(None) => {
+                let scroller = if let Some(first) = self.boxes(node).next() {
+                    around(first)
+                } else {
+                    let mut parents =
+                        std::iter::successors(self.document.flat_parent(node), |&id| {
+                            self.document.flat_parent(id)
+                        });
+                    within(parents.find_map(|id| self.boxes(id).next())?)
+                };
+                (scroller, Rect::default(), None)
+            }
+            ProgressOf::Around(Some(pseudo)) => {
+                let part = self.pseudo_box(node, pseudo)?;
+                (around(part), Rect::default(), None)
+            }
         };
         let frame = scroller.scroll.as_deref()?;
         let port = self.tree.resolve(scroller.id, frame.scrollport);
         let reach = self.tree.resolve(scroller.id, frame.reachable());
-        let axis = |offset: f32, port: (f32, f32), reach: (f32, f32), subject: (f32, f32)| {
-            // In content that starts at the right the offsets count from there and
-            // the subject from the left, as in Chromium.
-            ScrollAxis {
+        let sticky = sticky.and_then(|item| {
+            let sticky = item.sticky.as_deref()?;
+            let own = self.tree.resolve(item.id, item.border_box);
+            let around = self.tree.resolve(item.id, sticky.containing_rect);
+            (sticky.scroll_owner == frame.owner).then_some((sticky.insets, own, around))
+        });
+        let along = |r: Rect| {
+            if horizontal {
+                (r.origin.x, r.size.width)
+            } else {
+                (r.origin.y, r.size.height)
+            }
+        };
+        let [port, reach, subject] = [port, reach, subject].map(along);
+        let sticky = sticky.map(|(insets, own, around)| {
+            let (own, around) = (along(own), along(around));
+            // Without the padding, which only counts for where it sticks.
+            let inside = scroller.padding;
+            let insets = if horizontal {
+                [(insets.left, inside.left), (insets.right, inside.right)]
+            } else {
+                [(insets.top, inside.top), (insets.bottom, inside.bottom)]
+            };
+            StickyRoom {
+                insets: insets.map(|(inset, padding)| inset.map(|inset| inset - padding)),
+                size: own.1,
+                back: own.0 - around.0,
+                forth: around.0 + around.1 - own.0 - own.1,
+            }
+        });
+        // In content that starts at the right the offsets count from there and
+        // the subject from the left, as in Chromium.
+        let offset = if horizontal {
+            frame.offset.x
+        } else {
+            frame.offset.y
+        };
+        Some(ScrollProgress {
+            scroller: frame.owner,
+            axis: ScrollAxis {
                 offset: offset.abs(),
                 range: (reach.1 - port.1).max(0.0),
                 port: port.1,
                 start: subject.0 - reach.0,
                 size: subject.1,
-            }
-        };
-        let across = |r: Rect| (r.origin.x, r.size.width);
-        let along = |r: Rect| (r.origin.y, r.size.height);
-        Some(ScrollProgress {
-            scroller: frame.owner,
-            x: axis(frame.offset.x, across(port), across(reach), across(subject)),
-            y: axis(frame.offset.y, along(port), along(reach), along(subject)),
+                sticky,
+            },
         })
+    }
+
+    /// Where the box starts that an inline box is in, which is where Chromium
+    /// has a timeline look for it: the block around it or, beside other blocks,
+    /// the unnamed one around its lines.
+    fn text_origin(&self, slice: &Fragment) -> Option<Point> {
+        let mut line = slice;
+        let block = loop {
+            let around = self.tree.nodes.get(&line.parent?)?;
+            let is_box = !matches!(around.kind, FragmentKind::Line | FragmentKind::Text);
+            if is_box && !is_inline_slice(around) {
+                break around;
+            }
+            line = around;
+        };
+        let is_block = |child: &Fragment| {
+            let stacking = &child.style.stacking;
+            let outside = matches!(
+                stacking.position,
+                PositionKind::Absolute | PositionKind::Fixed
+            );
+            !matches!(child.kind, FragmentKind::Line | FragmentKind::Text)
+                && !stacking.floating
+                && !outside
+        };
+        let children = block.children.iter();
+        let children: Vec<_> = children.filter_map(|id| self.tree.nodes.get(id)).collect();
+        let mut origin = self.tree.resolve(block.id, block.border_box).origin;
+        if children.iter().any(|child| is_block(child)) {
+            let at = children.iter().position(|child| child.id == line.id)?;
+            let before = children[..at].iter().rposition(|child| is_block(child));
+            let mut lines = children[before.map_or(0, |at| at + 1)..=at].iter();
+            let first = lines.find(|child| child.kind == FragmentKind::Line)?;
+            let content = inset(usable_padding_box(block), block.padding);
+            origin.x = self.tree.resolve(block.id, content).origin.x;
+            origin.y = self.tree.resolve(block.id, first.border_box).origin.y;
+        }
+        Some(origin)
     }
 
     /// A rectangle in the space of `fragment`, in the client's.

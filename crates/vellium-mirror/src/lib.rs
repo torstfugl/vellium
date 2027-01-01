@@ -31,7 +31,9 @@ mod motion;
 mod parsed;
 pub use motion::iteration;
 mod script_motion;
+mod timelines;
 pub use script_motion::{CssEffect, Steer};
+pub use timelines::{Timeline, TimelineAnimation};
 #[allow(unsafe_code)]
 mod stylo;
 

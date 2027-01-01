@@ -321,6 +321,81 @@ fn an_effect_that_starts_with_a_style_change_keeps_transitions_out() {
     });
 }
 
+/// The parts of the list for script that a test is about.
+fn on_timelines(player: &mut Player<'_>, ms: u64) -> (Vec<String>, Vec<String>) {
+    let root = player.engine.snapshot().1.document();
+    let query = Query::TimelineAnimations(root);
+    let told = match player.engine.query(&player.at(ms), query) {
+        Ok(QueryValue::String(value)) => serde_json::from_str::<Value>(&value).unwrap(),
+        value => panic!("expected the animations with timelines, got {value:?}"),
+    };
+    let text = |part: &str, fields: &[&str]| {
+        let items = told[part].as_array().unwrap().iter();
+        let line = |item: &Value| {
+            let fields = fields.iter().map(|field| item[field].to_string());
+            fields.collect::<Vec<_>>().join(" ")
+        };
+        items.map(line).collect::<Vec<_>>()
+    };
+    let changed = text(
+        "changed",
+        &["name", "known", "steered", "paused", "offsets"],
+    );
+    (text("gone", &["name"]), changed)
+}
+
+#[test]
+fn an_animation_with_a_timeline_waits_for_script_to_say_where_it_is() {
+    let css = "#box { animation: fade 1s linear both; animation-timeline: scroll() }
+        @media (prefers-reduced-motion) { #box { animation: none } }
+        @keyframes fade { from { opacity: 0 } entry 40% { opacity: 0.5 } }";
+    play(css, |player, node| {
+        let none = (vec![], vec![]);
+        assert!(player.engine.take_timeline_changes());
+        let (gone, changed) = on_timelines(player, 0);
+        assert_eq!(gone, [""; 0]);
+        let offsets = r#"[["entry",0.4000000059604645]]"#;
+        assert_eq!(changed, [format!(r#""fade" false false false {offsets}"#)]);
+        assert_eq!(on_timelines(player, 0), none);
+        assert_eq!(player.style(500, node, "opacity"), "1");
+        assert!(!player.engine.has_running_animations());
+
+        let held = timing(0, 100, json!({ "start": null, "hold": 25, "fill": "both" }));
+        let steer = json!({
+            "op": "steer", "kind": "animation", "name": "fade", "pseudo": null,
+            "timing": held, "offsets": [0.5], "started": true,
+        });
+        player.animate(500, node, steer);
+        assert_eq!(player.style(600, node, "opacity"), "0.25");
+        player.style(5000, node, "opacity");
+        assert!(player.engine.take_animation_events().is_empty());
+
+        // Another range or fill keeps it where it is, and another timeline does not.
+        player.set_inline(node, "animation-range", "entry");
+        assert_eq!(player.style(5000, node, "opacity"), "0.25");
+        let (_, changed) = on_timelines(player, 5000);
+        assert_eq!(changed, [format!(r#""fade" true true false {offsets}"#)]);
+        player.set_inline(node, "animation-timeline", "view()");
+        assert_eq!(player.style(5000, node, "opacity"), "1");
+        let (_, changed) = on_timelines(player, 5000);
+        assert_eq!(changed, [format!(r#""fade" true false false {offsets}"#)]);
+
+        let mut reduced = player.at(6000);
+        reduced.media.reduced_motion = true;
+        player.engine.update_layout(&reduced).unwrap();
+        assert!(player.engine.take_timeline_changes());
+        let query = Query::TimelineAnimations(player.engine.snapshot().1.document());
+        let told = player.engine.query(&reduced, query).unwrap();
+        let QueryValue::String(told) = told else {
+            panic!("expected the animations with timelines")
+        };
+        assert!(
+            told.contains(r#""gone":[{"kind":"animation","name":"fade""#),
+            "{told}"
+        );
+    });
+}
+
 #[test]
 fn keyframes_build_on_the_style_and_on_the_animations_below() {
     let css =

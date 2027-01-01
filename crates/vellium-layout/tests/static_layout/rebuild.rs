@@ -17,6 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use serde_json::{Value, json};
 use vellium_assets::Pack;
 use vellium_layout::StaticDocument;
 use vellium_paint::{ClipShape, Frame, ItemId, ProjectionCache, PropertyRefs, SelectionPaint};
@@ -24,8 +25,8 @@ use vellium_types::{
     DocumentId, NodeId, Point, Rect, Size,
     a11y::accesskit::TreeId,
     engine::{
-        ColorScheme, DocumentEngine, FrameInput, Pseudo, Query, QueryValue, ScrollbarTheme,
-        SelectMode,
+        ColorScheme, DocumentEngine, FrameInput, ProgressOf, ProgressRequest, Pseudo, Query,
+        QueryValue, ScrollbarTheme, SelectMode,
     },
     fragment::{Fragment, FragmentKind, FragmentTree},
     journal::{ElementState, FOCUS_BLUR, FOCUS_PREVENT_SCROLL, Opcode},
@@ -1138,6 +1139,70 @@ const SEAMS: [Declaration; 56] = [
     ("display", "none"),
 ];
 
+/// Animations that go by a scroll, and what they go by.
+const TIMELINES: [Declaration; 48] = [
+    ("animation", "fade 1s both"),
+    ("animation", "fade 1s linear both, grow 1s linear both"),
+    ("animation", "grow 1s linear both, fade 1s both"),
+    ("animation", "come 1s linear both"),
+    ("animation", "tint 1s ease-in both, come 1s both"),
+    ("animation", "half 1s steps(3) both"),
+    ("animation", "none"),
+    ("animation-name", "fade"),
+    ("animation-name", "half, tint"),
+    ("animation-name", "missing"),
+    ("animation-duration", "1s"),
+    ("animation-duration", "1s, 2s"),
+    ("animation-composition", "add"),
+    ("animation-delay", "-0.5s"),
+    ("animation-timeline", "scroll()"),
+    ("animation-timeline", "scroll(root inline)"),
+    ("animation-timeline", "scroll(self), view()"),
+    ("animation-timeline", "view()"),
+    ("animation-timeline", "view(10px 1em)"),
+    ("animation-timeline", "--a"),
+    ("animation-timeline", "--a, --b"),
+    ("animation-timeline", "--b"),
+    ("animation-timeline", "none"),
+    ("animation-timeline", "auto"),
+    ("animation-range", "entry"),
+    ("animation-range", "entry 10% cover 50px, contain"),
+    ("animation-range", "2em 80%"),
+    ("scroll-timeline", "--a"),
+    ("scroll-timeline", "--b inline"),
+    ("scroll-timeline", "--a, --b"),
+    ("view-timeline", "--a"),
+    ("view-timeline", "--b inline 5px"),
+    ("timeline-scope", "--a"),
+    ("timeline-scope", "--a, --b"),
+    ("timeline-scope", "--b"),
+    ("overflow", "auto"),
+    ("overflow", "hidden"),
+    ("overflow", "visible"),
+    ("height", "60px"),
+    ("height", "300px"),
+    ("position", "sticky"),
+    ("position", "absolute"),
+    ("position", "static"),
+    ("top", "0"),
+    ("display", "none"),
+    ("display", "block"),
+    ("display", "contents"),
+    ("opacity", "0.5"),
+];
+/// Rules for the animations in those, which can come and go too.
+const KEYFRAMES: [(&str, &str, Declaration); 9] = [
+    ("@keyframes fade", "from", ("opacity", "0.2")),
+    ("@keyframes fade", "to", ("opacity", "0.9")),
+    ("@keyframes grow", "to", ("width", "90px")),
+    ("@keyframes grow", "40%", ("height", "3em")),
+    ("@keyframes come", "entry 0%", ("opacity", "0")),
+    ("@keyframes come", "exit 50%", ("margin-left", "20px")),
+    ("@keyframes tint", "from, 70%", ("color", "red")),
+    ("@keyframes half", "50%", ("opacity", "0.4")),
+    ("@keyframes missing", "to", ("opacity", "0.1")),
+];
+
 const TEXT_TAGS: [&str; 7] = ["div", "div", "span", "span", "span", "p", "br"];
 
 /// What boxes take without another layout, with what paints by it.
@@ -1358,6 +1423,11 @@ struct Side<'a> {
     names: HashMap<u32, u32>,
     sheets: [u32; SHEETS],
     client: Client,
+    /// What the engine told of the animations with timelines, by their elements,
+    /// pseudo-elements and names.
+    timelines: BTreeMap<(u32, String, String), Value>,
+    /// How far those were, and at which moment of the layout.
+    measured: HashMap<String, (f64, String)>,
 }
 
 impl<'a> Side<'a> {
@@ -1375,7 +1445,119 @@ impl<'a> Side<'a> {
             ids: pack_ids,
             sheets,
             client: Client::new(),
+            timelines: BTreeMap::new(),
+            measured: HashMap::new(),
         }
+    }
+
+    /// Does what vellium-dom does with the animations that go by timelines, at
+    /// times that only depend on where they are.
+    fn follow_timelines(&mut self, frame: &FrameInput<'_>) {
+        let query = Query::TimelineAnimations(self.id(DOCUMENT));
+        let QueryValue::String(told) = self.engine.query(frame, query).unwrap() else {
+            panic!("the animations with timelines")
+        };
+        let told: Value = serde_json::from_str(&told).unwrap();
+        let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+        for gone in told["gone"].as_array().unwrap() {
+            if let Some(&name) = self.names.get(&(gone["target"].as_u64().unwrap() as u32)) {
+                let key = (name, text(&gone["pseudo"]), text(&gone["name"]));
+                self.timelines.remove(&key);
+            }
+        }
+        for changed in told["changed"].as_array().unwrap() {
+            let target = changed["target"].as_u64().unwrap() as u32;
+            // The head is no part of the model.
+            let name = self.names.get(&target).copied().unwrap_or_default();
+            let animation = text(&changed["name"]);
+            let length = |value: &Value| value.as_f64().unwrap_or_default();
+            let (timing, offsets) = (&changed["timing"], changed["offsets"].as_array().unwrap());
+            let duration = length(&timing["duration"]);
+            let part = (name as usize * 7 + animation.len()) % 11;
+            let (hold, count) = if changed["timeline"] == "clock" {
+                (1e9, 0)
+            } else {
+                (duration * part as f64 / 10.0, offsets.len())
+            };
+            let mut timing = timing.clone();
+            timing["duration"] = duration.into();
+            timing["start"] = Value::Null;
+            timing["hold"] = hold.into();
+            timing["rate"] = 1.into();
+            let places = (1..=count).map(|at| at as f64 / (count + 1) as f64);
+            let command = json!({
+                "op": "steer", "kind": "animation", "name": animation, "pseudo": changed["pseudo"],
+                "timing": timing, "offsets": places.collect::<Vec<_>>(), "started": true,
+            });
+            let query = Query::Animate {
+                target: NodeId::from_raw(target),
+                command: &command.to_string(),
+            };
+            self.engine.query(frame, query).unwrap();
+            let mut told = changed.clone();
+            let Value::Object(fields) = &mut told else {
+                panic!("an animation")
+            };
+            for own in ["target", "known", "steered", "started"] {
+                fields.remove(own);
+            }
+            if let Some(element) = told["timeline"].get_mut("element") {
+                let name = self.names.get(&(element.as_u64().unwrap() as u32));
+                *element = name.copied().unwrap_or_default().into();
+            }
+            let key = (name, text(&changed["pseudo"]), animation);
+            self.timelines.insert(key, told);
+        }
+        self.engine.update_layout(frame).unwrap();
+    }
+
+    /// The animations that go by timelines, and how far those are.
+    fn timelines(&mut self, frame: &FrameInput<'_>) -> Vec<String> {
+        let query = Query::LayoutMoment(self.id(DOCUMENT));
+        let QueryValue::Number(moment) = self.engine.query(frame, query).unwrap() else {
+            panic!("the moment of the layout")
+        };
+        let mut lines = Vec::new();
+        for (key, told) in self.timelines.clone() {
+            // The engine tells nothing of nodes that were freed.
+            if told["timeline"] == "clock" || !self.ids.contains_key(&key.0) {
+                continue;
+            }
+            let mut line = format!("{key:?} {told}");
+            // As vellium-dom does, this only asks again if anything moved.
+            let known = self.measured.get(&line);
+            if let Some((_, known)) = known.filter(|(at, _)| at.to_bits() == moment.to_bits()) {
+                lines.push(known.clone());
+                continue;
+            }
+            let asked = line.clone();
+            if let Some(element) = told["timeline"]["element"].as_u64()
+                && self.ids.contains_key(&(element as u32))
+            {
+                let node = self.id(element as u32);
+                for (of, horizontal) in [
+                    (ProgressOf::Scroller, false),
+                    (ProgressOf::Around(None), false),
+                    (ProgressOf::Subject, false),
+                    (ProgressOf::Subject, true),
+                ] {
+                    let asked = [ProgressRequest {
+                        node,
+                        of,
+                        horizontal,
+                    }];
+                    let query = Query::ScrollProgress {
+                        document: self.id(DOCUMENT),
+                        asked: &asked,
+                    };
+                    let value = self.engine.query(frame, query).unwrap();
+                    write!(line, " {}", self.name(&format!("{value:?}"))).unwrap();
+                }
+            }
+            self.measured.insert(asked, (moment, line.clone()));
+            lines.push(line);
+        }
+        lines
     }
 
     fn named(&mut self, name: u32, id: u32) {
@@ -2261,7 +2443,14 @@ fn styles(side: &mut Side<'_>, frame: &FrameInput<'_>, nodes: &[(u32, bool)]) ->
             let properties = match pseudo {
                 None => &PROPERTIES[..],
                 Some(Pseudo::Placeholder) if !control => continue,
-                Some(_) => &["display", "content", "color", "font-size", "width"],
+                Some(_) => &[
+                    "display",
+                    "content",
+                    "color",
+                    "font-size",
+                    "width",
+                    "opacity",
+                ],
             };
             let mut line = format!("{name} {pseudo:?}");
             for property in properties {
@@ -2575,9 +2764,11 @@ fn accessible(
 
 /// Lays a document out, and again at later times until nothing in it moves.
 /// Returns the time that it has then.
-fn settle(engine: &mut StaticDocument<'_>, frame: &FrameInput<'static>) -> FrameInput<'static> {
+fn settle(side: &mut Side<'_>, frame: &FrameInput<'static>) -> FrameInput<'static> {
     let mut frame = frame.clone();
-    engine.update_layout(&frame).unwrap();
+    side.engine.update_layout(&frame).unwrap();
+    side.follow_timelines(&frame);
+    let engine = &mut side.engine;
     // What inherits a value starts once that has arrived.
     for _ in 0..200 {
         if !engine.has_running_animations() {
@@ -2658,7 +2849,7 @@ fn run(
             }
             &Op::Frame(paints, accessible) => {
                 send(&mut model, &mut edited);
-                let frame = settle(&mut edited.engine, &frame);
+                let frame = settle(&mut edited, &frame);
                 model.now = frame.tick.vsync - model.start;
                 let start = history.laid_out(&model, &mut edited, &frame);
                 if index < from {
@@ -2707,7 +2898,7 @@ fn compare<'a>(
                 .iter()
                 .map(|(place, &(kind, axes))| (NodeId::from_raw(ids[&place.0]), kind, axes)),
         );
-        settle(&mut built.engine, &frame);
+        settle(&mut built, &frame);
         built
     };
     let mut built = build(start);
@@ -2757,7 +2948,7 @@ fn compare<'a>(
     }
     built.flush();
     // Neither has moved for longer than the other took to settle.
-    let frame = settle(&mut built.engine, &later(&frame));
+    let frame = settle(&mut built, &later(&frame));
     edited.engine.update_layout(&frame).unwrap();
     model.now = frame.tick.vsync - model.start;
 
@@ -2797,6 +2988,7 @@ fn compare<'a>(
         let [a, b] = sides.each_mut().map(|side| of(side));
         differs(kind, &a, &b, limit)
     };
+    check("timelines", limit, &mut |side| side.timelines(&frame))?;
     check("styles", limit, &mut |side| styles(side, &frame, &elements))?;
     let scopes = [DOCUMENT, random.pick(&all), random.pick(&all)].map(|name| {
         match model.nodes[&name].kind {
@@ -2946,6 +3138,8 @@ struct Author<'a> {
     seams: bool,
     /// Whether the page has selects, and fields with suggestions.
     selects: bool,
+    /// Whether most styles tie animations to a scroll.
+    timelines: bool,
 }
 
 /// What the pages and the edits have the most of.
@@ -2969,6 +3163,7 @@ enum Most {
     Controls,
     Seams,
     Selects,
+    Timelines,
 }
 
 impl Author<'_> {
@@ -3102,6 +3297,8 @@ impl Author<'_> {
             self.random.pick(&TABLES)
         } else if self.texts && self.random.below(3) != 0 {
             self.random.pick(&TEXTS)
+        } else if self.timelines && self.random.below(4) != 0 {
+            self.random.pick(&TIMELINES)
         } else if self.lines && self.random.below(4) != 0 {
             self.random.pick(&LINES)
         } else {
@@ -3111,6 +3308,10 @@ impl Author<'_> {
 
     fn rule(&mut self) -> (&'static str, String, Vec<Declaration>) {
         let random = &mut self.random;
+        if self.timelines && random.below(6) == 0 {
+            let (rule, selector, declaration) = random.pick(&KEYFRAMES);
+            return (rule, selector.into(), vec![declaration]);
+        }
         if self.joined && random.below(8) == 0 {
             let name = random.pick(&["@counter-style own", "@counter-style other"]);
             return ("", name.into(), random.pick(&STYLES).to_vec());
@@ -4290,6 +4491,7 @@ fn write(pack: &Pack, seed: u64, most: Most) -> Vec<Op> {
         seams: most == Most::Seams,
         controls: most == Most::Controls,
         selects: most == Most::Selects,
+        timelines: matches!(most, Most::Timelines),
     };
     author.page(seed.is_multiple_of(3), seed % 8 == 6);
     for _ in 0..STEPS {
@@ -4443,7 +4645,9 @@ fn run_seeds(variable: &str, usual: &str, most: Most, overlay: bool) {
     let seeds = seeds.unwrap_or_else(|_| usual.into());
     let (from, to) = seeds.split_once("..").expect("a range of seeds");
     let pack =
-        Fixture::new("@position-try --x { inset: auto; top: anchor(top); width: 30px }").pack();
+        Fixture::new("@position-try --x { inset: auto; top: anchor(top); width: 30px }
+            @keyframes fade { from { opacity: 0.3 } to { opacity: 0.8 } } @keyframes grow { to { width: 70px } } @keyframes half { 50% { opacity: 0.4 } }
+            @keyframes come { entry 0% { opacity: 0 } entry 100% { opacity: 1; margin-left: 4px } exit 100% { color: blue } } @keyframes tint { 60% { color: green } }").pack();
     let mut paths = Paths::default();
     let mut failures = Vec::new();
     for seed in from.parse::<u64>().unwrap()..to.parse().unwrap() {
@@ -4570,6 +4774,13 @@ fn control_edits_give_what_a_new_document_gives() {
     run_seeds("VELLIUM_CONTROL_SEEDS", "0..6", Most::Controls, false);
 }
 
+/// Animations that go by a scroll, with the names, scopes, scrollers and keyframes
+/// that they take.
+#[test]
+fn timeline_edits_give_what_a_new_document_gives() {
+    run_seeds("VELLIUM_TIMELINE_SEEDS", "0..8", Most::Timelines, false);
+}
+
 /// Selects with their options, and fields that have suggestions.
 #[test]
 fn select_edits_give_what_a_new_document_gives() {
@@ -4636,7 +4847,7 @@ fn writes_pages_with_some_of_everything() {
         let mut side = Side::new(&pack);
         model.build(&mut side);
         side.flush();
-        let frame = settle(&mut side.engine, &model.input());
+        let frame = settle(&mut side, &model.input());
         let nodes: Vec<_> = model
             .all()
             .into_iter()

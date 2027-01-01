@@ -581,6 +581,12 @@ impl TimelineIdent {
     pub fn is_none(&self) -> bool {
         self.0.is_empty()
     }
+
+    /// The name, which is empty for `none`.
+    #[cfg(feature = "servo")]
+    pub fn name(&self) -> &Atom {
+        &self.0.0
+    }
 }
 
 impl IsTreeScoped for TimelineIdent {

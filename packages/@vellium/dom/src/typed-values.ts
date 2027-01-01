@@ -4,7 +4,7 @@
 
 import { DOMException } from "./events.js";
 
-const token = Symbol("internal typed value");
+export const internalValue = Symbol("internal typed value");
 
 /** Each unit in the first one of its kind. */
 const kinds: Record<string, number>[] = [
@@ -29,7 +29,7 @@ function ratio(from: string, to: string): number | undefined {
 }
 
 export class CSSStyleValue {
-  constructor(key?: symbol) { if (key !== token) throw new TypeError("Illegal constructor"); }
+  constructor(key?: symbol) { if (key !== internalValue) throw new TypeError("Illegal constructor"); }
   get [Symbol.toStringTag](): string { return "CSSStyleValue"; }
 }
 
@@ -47,7 +47,7 @@ export class CSSUnitValue extends CSSNumericValue {
   #value: number;
   readonly #unit: string;
   constructor(value: number, unit: string) {
-    super(token);
+    super(internalValue);
     if (arguments.length < 2) throw new TypeError(`Failed to construct 'CSSUnitValue': 2 arguments required, but only ${arguments.length} present.`);
     this.#value = finite(value);
     this.#unit = String(unit).toLowerCase();

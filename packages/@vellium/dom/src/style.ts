@@ -20,7 +20,8 @@ export type InlineStyle = {
 const properties = new Set(`
   align-content align-items align-self alignment-baseline all anchor-name anchor-scope animation animation-composition
   animation-delay animation-direction animation-duration animation-fill-mode animation-iteration-count
-  animation-name animation-play-state animation-timing-function appearance aspect-ratio background
+  animation-name animation-play-state animation-range animation-range-end animation-range-start animation-timeline
+  animation-timing-function appearance aspect-ratio background
   background-attachment background-blend-mode background-clip background-color background-image background-origin
   background-position background-position-x background-position-y background-repeat background-size
   baseline-shift baseline-source block-size border border-block border-block-color border-block-end
@@ -62,14 +63,14 @@ const properties = new Set(`
   padding-inline padding-inline-end padding-inline-start padding-left padding-right padding-top paint-order perspective
   perspective-origin place-content place-items place-self pointer-events position position-anchor position-area
   position-try position-try-fallbacks position-try-order position-visibility quotes r resize right
-  rotate row-gap rx ry scale scroll-behavior scrollbar-color scrollbar-gutter scrollbar-width shape-margin shape-outside stop-color
+  rotate row-gap rx ry scale scroll-behavior scroll-timeline scroll-timeline-axis scroll-timeline-name scrollbar-color scrollbar-gutter scrollbar-width shape-margin shape-outside stop-color
   stop-opacity stroke stroke-dasharray stroke-dashoffset stroke-linecap stroke-linejoin stroke-miterlimit
   stroke-opacity stroke-width tab-size table-layout text-align text-align-last text-anchor text-decoration
   text-decoration-color text-decoration-line text-decoration-skip-ink text-decoration-style text-decoration-thickness text-indent
   text-justify text-overflow text-rendering text-shadow text-transform text-underline-offset text-wrap
-  text-wrap-mode text-wrap-style top touch-action transform transform-box transform-origin transform-style transition
+  text-wrap-mode text-wrap-style timeline-scope top touch-action transform transform-box transform-origin transform-style transition
   transition-behavior transition-delay transition-duration transition-property transition-timing-function
-  translate unicode-bidi user-select vector-effect vertical-align visibility white-space white-space-collapse width
+  translate unicode-bidi user-select vector-effect vertical-align view-timeline view-timeline-axis view-timeline-inset view-timeline-name visibility white-space white-space-collapse width
   will-change word-break word-spacing word-wrap x y z-index -webkit-align-content -webkit-align-items
   -webkit-align-self -webkit-animation -webkit-animation-delay -webkit-animation-direction
   -webkit-animation-duration -webkit-animation-fill-mode -webkit-animation-iteration-count
@@ -218,7 +219,12 @@ function isCovered(values: ReadonlyMap<string, Declaration>, name: string): bool
   return false;
 }
 
-const engineSpecified = new Set(["scrollbar-width", "scrollbar-gutter", "scrollbar-color"]);
+/** What the engine spells and checks. */
+const engineSpecified = new Set([
+  "scrollbar-width", "scrollbar-gutter", "scrollbar-color", "animation-range", "animation-range-end", "animation-range-start", "animation-timeline",
+  "scroll-timeline", "scroll-timeline-axis", "scroll-timeline-name", "timeline-scope", "view-timeline", "view-timeline-axis", "view-timeline-inset",
+  "view-timeline-name",
+]);
 
 function specified(owner: InlineStyle, name: string, value: string): string | null {
   return owner.specified && engineSpecified.has(name) ? owner.specified(name, value) : value;
@@ -272,7 +278,7 @@ function editable(owner: InlineStyle): Map<string, Declaration> {
 
 /** Whether parsing the text that has this declaration gives the same one again. */
 function survives(name: string, value: string): boolean {
-  return /^[\w\s.,%#()+-]+$/.test(value) && !name.startsWith("scrollbar-");
+  return /^[\w\s.,%#()+-]+$/.test(value) && !engineSpecified.has(name);
 }
 
 function serialize(values: ReadonlyMap<string, Declaration>): string {

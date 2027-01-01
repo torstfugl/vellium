@@ -36,7 +36,13 @@ pub(crate) struct Scripts {
 /// What script does to a CSS transition or animation.
 #[derive(Debug)]
 pub enum Steer {
-    Time(ScriptTiming),
+    Time {
+        timing: ScriptTiming,
+        /// Where the keyframes are that the rule puts in ranges of a timeline.
+        offsets: Box<[f64]>,
+        /// Whether script has told of the start.
+        started: bool,
+    },
     Finish,
     Cancel,
 }
@@ -263,7 +269,7 @@ impl Document {
 
 fn steer_transition(effect: &mut Transition, steer: Steer, now: f64) {
     match steer {
-        Steer::Time(timing) => {
+        Steer::Time { timing, .. } => {
             effect.state = if timing.is_running(now) {
                 AnimationState::Running
             } else {
@@ -284,7 +290,16 @@ fn steer_transition(effect: &mut Transition, steer: Steer, now: f64) {
 
 fn steer_animation(effect: &mut Animation, steer: Steer, now: f64) {
     match steer {
-        Steer::Time(timing) => effect.set_script_timing(timing, now),
+        Steer::Time {
+            timing,
+            offsets,
+            started,
+        } => {
+            effect.is_new &= !started;
+            effect.is_known |= effect.by_timeline;
+            effect.set_range_offsets(offsets);
+            effect.set_script_timing(timing, now);
+        }
         Steer::Finish => {
             let (_, count) = iteration(effect);
             if count.is_infinite() {
@@ -292,6 +307,7 @@ fn steer_animation(effect: &mut Animation, steer: Steer, now: f64) {
             }
             let last = (count.ceil() - 1.0).max(0.0);
             effect.script_timing = None;
+            effect.by_timeline = false;
             effect.iteration_state = KeyframesIterationState::Finite(last, count);
             let odd = last % 2.0 == 1.0;
             let reverse = match effect.direction {

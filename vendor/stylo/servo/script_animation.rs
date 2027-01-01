@@ -22,6 +22,9 @@ pub struct ScriptTiming {
     pub hold: Option<f64>,
     /// The playback rate.
     pub rate: f64,
+    /// Whether an effect that the time is at an end of still applies, as where
+    /// its timeline ends too.
+    pub at_edge: bool,
     /// The start delay.
     pub delay: f64,
     /// The end delay.
@@ -86,8 +89,9 @@ impl ScriptTiming {
         let start = self.delay.clamp(0., self.end());
         let finish = (self.delay + active_duration).clamp(0., self.end());
         let time = snap(self.local_time(now)?, finish);
-        let before = time < start || self.rate < 0. && time == start;
-        let after = !before && (time > finish || self.rate >= 0. && time == finish);
+        let before = time < start || self.rate < 0. && time == start && !self.at_edge;
+        let after = !before
+            && (time > finish || self.rate >= 0. && time == finish && !self.at_edge);
         let fills = match self.fill {
             AnimationFillMode::None => !before && !after,
             AnimationFillMode::Forwards => !before,

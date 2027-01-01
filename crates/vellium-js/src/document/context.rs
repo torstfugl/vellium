@@ -548,12 +548,13 @@ impl<'engine> RealmInit<'_, 'engine> {
         let release_when_idle = function(scope, api, "releaseNodesWhenIdle")?;
         call(scope, release_when_idle, &[document.into(), timing.into()]).map_err(setup)?;
         let install_animations = function(scope, api, "installAnimations")?;
-        call(
+        let settle_timelines = call(
             scope,
             install_animations,
             &[global.into(), document.into(), timing.into()],
         )
         .map_err(setup)?;
+        let settle_timelines = Local::<Function>::try_from(settle_timelines).map_err(setup)?;
         let install_workers = function(scope, api, "installWorkers")?;
         let workers = call(
             scope,
@@ -673,6 +674,7 @@ impl<'engine> RealmInit<'_, 'engine> {
             animation: Global::new(scope, animation),
             deliver_resize: Global::new(scope, deliver_resize),
             focus_fixup: Global::new(scope, focus_fixup),
+            settle_timelines: Global::new(scope, settle_timelines),
             queue_intersections: Global::new(scope, queue_intersections),
             pending_records: Global::new(scope, pending_records),
             network: Global::new(scope, network),

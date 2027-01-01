@@ -161,6 +161,10 @@ function cssSection(css, chromium) {
     "`hyphens: auto` hyphenates text in English and Norwegian (`en`, `nb`, `nn` and `no`, with any region), and no",
     "other language. The characters of `hyphenate-character` come from the font of the text only.",
     "",
+    "Animations go by `scroll()`, `view()` and named timelines. A name that a `::before` or another pseudo-element gives",
+    "a timeline is not found, one in a shadow tree is known around it too, and `auto` in `view-timeline-inset` is zero, as",
+    "`scroll-padding` is not supported. `animation-trigger` is not either.",
+    "",
   );
 
   for (const key of ["layout", "paint"]) {

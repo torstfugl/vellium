@@ -24,7 +24,7 @@ export type EffectTiming = {
   delay: number; endDelay: number; fill: Fill; iterationStart: number; iterations: number;
   duration: number | "auto"; direction: Direction; easing: string;
 };
-export type ResolvedTiming = Omit<EffectTiming, "duration"> & { duration: number; activeDuration: number; endTime: number };
+export type ResolvedTiming = Omit<EffectTiming, "duration"> & { duration: number; activeDuration: number; endTime: number; /** Whether it has a duration of its own. */ timed: boolean };
 
 /** The animation an effect belongs to, as far as the effect can see it. */
 export type EffectOwner = {
@@ -81,31 +81,44 @@ function updated(timing: EffectTiming, changes: Record<string, unknown>): Effect
 /**
  * On a scroll timeline the whole effect takes the length of the animation's range, and its times only say how that is
  * divided. As in Chromium an effect without a duration still ends with the timeline when its range is empty.
+ * What script may not ask for, a style can, and then the effect has no length or no delay.
  */
-function scaled(timing: EffectTiming, range: number): ResolvedTiming {
-  const { delay, duration, iterations, endDelay } = timing;
-  if (iterations === Infinity) throw new TypeError("Effect iterations cannot be Infinity when used with Scroll Timelines");
-  const auto = duration === "auto";
-  if (auto && (delay !== 0 || endDelay !== 0)) {
+function scaled(timing: EffectTiming, range: number, ofStyle: boolean): ResolvedTiming {
+  const { duration, iterations } = timing, auto = duration === "auto";
+  let { delay, endDelay } = timing;
+  if (ofStyle) {
+    if (auto) delay = endDelay = 0;
+  } else if (iterations === Infinity) {
+    throw new TypeError("Effect iterations cannot be Infinity when used with Scroll Timelines");
+  } else if (auto && (delay !== 0 || endDelay !== 0)) {
     throw new DOMException('Effect duration "auto" with time-based delays is not yet implemented when used with Scroll Timelines', "NotSupportedError");
   }
-  if (range <= 0) return { ...timing, delay: 0, endDelay: 0, duration: 0, activeDuration: 0, endTime: auto ? WHOLE : 0 };
+  const nothing = (endTime: number) => ({ ...timing, timed: !auto, delay: 0, endDelay: 0, duration: 0, activeDuration: 0, endTime });
+  if (range <= 0) return nothing(auto ? WHOLE : 0);
+  if (iterations === Infinity) return nothing(auto ? range : 0);
   const active = auto ? Number(iterations !== 0) : duration * iterations, total = delay + active + endDelay;
+  if (!auto && total === 0) return nothing(0);
   const by = total > 0 && total !== Infinity ? range / total : 0;
   return {
-    ...timing, delay: delay * by, endDelay: endDelay * by, activeDuration: active * by,
+    ...timing, timed: !auto, delay: delay * by, endDelay: endDelay * by, activeDuration: active * by,
     duration: iterations === 0 ? 0 : active * by / iterations, endTime: range,
   };
 }
 
-function resolve(timing: EffectTiming, range: number | null): ResolvedTiming {
-  if (range !== null) return scaled(timing, range);
+function resolve(timing: EffectTiming, range: number | null, ofStyle = false): ResolvedTiming {
+  if (range !== null) return scaled(timing, range, ofStyle);
   const duration = timing.duration === "auto" ? 0 : timing.duration;
   const activeDuration = duration === 0 || timing.iterations === 0 ? 0 : duration * timing.iterations;
-  return { ...timing, duration, activeDuration, endTime: Math.max(0, timing.delay + activeDuration + timing.endDelay) };
+  return { ...timing, timed: timing.duration !== "auto", duration, activeDuration, endTime: Math.max(0, timing.delay + activeDuration + timing.endDelay) };
 }
 
-type Phase = "before" | "active" | "after";
+/** The times that an effect can show something else between. A delay below zero has it start before its range does. */
+export function reach({ delay, endDelay, duration, iterations }: Pick<ResolvedTiming, "delay" | "endDelay" | "duration" | "iterations">): readonly [first: number, last: number] {
+  const ends = delay + (duration === 0 || iterations === 0 ? 0 : duration * iterations);
+  return [Math.min(delay, 0), Math.max(ends, ends + endDelay, 0)];
+}
+
+export type Phase = "before" | "active" | "after";
 
 /** Web Animations' timing model at a local time: the phase, the iteration and the eased progress in it. */
 function compute(timing: ResolvedTiming, ease: Easing, time: number | null, rate: number, atEdge: boolean) {
@@ -121,7 +134,7 @@ function compute(timing: ResolvedTiming, ease: Easing, time: number | null, rate
   if (phase === "after" && fill !== "forwards" && fill !== "both") return { ...none, phase };
   const past = time - delay;
   const active = Math.abs(past - activeDuration) < TINY ? activeDuration : Math.min(Math.max(past, 0), activeDuration);
-  const overall = iterationStart + (duration === 0 ? phase === "before" ? 0 : iterations : active / duration);
+  const overall = iterationStart + (duration === 0 ? phase === "after" || phase === "active" && timing.timed ? iterations : 0 : active / duration);
   let simple = (overall === Infinity ? iterationStart : overall) % 1;
   if (simple === 0 && phase !== "before" && active === activeDuration && iterations !== 0) simple = 1;
   const currentIteration = phase === "after" && iterations === Infinity ? Infinity
@@ -136,6 +149,8 @@ type EffectState = {
   timing: EffectTiming; resolved: ResolvedTiming; ease: Easing; owner: EffectOwner | undefined;
   /** The length of the animation's range on a scroll timeline, or null for one that goes by the clock. */
   range: number | null;
+  /** Whether the timing is that of a style. */
+  ofStyle: boolean;
 };
 const states = new WeakMap<AnimationEffect, EffectState>();
 
@@ -145,7 +160,7 @@ export function effectState(effect: AnimationEffect): EffectState { return state
 export function fit(effect: AnimationEffect, range: number | null): boolean {
   const state = states.get(effect)!;
   if (state.range === range) return false;
-  state.resolved = resolve(state.timing, range);
+  state.resolved = resolve(state.timing, range, state.ofStyle);
   state.range = range;
   return true;
 }
@@ -153,16 +168,16 @@ export function fit(effect: AnimationEffect, range: number | null): boolean {
 export class AnimationEffect {
   constructor() {
     if (new.target === AnimationEffect) throw new TypeError("Illegal constructor");
-    states.set(this, { timing: initial, resolved: resolve(initial, null), range: null, ease: easing("linear").run, owner: undefined });
+    states.set(this, { timing: initial, resolved: resolve(initial, null), range: null, ofStyle: false, ease: easing("linear").run, owner: undefined });
   }
   getTiming(): EffectTiming { return { ...states.get(this)!.timing }; }
   getComputedTiming() {
-    const { timing, resolved, range, ease, owner } = states.get(this)!;
+    const { timing, resolved: { timed: _, ...resolved }, range, ease, owner } = states.get(this)!;
     const localTime = owner?.localTime ?? null;
-    const { progress, currentIteration } = compute(resolved, ease, localTime, owner?.playbackRate ?? 1, owner?.atEdge ?? false);
+    const { progress, currentIteration } = compute(states.get(this)!.resolved, ease, localTime, owner?.playbackRate ?? 1, owner?.atEdge ?? false);
     const time = (value: number) => shownTime(value, range !== null);
     return {
-      ...resolved, delay: timing.delay, endDelay: timing.endDelay, fill: resolved.fill === "auto" ? "none" : resolved.fill,
+      ...resolved, delay: range !== null && timing.duration === "auto" ? 0 : timing.delay, endDelay: timing.endDelay, fill: resolved.fill === "auto" ? "none" : resolved.fill,
       duration: time(resolved.duration), activeDuration: time(resolved.activeDuration), endTime: time(resolved.endTime),
       localTime: localTime === null ? null : time(localTime), progress, currentIteration,
     };
@@ -170,12 +185,18 @@ export class AnimationEffect {
   updateTiming(changes: object | null = {}): void {
     const state = states.get(this)!;
     const timing = updated(state.timing, { ...changes });
-    state.resolved = resolve(timing, state.range);
+    state.resolved = resolve(timing, state.range, state.ofStyle);
     state.timing = timing;
     state.ease = easing(state.timing.easing).run;
     state.owner?.effectChanged();
   }
   get [Symbol.toStringTag](): string { return "AnimationEffect"; }
+}
+
+/** Where an effect is in Web Animations' timing model, for the events of CSS animations. */
+export function placeOf(effect: AnimationEffect): { phase: Phase | undefined; currentIteration: number | null } {
+  const { resolved, ease, owner } = states.get(effect)!;
+  return compute(resolved, ease, owner?.localTime ?? null, owner?.playbackRate ?? 1, owner?.atEdge ?? false);
 }
 
 /** Whether the effect is applied now, or will be without a seek: what getAnimations() lists. */
@@ -200,14 +221,20 @@ export function pseudoSelector(value: unknown): string {
 type EffectOptions = Partial<EffectTiming> & { composite?: string; pseudoElement?: string | null };
 
 export let keyframesOf: (effect: KeyframeEffect) => readonly Keyframe[];
+/** Has an effect ask for its keyframes each time, until script sets others. */
+export let setKeyframeSource: (effect: KeyframeEffect, source: () => Keyframe[]) => void;
 
 export class KeyframeEffect extends AnimationEffect {
   #target: Element | null;
   #pseudo: string | null = null;
   #composite: Composite = "replace";
   #frames: Keyframe[] = [];
+  #source: (() => Keyframe[]) | undefined;
 
-  static { keyframesOf = effect => effect.#frames; }
+  static {
+    keyframesOf = effect => effect.#source?.() ?? effect.#frames;
+    setKeyframeSource = (effect, source) => { effect.#source = source; };
+  }
 
   constructor(target: Element | KeyframeEffect | null, keyframes?: unknown, options: number | EffectOptions | null = {}) {
     super();
@@ -215,7 +242,7 @@ export class KeyframeEffect extends AnimationEffect {
       this.#target = target.#target;
       this.#pseudo = target.#pseudo;
       this.#composite = target.#composite;
-      this.#frames = target.#frames.map(frame => ({ ...frame }));
+      this.#frames = keyframesOf(target).map(frame => ({ ...frame }));
       this.updateTiming(target.getTiming());
       return;
     }
@@ -244,9 +271,10 @@ export class KeyframeEffect extends AnimationEffect {
     this.#composite = compositeValue(value);
     effectState(this).owner?.effectChanged();
   }
-  getKeyframes(): Record<string, unknown>[] { return describeKeyframes(this.#frames); }
+  getKeyframes(): Record<string, unknown>[] { return describeKeyframes(keyframesOf(this)); }
   setKeyframes(keyframes: unknown): void {
     this.#frames = normalizeKeyframes(keyframes);
+    this.#source = undefined;
     effectState(this).owner?.effectChanged();
   }
   override get [Symbol.toStringTag](): string { return "KeyframeEffect"; }

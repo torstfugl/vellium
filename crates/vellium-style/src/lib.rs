@@ -951,6 +951,15 @@ impl<'a> Cascade<'a> {
         Some(result)
     }
 
+    /// How many pixels a computed length comes to, with its percentages of
+    /// `whole`.
+    pub fn length(&self, document: &Document, css: &str, whole: f32) -> Option<f32> {
+        let css = self.canvas_declarations(document, None, &[("animation-range-start", css)])?;
+        let length = css.get_ui().animation_range_start_at(0).0.lp;
+        let whole = style::values::computed::CSSPixelLength::new(whole);
+        Some(length.resolve(whole).px())
+    }
+
     fn canvas_declarations(
         &self,
         document: &Document,
@@ -1302,6 +1311,8 @@ pub(crate) fn enable_preferences() {
     stylo_static_prefs::set_pref!("layout.css.contain.enabled", true);
     // The document restyles what is in a container once layout knows its size.
     stylo_static_prefs::set_pref!("layout.css.container-queries.enabled", true);
+    // Script moves these animations by the scrolls.
+    stylo_static_prefs::set_pref!("layout.css.scroll-driven-animations.enabled", true);
     stylo_static_prefs::set_pref!("layout.css.grid-template-subgrid-value.enabled", true);
     // Layout finds the anchors of out-of-flow boxes and tries their fallbacks.
     stylo_static_prefs::set_pref!("layout.css.anchor-positioning.enabled", true);

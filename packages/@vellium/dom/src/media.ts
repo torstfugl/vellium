@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-import { cssAnimationEvent } from "./animation/css.js";
+import { cssAnimationEvent, setAnimationEvents } from "./animation/css.js";
+import { clock } from "./animation/timeline.js";
 import { connectedNode, Document, Element, implementsNode } from "./document.js";
 import { dispatchTrustedEvent, Event, EventTarget } from "./events.js";
 
@@ -94,6 +95,8 @@ export class AnimationEvent extends Event {
     this.pseudoElement = String(init?.pseudoElement ?? "");
   }
 }
+
+setAnimationEvents((target, type, init, order) => clock.send(target, new AnimationEvent(type, { bubbles: true, ...init }), -Infinity, order));
 
 export function dispatchAnimationEvent(document: Document, task: {
   target: number; pseudo: string | null; type: string; name: string; elapsedTime: number;

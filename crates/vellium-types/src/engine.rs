@@ -290,6 +290,12 @@ pub trait DocumentEngine {
         false
     }
 
+    /// Whether script has to look at the timelines of animations again, which
+    /// the styles or the layout changed.
+    fn take_timeline_changes(&mut self) -> bool {
+        false
+    }
+
     fn take_animation_events(&mut self) -> Vec<AnimationEvent> {
         Vec::new()
     }
@@ -657,10 +663,23 @@ pub enum Query<'a> {
     BoxMetrics(NodeId),
     /// The usable scrollport in client coordinates, when the owner can scroll.
     Scrollport(NodeId),
-    /// How far the box of an element is scrolled, or what is around a subject.
+    /// How far the boxes of elements are scrolled, or what is around subjects.
     ScrollProgress {
-        node: NodeId,
-        is_subject: bool,
+        document: NodeId,
+        asked: &'a [ProgressRequest],
+    },
+    /// A number that is another one after each layout that put a box elsewhere,
+    /// in the upper bits, and where anything is scrolled elsewhere, in the
+    /// lower 32. While it stays, so does every `ScrollProgress`.
+    LayoutMoment(NodeId),
+    /// The animations whose timeline or timing the style changed since the last
+    /// time, and those that it took away.
+    TimelineAnimations(NodeId),
+    /// How much a CSS length with percentages comes to.
+    Length {
+        document: NodeId,
+        css: &'a str,
+        whole: f32,
     },
     ComputedStyle {
         node: NodeId,
@@ -830,12 +849,32 @@ impl BoxMetrics {
     }
 }
 
+/// What a scroll timeline goes by, and along which axis.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProgressRequest {
+    pub node: NodeId,
+    pub of: ProgressOf,
+    pub horizontal: bool,
+}
+
+/// What of a node a scroll timeline goes by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProgressOf {
+    /// How far the box is scrolled.
+    Scroller,
+    /// Where the box is in the scroller around it.
+    Subject,
+    /// Where a pseudo-element is in the scroller around it.
+    Part(Pseudo),
+    /// How far the scroller around the box or a pseudo-element is scrolled.
+    Around(Option<Pseudo>),
+}
+
 /// What a scroll timeline goes by, before transforms and sticky shifts.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScrollProgress {
     pub scroller: NodeId,
-    pub x: ScrollAxis,
-    pub y: ScrollAxis,
+    pub axis: ScrollAxis,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -847,11 +886,26 @@ pub struct ScrollAxis {
     /// Where the subject is in the content.
     pub start: f32,
     pub size: f32,
+    /// How the subject sticks, or what it is in.
+    pub sticky: Option<StickyRoom>,
+}
+
+/// How a sticky box can be from its place in the flow along an axis.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct StickyRoom {
+    /// The insets from the start and the end that it sticks to.
+    pub insets: [Option<f32>; 2],
+    pub size: f32,
+    /// How far it can go back and forth, less than nothing where it is outside
+    /// of what it stays in.
+    pub back: f32,
+    pub forth: f32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum QueryValue {
-    ScrollProgress(ScrollProgress),
+    /// One for each request, or none where there is no box.
+    ScrollProgress(Vec<Option<ScrollProgress>>),
     Rect(Rect),
     Rects(Vec<Rect>),
     BoxMetrics(BoxMetrics),

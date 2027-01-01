@@ -4,8 +4,10 @@ import { easing } from "./easing.js";
 
 export type Composite = "replace" | "add" | "accumulate";
 export type Keyframe = {
-  offset: number | null;
-  computedOffset: number;
+  /** A rule can put one at a place of a range of the timeline. */
+  offset: number | null | { rangeName: string; offset: unknown };
+  /** Null for a place that the timeline does not have. */
+  computedOffset: number | null;
   easing: string;
   composite: Composite | "auto";
   /** CSS property names with their values, in the order given. */
@@ -116,7 +118,7 @@ export function normalizeKeyframes(input: unknown): Keyframe[] {
   for (const frame of frames) frame.easing = easing(frame.easing).text;
   let last = 0;
   for (const { offset } of frames) {
-    if (offset === null) continue;
+    if (typeof offset !== "number") continue;
     if (offset < last || offset > 1) throw new TypeError("Keyframe offsets must be in order and between 0 and 1");
     last = offset;
   }
@@ -125,7 +127,7 @@ export function normalizeKeyframes(input: unknown): Keyframe[] {
 }
 
 function distribute(frames: Keyframe[]): void {
-  const known: (number | null)[] = frames.map(frame => frame.offset);
+  const known = frames.map(frame => frame.offset as number | null);
   if (frames.length > 1) known[0] ??= 0;
   if (frames.length > 0) known[frames.length - 1] ??= 1;
   let from = 0;
@@ -150,7 +152,7 @@ export function describeKeyframes(frames: readonly Keyframe[]): Record<string, u
 
 export function engineKeyframes(frames: readonly Keyframe[]): EngineKeyframe[] {
   return frames.map(({ computedOffset, easing, composite, values }) => ({
-    offset: computedOffset, easing, composite,
+    offset: computedOffset!, easing, composite,
     css: [...values].map(([property, value]) => `${property}: ${value}`).join("; "),
   }));
 }

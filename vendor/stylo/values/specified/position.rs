@@ -492,6 +492,14 @@ impl ScopedName {
         Self::with_default_level(ScopedNameList::none())
     }
 
+    /// Parse `none | <dashed-ident>#`. Browsers have no `all` for timelines.
+    pub fn parse_names(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
+        if input.try_parse(|i| i.expect_ident_matching("all")).is_ok() {
+            return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
+        }
+        Self::parse(context, input)
+    }
+
     /// Returns true if no scoped name is specified.
     pub fn is_none(&self) -> bool {
         self.value.is_none()

@@ -5,7 +5,7 @@
 
 import { Document, Element, ShadowRoot } from "../document.js";
 import { advance, Animation, orderOf, replaceCovered, setRenderer } from "./animation.js";
-import { CSSAnimation, CSSTransition, runningCssAnimations } from "./css.js";
+import { CSSAnimation, CSSTransition, runningCssAnimations, settleTimelines } from "./css.js";
 import { AnimationEffect, KeyframeEffect, pseudoSelector } from "./effect.js";
 import { ScriptRenderer } from "./engine.js";
 import { setSupports } from "./keyframes.js";
@@ -27,7 +27,8 @@ function animationsIn(document: Document): Animation[] {
   return [...css, ...scripted.sort((a, b) => orderOf(a) - orderOf(b))];
 }
 
-export function installAnimations(global: Record<PropertyKey, unknown>, document: Document, frames: Frames): void {
+/** Returns what the runtime calls once a layout gave animations another timeline or moved one. */
+export function installAnimations(global: Record<PropertyKey, unknown>, document: Document, frames: Frames): () => void {
   frames.setFrameClock({ get active() { return clock.active; }, frame: time => clock.frame(time, advance, replaceCovered), rendered: () => clock.rendered(advance) });
   setRenderer(() => new ScriptRenderer());
   installScrollTimelines(document);
@@ -65,4 +66,5 @@ export function installAnimations(global: Record<PropertyKey, unknown>, document
   Object.assign(global, {
     Animation, AnimationEffect, KeyframeEffect, AnimationTimeline, DocumentTimeline, ScrollTimeline, ViewTimeline, AnimationPlaybackEvent, CSSTransition, CSSAnimation,
   });
+  return () => settleTimelines(document);
 }

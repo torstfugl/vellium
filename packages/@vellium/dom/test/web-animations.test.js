@@ -16,6 +16,7 @@ function setup() {
     query(kind, id, argument) {
       if (kind === 22) commands.push({ target: id, ...JSON.parse(argument) });
       if (kind === 23) return JSON.stringify(engine.running);
+      if (kind === 34) return JSON.stringify({ gone: [], changed: [] });
       if (kind === 25) return JSON.stringify({ opacity: "0.5" });
       if (kind === 4) return argument.property === "display" ? "block" : "0.5";
       return undefined;

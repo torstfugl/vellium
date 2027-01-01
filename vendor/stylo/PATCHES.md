@@ -500,6 +500,25 @@ its children follow from that.
 Upstream candidate. In `values/specified/border.rs`, a border or outline thinner than
 an app unit is a device pixel wide, as any other below a pixel, and not gone.
 
+## Scroll and view timelines in Servo builds
+
+In `properties/longhands.toml`, `properties/shorthands.toml` and
+`properties/shorthands.rs`, `scroll-timeline`, `view-timeline`, `animation-range`,
+`timeline-scope` and their longhands are properties of Servo builds as well, behind
+the same preference as in Gecko. `timeline-scope` takes names only, as Chromium
+does (`ScopedName::parse_names` in `values/specified/position.rs`), and
+`TimelineIdent::name` in `values/specified/animation.rs` gives a name to compare.
+`animations_equals` in `properties/properties.mako.rs` compares timelines and ranges too.
+
+In `servo/animation.rs`, `Animation::by_timeline` marks an animation with a timeline
+that is not the clock, or was not before. It starts without an effect and keeps its
+place until the embedding says how far it is, with the timing in
+`servo/script_animation.rs`. `is_changed` tells the embedding that the style says
+something else about it. Keyframes that a rule puts in ranges stay in
+`RangedKeyframes`, which `set_range_offsets` arranges with the others once the
+embedding knows where they are. The sampling of steps knows which side of an
+animation it is on, for which `BeforeFlag` in `values/generics/easing.rs` is `Copy`.
+
 ## Let keyframes build on what is under them in Servo builds
 
 In `servo/animation.rs`, a keyframe that says nothing of a property or adds to it

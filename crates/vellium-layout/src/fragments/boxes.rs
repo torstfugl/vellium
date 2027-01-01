@@ -582,6 +582,7 @@ impl Emitter<'_, '_> {
         if repaint {
             self.insert(fragment);
         } else {
+            self.note_place(&fragment);
             self.fragments.nodes.insert(id, fragment);
         }
     }

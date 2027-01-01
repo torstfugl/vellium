@@ -27,10 +27,12 @@ use crate::script_animation::{ScriptEffect, ScriptKey, ScriptTiming};
 use crate::selector_parser::PseudoElement;
 use crate::shared_lock::{Locked, SharedRwLock};
 use crate::style_resolver::StyleResolverForElement;
-use crate::stylesheets::keyframes_rule::{KeyframesAnimation, KeyframesStep, KeyframesStepValue};
+use crate::stylesheets::keyframes_rule::{
+    KeyframeSelector, KeyframesAnimation, KeyframesStep, KeyframesStepValue,
+};
 use crate::stylesheets::layer_rule::LayerOrder;
 use crate::values::animated::{Animate, Procedure};
-use crate::values::computed::TimingFunction;
+use crate::values::computed::{AnimationTimeline, TimingFunction};
 use crate::values::generics::easing::{BeforeFlag, TimingKeyword};
 use crate::values::specified::TransitionBehavior;
 use debug_unreachable::debug_unreachable;
@@ -656,6 +658,28 @@ pub struct Animation {
     /// The timing that script gave this animation, in place of the one its
     /// style implies.
     pub script_timing: Option<ScriptTiming>,
+
+    /// Whether the style gives this animation another timeline than the
+    /// clock, or did so before. The embedding holds it where the timeline is,
+    /// through `script_timing`. Until then it has no effect.
+    pub by_timeline: bool,
+
+    /// The timeline that the style gives it.
+    timeline: AnimationTimeline,
+
+    /// Whether the style changed one that goes by a timeline since the
+    /// embedding looked at it.
+    pub is_changed: bool,
+
+    /// Whether the embedding has held it on its timeline since it is there.
+    pub is_known: bool,
+
+    /// The keyframes, if some are at a place of a range of the timeline.
+    #[ignore_malloc_size_of = "Arc"]
+    ranged: Option<Arc<RangedKeyframes>>,
+
+    /// Where those are in the animation, as the embedding told last.
+    range_offsets: Box<[f64]>,
 }
 
 /// The percentage of a step as it was written. In single precision, 40% is
@@ -664,7 +688,186 @@ fn exact_offset(step: &KeyframesStep) -> f64 {
     (f64::from(step.start_offset.percentage.0) * 1e7).round() / 1e7
 }
 
+/// A keyframe with the values of the properties that it declares.
+#[derive(Debug, MallocSizeOf)]
+struct RangedKeyframe {
+    timing_function: TimingFunction,
+    selector: KeyframeSelector,
+    offset: f64,
+    values: Box<[Option<KeyframeValue>]>,
+}
+
+/// Keyframes of which some are at a place of a range, as `entry 20%`. Where
+/// that is in the animation changes with the layout. They are in the order
+/// that they apply in where they are at the same place.
+#[derive(Debug, MallocSizeOf)]
+struct RangedKeyframes {
+    frames: Box<[RangedKeyframe]>,
+    /// The values of the properties without the animation.
+    base: Box<[AnimationValue]>,
+    /// The easing after an end that no keyframe is at.
+    timing_function: TimingFunction,
+}
+
+impl RangedKeyframes {
+    fn generate<E>(
+        element: E,
+        animation: &KeyframesAnimation,
+        context: &SharedStyleContext,
+        base_style: &Arc<ComputedValues>,
+        default_timing_function: TimingFunction,
+        default_composition: AnimationComposition,
+        resolver: &mut StyleResolverForElement<E>,
+        animating_properties: PropertyDeclarationIdSet,
+    ) -> Self
+    where
+        E: TElement,
+    {
+        let base: Box<[_]> = animating_properties
+            .iter()
+            .map(|property| {
+                AnimationValue::from_computed_values(property, &**base_style)
+                    .expect("Unexpected non-animatable property.")
+            })
+            .collect();
+        let steps = animation.steps.iter().filter(|step| {
+            matches!(step.value, KeyframesStepValue::Declarations { .. })
+        });
+        let frames = steps
+            .chain(&animation.steps_with_range_name)
+            .map(|step| {
+                let offset = exact_offset(step);
+                let mut frame = IntermediateComputedKeyframe::new(offset);
+                frame.update_from_step(step, context, base_style);
+                let timing_function = frame
+                    .timing_function
+                    .clone()
+                    .unwrap_or_else(|| default_timing_function.clone());
+                let composition = frame.composition.unwrap_or(default_composition);
+                let declared = frame.declarations.property_ids().clone();
+                let style = frame.resolve_style(element, context, base_style, resolver);
+                let values = animating_properties
+                    .iter()
+                    .zip(&base)
+                    .map(|(property, base)| {
+                        if !declared.contains(property) {
+                            return None;
+                        }
+                        let value = AnimationValue::from_computed_values(property, &style)?;
+                        Some(KeyframeValue::new(base, value, composition))
+                    })
+                    .collect();
+                RangedKeyframe {
+                    timing_function,
+                    selector: step.start_offset,
+                    offset,
+                    values,
+                }
+            })
+            .collect();
+        Self {
+            frames,
+            base,
+            timing_function: default_timing_function,
+        }
+    }
+
+    /// The steps with the ranges where `offsets` say, in the order of the rule.
+    /// Without them, as on the clock, those in ranges do not count.
+    fn arrange(&self, offsets: &[f64]) -> Box<[ComputedKeyframe]> {
+        let mut offsets = offsets.iter().copied();
+        let mut rows: Vec<(f64, Option<&RangedKeyframe>)> = self
+            .frames
+            .iter()
+            .filter_map(|frame| {
+                let offset = if frame.selector.range_name.is_none() {
+                    frame.offset
+                } else {
+                    offsets.next()?
+                };
+                Some((offset, Some(frame)))
+            })
+            .collect();
+        // The ends, for the properties that no keyframe sets there.
+        rows.insert(0, (0., None));
+        rows.push((1., None));
+        rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let declared: Vec<Vec<usize>> = (0..self.base.len())
+            .map(|property| {
+                let sets = |(_, frame): &(f64, Option<&RangedKeyframe>)| {
+                    frame.is_some_and(|frame| frame.values[property].is_some())
+                };
+                let from = rows.iter().find(|row| sets(row)).map(|row| row.0);
+                let to = rows.iter().rfind(|row| sets(row)).map(|row| row.0);
+                let needs_end = |offset: f64| {
+                    offset == 0. && from.is_none_or(|from| from > 0.)
+                        || offset == 1. && to.is_none_or(|to| to < 1.)
+                };
+                rows.iter()
+                    .enumerate()
+                    .filter(|(_, row)| sets(row) || row.1.is_none() && needs_end(row.0))
+                    .map(|(index, _)| index)
+                    .collect()
+            })
+            .collect();
+        rows.iter()
+            .enumerate()
+            .map(|(index, (offset, frame))| ComputedKeyframe {
+                timing_function: frame
+                    .map_or(&self.timing_function, |frame| &frame.timing_function)
+                    .clone(),
+                start_percentage: *offset,
+                values: declared
+                    .iter()
+                    .enumerate()
+                    .map(|(property, declared)| {
+                        let after = declared.partition_point(|&at| at < index);
+                        if declared.get(after) == Some(&index) {
+                            let own = frame.and_then(|frame| frame.values[property].as_ref());
+                            let value = own.cloned();
+                            let value = value
+                                .unwrap_or_else(|| KeyframeValue::neutral(&self.base[property]));
+                            return AnimationValueOrReference::AnimationValue(value);
+                        }
+                        let last = declared.len() - 1;
+                        AnimationValueOrReference::NotDefinedHere(PropertyDeclarationOffsets {
+                            preceding_declaration: declared[after.saturating_sub(1)],
+                            following_declaration: declared[after.min(last)],
+                        })
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+}
+
 impl Animation {
+    /// Whether the style names the timeline, so that other elements decide
+    /// which one it is.
+    pub fn names_timeline(&self) -> bool {
+        matches!(&self.timeline, AnimationTimeline::Timeline(name) if !name.value.is_none())
+    }
+
+    /// Where the keyframes that are in ranges of the timeline are in those, in
+    /// the order of the rule.
+    pub fn range_selectors(&self) -> impl Iterator<Item = KeyframeSelector> + '_ {
+        let frames = self.ranged.iter().flat_map(|ranged| &ranged.frames);
+        frames
+            .map(|frame| frame.selector)
+            .filter(|selector| !selector.range_name.is_none())
+    }
+
+    /// Place the keyframes that are in ranges of the timeline, in the order
+    /// of the rule. None of them are anywhere on the clock.
+    pub fn set_range_offsets(&mut self, offsets: Box<[f64]>) {
+        if let Some(ranged) = &self.ranged
+            && self.range_offsets != offsets
+        {
+            self.computed_steps = ranged.arrange(&offsets);
+            self.range_offsets = offsets;
+        }
+    }
+
     /// Take the timing script gave this animation.
     pub fn set_script_timing(&mut self, timing: ScriptTiming, now: f64) {
         self.state = if timing.is_running(now) {
@@ -773,6 +976,8 @@ impl Animation {
         };
 
         new_ui.animation_duration_mod(index).seconds() == 0.
+            && new_ui.animation_timeline_mod(index).is_auto()
+            && !self.by_timeline
     }
 
     /// Given the current time, advances this animation to the next iteration,
@@ -923,7 +1128,14 @@ impl Animation {
 
         // NB: We shall not touch the started_at field, since we don't want to
         // restart the animation.
-        let script_timing = self.script_timing.take();
+        let mut script_timing = self.script_timing.take();
+        let by_timeline = self.by_timeline || other.by_timeline;
+        if by_timeline && self.timeline != other.timeline {
+            // Another timeline has no time before the next frame.
+            script_timing = None;
+        }
+        let is_known = self.is_known;
+        let range_offsets = std::mem::take(&mut self.range_offsets);
         let old_started_at = self.started_at;
         let old_delay = self.delay;
         let old_duration = self.duration;
@@ -950,6 +1162,19 @@ impl Animation {
         let is_new = self.is_new;
         *self = other.clone();
         self.is_new = is_new;
+        self.by_timeline = by_timeline;
+        self.set_range_offsets(range_offsets);
+        if by_timeline {
+            self.is_known = is_known;
+            self.is_changed = true;
+            self.state = if script_timing.is_some() {
+                old_state
+            } else {
+                Paused(0.)
+            };
+            self.script_timing = script_timing;
+            return;
+        }
         if script_timing.is_some() {
             self.state = old_state;
             self.script_timing = script_timing;
@@ -1061,6 +1286,10 @@ impl Animation {
     fn get_property_declaration_at_time(&self, now: f64, map: &mut AnimationValueMap) {
         if self.computed_steps.is_empty() {
             // Nothing to do.
+            return;
+        }
+
+        if self.by_timeline && self.script_timing.is_none() {
             return;
         }
 
@@ -1594,7 +1823,7 @@ impl ElementAnimationSet {
             }) {
                 continue;
             }
-            let (computed_steps, number_of_animating_properties) = compute_steps(
+            let (computed_steps, _, number_of_animating_properties) = compute_steps(
                 element,
                 context,
                 &effect.keyframes,
@@ -1620,6 +1849,12 @@ impl ElementAnimationSet {
                 ended: false,
                 script: Some(effect.key),
                 script_timing: None,
+                by_timeline: false,
+                timeline: AnimationTimeline::Auto,
+                is_changed: false,
+                is_known: false,
+                ranged: None,
+                range_offsets: Default::default(),
             };
             animation.set_script_timing(
                 effect.timing.clone(),
@@ -2236,6 +2471,7 @@ fn compute_steps<E>(
     resolver: &mut StyleResolverForElement<E>,
 ) -> (
     Box<[ComputedKeyframe]>,
+    Option<Arc<RangedKeyframes>>,
     usize,
 )
 where
@@ -2253,6 +2489,20 @@ where
             number_of_animating_properties += 1;
         }
     }
+    if !keyframes.steps_with_range_name.is_empty() {
+        let ranged = RangedKeyframes::generate(
+            element,
+            keyframes,
+            context,
+            new_style,
+            timing_function,
+            composition,
+            resolver,
+            animating_properties,
+        );
+        let steps = ranged.arrange(&[]);
+        return (steps, Some(Arc::new(ranged)), number_of_animating_properties);
+    }
     let steps = ComputedKeyframe::generate_for_keyframes(
         element,
         keyframes,
@@ -2264,7 +2514,7 @@ where
         animating_properties,
         number_of_animating_properties,
     );
-    (steps, number_of_animating_properties)
+    (steps, None, number_of_animating_properties)
 }
 
 /// Triggers animations for a given node looking at the animation property
@@ -2290,7 +2540,13 @@ pub fn maybe_start_animations<E>(
 
         debug!("maybe_start_animations: name={}", name);
         let duration = style.animation_duration_mod(i).seconds() as f64;
-        if duration == 0. {
+        let known = animation_state.animations.iter().any(|animation| {
+            animation.by_timeline
+                && animation.state != AnimationState::Canceled
+                && animation.name == *name
+        });
+        let by_timeline = known || !style.animation_timeline_mod(i).is_auto();
+        if duration == 0. && !by_timeline {
             continue;
         }
 
@@ -2336,11 +2592,12 @@ pub fn maybe_start_animations<E>(
         let started_at = now + delay;
         let starting_progress = (now - started_at) / duration;
         let state = match style.animation_play_state_mod(i) {
+            _ if by_timeline => AnimationState::Paused(0.),
             AnimationPlayState::Paused => AnimationState::Paused(starting_progress),
             AnimationPlayState::Running => AnimationState::Pending,
         };
 
-        let (computed_steps, number_of_animating_properties) = compute_steps(
+        let (computed_steps, ranged, number_of_animating_properties) = compute_steps(
             element,
             context,
             &keyframe_animation,
@@ -2367,11 +2624,19 @@ pub fn maybe_start_animations<E>(
             ended: false,
             script: None,
             script_timing: None,
+            by_timeline,
+            timeline: style.animation_timeline_mod(i),
+            is_changed: by_timeline,
+            is_known: false,
+            ranged,
+            range_offsets: Default::default(),
         };
 
         // If we started with a negative delay, make sure we iterate the animation if
         // the delay moves us past the first iteration.
-        new_animation.iterate_by(starting_progress);
+        if !by_timeline {
+            new_animation.iterate_by(starting_progress);
+        }
 
         animation_state.dirty = true;
 

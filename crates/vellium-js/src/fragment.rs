@@ -265,7 +265,7 @@ fn below(mirror: &dyn MirrorRead, root: NodeId, mut visit: impl FnMut(NodeId) ->
     }
 }
 
-fn numbers(value: Local<'_, Value>) -> Option<Vec<u32>> {
+pub(crate) fn numbers(value: Local<'_, Value>) -> Option<Vec<u32>> {
     let array = Local::<v8::Uint32Array>::try_from(value).ok()?;
     let mut bytes = vec![0; array.byte_length()];
     array.copy_contents(&mut bytes);

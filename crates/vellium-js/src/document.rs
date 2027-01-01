@@ -343,6 +343,7 @@ struct Realm {
     animation: Global<Function>,
     deliver_resize: Global<Function>,
     focus_fixup: Global<Function>,
+    settle_timelines: Global<Function>,
     queue_intersections: Global<Function>,
     pending_records: Global<Function>,
     network: Global<Function>,
@@ -2133,6 +2134,7 @@ impl Realm {
             return Ok(ResizeDelivery::default());
         }
         self.layout(scope)?;
+        self.follow_timelines(scope)?;
         let resize = self.deliver_resize_observers(scope)?;
         if self.is_active(scope) {
             self.run_focus_fixup(scope)?;
@@ -2264,6 +2266,17 @@ impl Realm {
         let moved = call(scope, fixup, &[document.into()]).map_err(js_error)?;
         if moved.is_true() {
             self.tasks.checkpoint_after_startup(scope);
+            self.layout(scope)?;
+        }
+        Ok(())
+    }
+
+    /// Moves the animations whose timelines this layout made or changed, and
+    /// lays out again with them. As in HTML that happens once in a frame.
+    fn follow_timelines(&self, scope: &mut PinScope<'_, '_>) -> Result<(), DocumentError> {
+        if with_bridge(scope, |bridge| bridge.engine.take_timeline_changes()) {
+            let settle = Local::new(scope, &self.settle_timelines);
+            call(scope, settle, &[]).map_err(js_error)?;
             self.layout(scope)?;
         }
         Ok(())

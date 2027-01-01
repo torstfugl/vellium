@@ -6,7 +6,7 @@ import { reflectedEvent } from "../handlers.js";
 import { Settler } from "../streams/common.js";
 import { CSSNumericValue, CSSUnitValue } from "../typed-values.js";
 import { AnimationEffect, effectState, fit, isRelevant, KeyframeEffect, propertiesOf, shownTime, TINY, WHOLE } from "./effect.js";
-import { follower, rangeEnd, rangeOn, ScrollTimeline, snapshotOf } from "./scroll-timeline.js";
+import { follower, isSameEnd, rangeEnd, rangeOn, ScrollTimeline, shownEnd, snapshotOf } from "./scroll-timeline.js";
 import type { RangeEnd } from "./scroll-timeline.js";
 import { AnimationTimeline, clock, documentTimeline } from "./timeline.js";
 
@@ -22,6 +22,8 @@ export type Renderer = {
   stale(): void;
   show(effect: KeyframeEffect, target: Element, time: Time, natural: boolean, finished: boolean): void;
   hide(natural: boolean, finished: boolean): void;
+  /** Shows nothing while the timeline has no time. */
+  wait(): void;
   /** The CSS values of the effect's properties at `time`, for commitStyles. */
   commit(effect: KeyframeEffect, target: Element, time: Time): Record<string, string>;
 };
@@ -51,6 +53,17 @@ let makeRenderer: () => Renderer | undefined = () => undefined;
 export function setRenderer(make: () => Renderer): void { makeRenderer = make; }
 
 export let advance: (animation: Animation) => void;
+/** Called for each animation that a frame moved on. */
+export const advanced = Symbol("advanced");
+/** The timeline that an animation goes by, also if scripts do not see it. */
+export let timelineOf: (animation: Animation) => AnimationTimeline | null;
+/** The range on a scroll timeline, in its time. */
+export let boundsOf: (animation: Animation) => readonly [from: number, to: number];
+/** The same for one that goes through its range from the start to the end as the timeline does, and else null. */
+export let alignedBounds: (animation: Animation) => readonly [from: number, to: number] | null;
+export let setRangeEnd: (animation: Animation, index: 0 | 1, end: RangeEnd) => void;
+/** Shows it again after the engine dropped what it was told. */
+export let showAgain: (animation: Animation) => void;
 /** Puts it where the engine has it: started on the clock, or held at a time. */
 export let place: (animation: Animation, start: number | null, hold: number | null) => void;
 /** The order animations apply in, oldest first. */
@@ -89,7 +102,15 @@ export class Animation extends EventTarget {
   declare onremove: ((event: unknown) => unknown) | null;
 
   static {
-    advance = animation => animation.#advance();
+    advance = animation => {
+      animation.#advance();
+      animation[advanced]?.();
+    };
+    timelineOf = animation => animation.#timeline;
+    boundsOf = animation => animation.#bounds;
+    alignedBounds = animation => animation.#aligned && animation.#rate === 1 && animation.#start === animation.#bounds[0] ? animation.#bounds : null;
+    setRangeEnd = (animation, index, end) => animation.#setRange(index, end);
+    showAgain = animation => animation.#render();
     place = (animation, start, hold) => animation.#placeAt(start, hold);
     orderOf = animation => animation.#order;
     replaceCovered = target => Animation.#replaceCovered(target);
@@ -102,6 +123,8 @@ export class Animation extends EventTarget {
     this.#ready.resolve(this);
     this.effect = effect;
   }
+
+  [advanced]?(): void;
 
   get id(): string { return this.#id; }
   set id(value: string) { this.#id = String(value); }
@@ -133,6 +156,8 @@ export class Animation extends EventTarget {
         if (state !== "paused" && this.#pending === null && now !== null && this.#rate !== 0) {
           this.#start = now - this.#hold / this.#rate;
           this.#hold = null;
+        } else if (now === null) {
+          this.#start = null;
         }
       }
     } else if (this.#start !== null) {
@@ -141,11 +166,11 @@ export class Animation extends EventTarget {
     this.#update(false);
   }
   get rangeStart(): RangeEnd { return shownEnd(this.#range[0]); }
-  set rangeStart(value: unknown) { this.#setRange(0, value); }
+  set rangeStart(value: unknown) { this.#setRange(0, rangeEnd(value, true)); }
   get rangeEnd(): RangeEnd { return shownEnd(this.#range[1]); }
-  set rangeEnd(value: unknown) { this.#setRange(1, value); }
-  #setRange(index: 0 | 1, value: unknown): void {
-    const next = rangeEnd(value, index === 0), same = isSameEnd(next, this.#range[index]);
+  set rangeEnd(value: unknown) { this.#setRange(1, rangeEnd(value, false)); }
+  #setRange(index: 0 | 1, next: RangeEnd): void {
+    const same = isSameEnd(next, this.#range[index]);
     this.#range[index] = next;
     if (!this.#isProgress || same) return;
     this.#aligned = true;
@@ -432,7 +457,7 @@ export class Animation extends EventTarget {
   }
   get #atEdge(): boolean {
     const time = this.#time, unheld = this.#unheld();
-    if (!this.#isProgress || time === null || unheld === null) return false;
+    if (!(this.#timeline instanceof ScrollTimeline) || !snapshotOf(this.#timeline).atLimit || time === null || unheld === null) return false;
     // Backwards Chromium goes by where the range starts.
     return this.#rate < 0 ? this.#now! <= WHOLE && Math.abs(this.#bounds[0] + time) < TINY : Math.abs(unheld - time) < TINY;
   }
@@ -440,6 +465,8 @@ export class Animation extends EventTarget {
   #advance(): void {
     if (this.#isProgress) this.#fitRange();
     const now = this.#now;
+    // One that waits for a timeline to have a time has none until then.
+    if (this.#isProgress && now === null && this.#pending === "play" && this.#aligned) this.#hold = this.#previous = null;
     if (this.#pending !== null && now !== null) {
       const current = this.#time;
       this.#applyRate();
@@ -517,7 +544,7 @@ export class Animation extends EventTarget {
       // It applies again when the timeline goes back.
       clock.attach(target, this);
       const hold = this.#time;
-      if (hold === null) this.#renderer?.hide(natural, false);
+      if (hold === null) this.#renderer?.wait();
       else this.#renderer?.show(effect, target, { start: null, hold, rate: this.#rate, atEdge: this.#atEdge }, natural, false);
     } else if (this.#replaceState === "removed" || !isRelevant(effect)) {
       clock.detach(target, this);
@@ -547,12 +574,6 @@ export class Animation extends EventTarget {
   }
 }
 for (const type of ["finish", "cancel", "remove"]) reflectedEvent(Animation.prototype, type);
-
-function isSameEnd(a: RangeEnd, b: RangeEnd): boolean {
-  if (a === "normal" || b === "normal") return a === b;
-  return a.rangeName === b.rangeName && a.offset.value === b.offset.value && a.offset.unit === b.offset.unit;
-}
-function shownEnd(end: RangeEnd): RangeEnd { return end === "normal" ? end : { rangeName: end.rangeName, offset: new CSSUnitValue(end.offset.value, end.offset.unit) }; }
 
 type Styled = { style: { setProperty(name: string, value: string): void } };
 type Window = { getComputedStyle(element: Element): { display: string } };

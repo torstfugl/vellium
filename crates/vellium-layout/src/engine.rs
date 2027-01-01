@@ -3,6 +3,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    hash::{Hash, Hasher},
     sync::atomic::{AtomicU64, Ordering},
     time::Instant,
 };
@@ -22,8 +23,9 @@ use vellium_types::{
         AnimationEvent, ColorScheme, DecodedBatch, DocumentEngine, EngineError, FaceId,
         FlushReport, FragmentContext, FrameInput, IntersectionEmbedding, IntersectionEntry,
         IntersectionOptions, KeptFragment, MeasureText, MediaState, ParsedDocument, ParsedNode,
-        PlainNames, PointerMedia, Query, QueryValue, RegistrationError, ResizeBox, ResizeDelivery,
-        ScrollerOffset, SelectMode, TextMetrics,
+        PlainNames, PointerMedia, ProgressOf, ProgressRequest, Query, QueryValue,
+        RegistrationError, ResizeBox, ResizeDelivery, ScrollProgress, ScrollerOffset, SelectMode,
+        TextMetrics,
     },
     fragment::{
         DisplayKind, Fragment, FragmentContent, FragmentId, FragmentKind, FragmentTree, MirrorRead,
@@ -89,6 +91,10 @@ pub struct StaticDocument<'pack> {
     /// How often the last update went back to the styles in containers.
     container_passes: usize,
     motion: crate::motion::Published,
+    /// Counts the layouts that put anything but text somewhere else, which can
+    /// change what timelines of animations go by, and the one that script measured those after.
+    layout_revision: u32,
+    measured_layout: u32,
     text_scales: crate::text_scale::TextScales,
     detached: BTreeMap<u32, Document>,
     next_detached: u32,
@@ -228,6 +234,8 @@ impl<'pack> StaticDocument<'pack> {
             late_fragments: false,
             container_passes: 0,
             motion: Default::default(),
+            layout_revision: 0,
+            measured_layout: 0,
             text_scales: Default::default(),
             detached: BTreeMap::new(),
             next_detached: 1,
@@ -611,6 +619,40 @@ impl<'pack> StaticDocument<'pack> {
         })
     }
 
+    fn scroll_progress(&mut self, request: ProgressRequest) -> Option<ScrollProgress> {
+        let node = request.node;
+        if !self.document.contains(node) {
+            return None;
+        }
+        let is_boxless = self.geometry().boxes(node).next().is_none();
+        let drawn = if request.of != ProgressOf::Subject || !is_boxless {
+            None
+        } else if let Some(&part) = self.layout.out.table_parts.get(&node) {
+            Some(part)
+        } else if crate::svg::element_name(&self.document, node).is_some() {
+            self.svg_bounds(node).and_then(|(own, mut area, root)| {
+                // As in Chromium a shape starts where its own coordinates do.
+                let from = |outer: f32, own: f32, scaled: f32, size: f32| {
+                    outer - if size > 0.0 { own * scaled / size } else { 0.0 }
+                };
+                area.origin = Point {
+                    x: from(area.origin.x, own.origin.x, area.size.width, own.size.width),
+                    y: from(
+                        area.origin.y,
+                        own.origin.y,
+                        area.size.height,
+                        own.size.height,
+                    ),
+                };
+                Some((self.geometry().boxes(root).next()?.id, area))
+            })
+        } else {
+            None
+        };
+        let drawn = drawn.map(|(id, rect)| (&self.snapshot.nodes[&id], rect));
+        self.geometry().scroll_progress(request, drawn)
+    }
+
     /// Lays the document out, with the fragments that the caret and the selection
     /// need.
     fn lay_out(&mut self, viewport: vellium_types::Size, changes: &LayoutChanges, keep: bool) {
@@ -631,6 +673,9 @@ impl<'pack> StaticDocument<'pack> {
                 keep,
                 &mut self.snapshot,
             );
+            if std::mem::take(&mut self.layout.out.moved) {
+                self.layout_revision = self.layout_revision.wrapping_add(1);
+            }
             let mut wanted = self.boxes.missing.take();
             if !self.layout.is_late(&self.document, &mut wanted) {
                 break;
@@ -652,8 +697,10 @@ impl<'pack> StaticDocument<'pack> {
         self.layout.wanted = wanted;
         // Other images or fonts are for the next layout.
         let outdated = std::mem::take(&mut self.layout.outdated);
-        let counts = self.layout.counts;
+        let (counts, revision) = (self.layout.counts, self.layout_revision);
         self.lay_out(viewport.css, &LayoutChanges::default(), true);
+        // They were there before, as far as anyone could ask.
+        self.layout_revision = revision;
         self.layout.counts = counts;
         self.layout.outdated |= outdated;
         if let Some(caret) = &mut self.snapshot.caret {
@@ -1830,7 +1877,7 @@ impl DocumentEngine for StaticDocument<'_> {
             Query::BoundingRect(id)
             | Query::ClientRects(id)
             | Query::Scrollport(id)
-            | Query::ScrollProgress { node: id, .. }
+            | Query::ScrollProgress { document: id, .. }
             | Query::BoxMetrics(id)
             | Query::SvgHits(id, _)
             | Query::SvgBBox(id)
@@ -1855,7 +1902,12 @@ impl DocumentEngine for StaticDocument<'_> {
             Query::ElementFromPoint(_) | Query::ElementsFromPoint(_) | Query::CaretFromPoint(_) => {
                 return Err(EngineError::Unsupported("hit test without a frame painter"));
             }
-            Query::SheetRules(id) | Query::SheetLoaded(id) | Query::CssAnimations(id) => id,
+            Query::SheetRules(id)
+            | Query::SheetLoaded(id)
+            | Query::CssAnimations(id)
+            | Query::TimelineAnimations(id)
+            | Query::LayoutMoment(id)
+            | Query::Length { document: id, .. } => id,
             Query::Animate { target, .. } | Query::CommitStyles { target, .. } => target,
             Query::SetHighlights { document, .. } => document,
         };
@@ -1893,6 +1945,15 @@ impl DocumentEngine for StaticDocument<'_> {
             let running = crate::script_animations::running(&self.document, &self.cascade);
             return Ok(QueryValue::String(running));
         }
+        if let Query::TimelineAnimations(_) = query {
+            self.update_computed_style(input)?;
+            let changed = crate::script_animations::on_timelines(&mut self.document);
+            return Ok(QueryValue::String(changed));
+        }
+        if let Query::Length { css, whole, .. } = query {
+            let length = self.cascade.length(&self.document, css, whole);
+            return Ok(QueryValue::Number(length.unwrap_or_default().into()));
+        }
         if let Query::Selector { selector, mode, .. } = query {
             self.restyle_before_read()?;
             // A batch that only changed detached elements skips the restyle
@@ -1904,6 +1965,17 @@ impl DocumentEngine for StaticDocument<'_> {
                 mode,
                 &self.cascade.resources().document_url.clone().into(),
             );
+        }
+        if let Query::LayoutMoment(_) = query {
+            self.update_layout(input)?;
+            let mut offsets = rustc_hash::FxHasher::default();
+            for (owner, by) in self.scroll.scrolled() {
+                (owner, by.x.to_bits(), by.y.to_bits()).hash(&mut offsets);
+            }
+            // A number holds 53 bits.
+            let layout = f64::from(self.layout_revision % (1 << 21));
+            let offsets = f64::from((offsets.finish() >> 32) as u32);
+            return Ok(QueryValue::Number(layout * 4_294_967_296.0 + offsets));
         }
         let style_only = matches!(query, Query::ComputedStyle { property, .. }
             if !query::needs_used_value(property));
@@ -1966,10 +2038,10 @@ impl DocumentEngine for StaticDocument<'_> {
                     })
                     .map_or(QueryValue::Void, QueryValue::Rect)
             }
-            Query::ScrollProgress { is_subject, .. } => self
-                .geometry()
-                .scroll_progress(node, is_subject)
-                .map_or(QueryValue::Void, QueryValue::ScrollProgress),
+            Query::ScrollProgress { asked, .. } => {
+                let answers = asked.iter().map(|&request| self.scroll_progress(request));
+                QueryValue::ScrollProgress(answers.collect())
+            }
             Query::BoxMetrics(_) => {
                 let part = self.part_fragment(node).map(|mut part| {
                     let (around, rect) = (part.id, part.border_box);
@@ -2160,6 +2232,9 @@ impl DocumentEngine for StaticDocument<'_> {
             | Query::SheetLoaded(_)
             | Query::Animate { .. }
             | Query::CssAnimations(_)
+            | Query::TimelineAnimations(_)
+            | Query::LayoutMoment(_)
+            | Query::Length { .. }
             | Query::CommitStyles { .. }
             | Query::SetHighlights { .. } => {
                 unreachable!()
@@ -2222,6 +2297,12 @@ impl DocumentEngine for StaticDocument<'_> {
 
     fn has_running_animations(&self) -> bool {
         self.document.has_running_animations()
+    }
+
+    fn take_timeline_changes(&mut self) -> bool {
+        let moved = self.measured_layout != self.layout_revision && self.document.uses_timelines();
+        self.measured_layout = self.layout_revision;
+        moved || self.document.has_changed_timelines()
     }
 
     fn take_animation_events(&mut self) -> Vec<AnimationEvent> {

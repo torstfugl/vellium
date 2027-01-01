@@ -10,7 +10,8 @@ use vellium_types::{
     NodeId, Point, Rect, ScrollOffset,
     engine::{
         self, Direction, DocumentEngine, EngineError, FrameInput, MeasureText, MediaState,
-        ParsedName, ParsedNode, Pseudo, Query, QueryValue, ScrollAxis, ScrollProgress, SelectMode,
+        ParsedName, ParsedNode, ProgressOf, ProgressRequest, Pseudo, Query, QueryValue,
+        ScrollProgress, SelectMode,
     },
     fragment::{FragmentTree, MirrorRead},
     journal::Opcode,
@@ -581,6 +582,8 @@ enum Request {
     Selector(NodeId, String, SelectMode),
     Style(NodeId, String, Option<Pseudo>),
     Animate(NodeId, String),
+    Length(NodeId, String, f32),
+    Progress(NodeId, Vec<ProgressRequest>),
     Highlights(NodeId, String),
 }
 
@@ -605,6 +608,15 @@ impl Request {
             Self::Animate(target, command) => Query::Animate {
                 target: *target,
                 command,
+            },
+            Self::Progress(document, asked) => Query::ScrollProgress {
+                document: *document,
+                asked,
+            },
+            Self::Length(document, css, whole) => Query::Length {
+                document: *document,
+                css,
+                whole: *whole,
             },
         }
     }
@@ -728,10 +740,37 @@ fn prepare_query(
         11 => Query::CaretRect(id, unsigned(arg)?),
         13 => Query::SheetLoaded(id),
         16 => Query::Scrollport(id),
-        33 => Query::ScrollProgress {
-            node: id,
-            is_subject: arg.is_true(),
-        },
+        33 => {
+            // A node, and what of it along which axis, for each.
+            let words = crate::fragment::numbers(arg)?;
+            let asked = words.as_chunks::<2>().0.iter().map(|&[node, what]| {
+                let pseudo = match what & 12 {
+                    4 => Some(Pseudo::Before),
+                    8 => Some(Pseudo::After),
+                    _ => None,
+                };
+                ProgressRequest {
+                    node: NodeId::from_raw(node),
+                    of: match (what & 3, pseudo) {
+                        (0, _) => ProgressOf::Scroller,
+                        (1, None) => ProgressOf::Subject,
+                        (1, Some(pseudo)) => ProgressOf::Part(pseudo),
+                        (_, pseudo) => ProgressOf::Around(pseudo),
+                    },
+                    horizontal: what & 16 != 0,
+                }
+            });
+            return Some(Request::Progress(id, asked.collect()));
+        }
+        34 => Query::TimelineAnimations(id),
+        36 => Query::LayoutMoment(id),
+        35 => {
+            let args = Local::<v8::Array>::try_from(arg).ok()?;
+            let css = args.get_index(scope, 0)?;
+            let css = string(scope, css)?;
+            let whole = args.get_index(scope, 1)?.number_value(scope)? as f32;
+            return Some(Request::Length(id, css, whole));
+        }
         19 => Query::CaretMove(caret_move(scope, id, arg)?),
         17 => {
             let args = Local::<v8::Array>::try_from(arg).ok()?;
@@ -973,22 +1012,29 @@ fn query_value<'s>(scope: &mut PinScope<'s, '_>, response: QueryValue) -> Option
             set(scope, object, "xHint", hint)?;
             object.into()
         }
-        QueryValue::ScrollProgress(progress) => {
-            let ScrollProgress { scroller, x, y } = progress;
-            let scroller = node_value(scope, Some(scroller));
-            let [x, y] = [x, y].map(|axis| {
-                let ScrollAxis {
-                    offset,
-                    range,
-                    port,
-                    start,
-                    size,
-                } = axis;
-                let numbers = [offset, range, port, start, size]
-                    .map(|value| v8::Number::new(scope, f64::from(value)).into());
-                v8::Array::new_with_elements(scope, &numbers).into()
-            });
-            v8::Array::new_with_elements(scope, &[scroller, x, y]).into()
+        QueryValue::ScrollProgress(answers) => {
+            // The scroller or -1, then the axis and how the subject sticks.
+            let mut numbers = Vec::with_capacity(answers.len() * 11);
+            for answer in answers {
+                let Some(ScrollProgress { scroller, axis }) = answer else {
+                    numbers.push(-1.0);
+                    numbers.extend([0.0; 10]);
+                    continue;
+                };
+                let room = axis.sticky.unwrap_or_default();
+                // JavaScript compares nothing with what is no number.
+                let [start, end] = room.insets.map(|inset| inset.unwrap_or(f32::NAN));
+                let axis = [axis.offset, axis.range, axis.port, axis.start, axis.size];
+                numbers.push(f64::from(scroller.raw()));
+                numbers.extend(axis.map(f64::from));
+                numbers.extend([start, end, room.size, room.back, room.forth].map(f64::from));
+            }
+            let count = numbers.len();
+            let bytes = numbers.iter().flat_map(|number| number.to_ne_bytes());
+            let bytes: Vec<u8> = bytes.collect();
+            let store = v8::ArrayBuffer::new_backing_store_from_vec(bytes).make_shared();
+            let buffer = v8::ArrayBuffer::with_backing_store(scope, &store);
+            v8::Float64Array::new(scope, buffer, 0, count)?.into()
         }
         QueryValue::Void => v8::undefined(scope).into(),
         QueryValue::BoxMetrics(metrics) => {

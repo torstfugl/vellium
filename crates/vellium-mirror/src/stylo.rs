@@ -1400,6 +1400,8 @@ struct RecalcStyle<'a>(
     &'a std::sync::Mutex<Vec<NodeId>>,
     /// The values with variables that were parsed so far.
     &'a AtomicUsize,
+    /// The initial values of what most elements set nothing of.
+    &'a style::properties::style_structs::UI,
 );
 
 /// An element that a traversal gave another style.
@@ -1865,6 +1867,18 @@ impl<'doc> DomTraversal<NodeRef<'doc>> for RecalcStyle<'_> {
                 containers.note(id, &before, &data.styles, lazy);
                 containers.end_again();
             }
+            let old = before.get_primary().map_or(self.9, |css| css.get_ui());
+            let new = data.styles.get_primary().map_or(self.9, |css| css.get_ui());
+            if !std::ptr::eq(old, new) {
+                document.motion.timelines.note_names(id, old, new);
+            }
+            let is_hidden = |styles: &ElementStyles| {
+                let css = styles.get_primary();
+                css.is_some_and(|css| css.get_display().is_none())
+            };
+            if is_hidden(&before) != is_hidden(&data.styles) {
+                document.motion.timelines.note_shown(id);
+            }
             let parsed = context.thread_local.rule_cache.substitutions.parsed();
             self.8.store(parsed, Ordering::Relaxed);
             // The changes noted below say what to lay out. Stylo would visit an
@@ -2175,6 +2189,9 @@ impl Document {
         let quirks = self.quirks;
         let structural_edits = std::mem::take(&mut self.structural_edits);
         let relocated = std::mem::take(&mut self.relocated);
+        if !relocated.is_empty() {
+            self.motion.timelines.note_moves();
+        }
         self.selector_pending.take(&mut self.slots, |_| {});
         let slots = &mut self.slots;
         let mut page_language = None;
@@ -2410,6 +2427,7 @@ impl Document {
                             .is_some_and(|selection| selection.anchor != selection.focus),
                         &unseen,
                         &parsed,
+                        stylist.device().default_computed_values().get_ui(),
                     ),
                     token,
                     None,
@@ -2623,6 +2641,7 @@ impl Document {
                 continue;
             }
             self.containers.forget(node.id);
+            self.motion.timelines.forget(node.id);
             node.clear_style();
             pending.extend(
                 node.children

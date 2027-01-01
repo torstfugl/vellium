@@ -22,7 +22,7 @@ use vellium_types::{
     engine::{AnimationEvent, AnimationEventType::*},
 };
 
-use crate::{Document, script_motion::Scripts};
+use crate::{Document, script_motion::Scripts, timelines::Timelines};
 use rustc_hash::{FxHashMap, FxHashSet};
 use style_traits::ToCss;
 
@@ -33,6 +33,7 @@ pub(crate) struct Motion {
     pub events: Vec<(f64, AnimationEvent)>,
     pub now: f64,
     pub scripts: Scripts,
+    pub timelines: Timelines,
     /// The elements with transitions that ended in this traversal and left a
     /// trace in the style.
     pub ended: Vec<NodeId>,
@@ -224,22 +225,40 @@ impl Document {
         let mut sets = sets.sets.write();
         let mut events = Vec::new();
         let mut ended = Vec::new();
+        let mut uses_timelines = false;
+        let mut has_changed_timelines = false;
+        let mut gone_from_timelines = Vec::new();
+        let count = sets.len();
+        // Animated elements often are in a row, with the same ones around them.
+        let mut around = (None, false);
+        let mut has_rendered_parent = |id| {
+            let parent = if finish {
+                self.flat_parent(id)
+            } else {
+                self.composed_parent(id)
+            };
+            if parent.is_none() || around.0 != Some(parent) {
+                let is_hidden = |node| {
+                    self.computed_style(node)
+                        .is_some_and(|css| css.get_display().is_none())
+                };
+                let is_rendered = self.is_connected(id)
+                    && !(finish
+                        && std::iter::successors(parent, |node| self.flat_parent(*node))
+                            .any(is_hidden));
+                around = (Some(parent), is_rendered);
+            }
+            around.1
+        };
         sets.retain(|key, set| {
             let Some(&id) = owners.get(&key.node.0) else {
                 return false;
             };
-            let gone = !self.is_connected(id)
+            let gone = !has_rendered_parent(id)
                 || finish
                     && (self
                         .computed_style(id)
                         .is_none_or(|css| css.get_display().is_none() && !set.hides_element)
-                        || std::iter::successors(self.flat_parent(id), |node| {
-                            self.flat_parent(*node)
-                        })
-                        .any(|node| {
-                            self.computed_style(node)
-                                .is_some_and(|css| css.get_display().is_none())
-                        })
                         || key
                             .pseudo_element
                             .is_some_and(|pseudo| self.pseudo_style(id, pseudo).is_none()));
@@ -287,6 +306,14 @@ impl Document {
                 }
                 animation_events(animation, now, finish, &mut emit);
             }
+            for animation in set.animations.iter().filter(|it| it.by_timeline) {
+                if animation.state == AnimationState::Canceled {
+                    gone_from_timelines.push((id, key.pseudo_element, animation.name.clone()));
+                } else {
+                    uses_timelines = true;
+                    has_changed_timelines |= animation.is_changed;
+                }
+            }
             set.clear_canceled_animations();
             if finish {
                 set.transitions.retain(|effect| {
@@ -299,12 +326,19 @@ impl Document {
             }
             !set.is_empty()
         });
-        let live: BTreeSet<_> = sets.keys().map(|key| key.node.0).collect();
+        let live = (sets.len() != count || owners.len() > count)
+            .then(|| sets.keys().map(|key| key.node.0).collect::<BTreeSet<_>>());
         drop(owners);
-        self.motion
-            .owners
-            .get_mut()
-            .retain(|address, _| live.contains(address));
+        if let Some(live) = live {
+            self.motion
+                .owners
+                .get_mut()
+                .retain(|address, _| live.contains(address));
+        }
+        let timelines = &mut self.motion.timelines;
+        timelines.used = uses_timelines;
+        timelines.has_changed = has_changed_timelines;
+        timelines.gone.extend(gone_from_timelines);
         self.motion.events.extend(events);
         self.motion.ended.extend(ended);
         targets
@@ -386,7 +420,9 @@ pub fn iteration(effect: &Animation) -> (f64, f64) {
 }
 
 fn animation_events(effect: &mut Animation, now: f64, finish: bool, emit: &mut Emit<'_>) {
-    let steered = effect.script_timing.is_some() && effect.state != AnimationState::Canceled;
+    // Script tells what happens to one that goes by a timeline.
+    let steered = effect.by_timeline
+        || effect.script_timing.is_some() && effect.state != AnimationState::Canceled;
     if effect.state == AnimationState::Finished || effect.script.is_some() || steered {
         return;
     }

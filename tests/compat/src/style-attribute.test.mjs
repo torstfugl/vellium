@@ -90,15 +90,15 @@ const values = {
   "border-top-left-radius": ["4px"], background: ["red", "none"], "background-color": ["blue", "lime"], "background-position": ["1px 2px"], "background-position-x": ["5px"], flex: ["1", "none"], "flex-grow": ["3"],
   "flex-flow": ["column wrap"], "flex-direction": ["row"], font: ["12px/20px serif"], "font-size": ["15px"], "line-height": ["30px"], overflow: ["hidden"], "overflow-x": ["scroll"], gap: ["1px"], "row-gap": ["2px"],
   inset: ["1px"], top: ["2px", "3px"], transition: ["all 1s"], "transition-duration": ["2s"], "transition-property": ["color"], "text-decoration": ["underline"], "text-decoration-color": ["red"],
-  animation: ["a 1s paused", "a 2s paused"], "animation-duration": ["4s"], "animation-name": ["a"], "animation-composition": ["add"],
-  outline: ["1px solid"], "outline-width": ["3px"], "list-style": ["square"], "list-style-type": ["disc"],
+  animation: ["a 1s paused", "a 2s paused"], "animation-timeline": ["scroll()", "none"], "animation-range": ["entry", "10% 20%"], "animation-range-start": ["30%"], "animation-duration": ["4s"], "animation-name": ["a"], "animation-composition": ["add"],
+  "view-timeline": ["--a x 1px"], "view-timeline-axis": ["y"], "scroll-timeline": ["--a x"], "scroll-timeline-name": ["--b"], outline: ["1px solid"], "outline-width": ["3px"], "list-style": ["square"], "list-style-type": ["disc"],
 };
 const names = Object.keys(values), groups = Object.groupBy(names, (name) => name.split("-")[0]), out = [];
 // Shorthands are spelled in other ways.
 const looks = ["padding-left", "margin-left", "margin-right", "padding-top", "padding-bottom", "border-top-width", "border-left-width", "border-top-color", "border-left-color", "border-top-style", "border-top-left-radius",
   "border-top-right-radius", "background-color", "background-position-x", "background-position-y", "flex-grow", "flex-direction", "font-size", "line-height", "overflow-x", "overflow-y", "row-gap", "column-gap",
-  "top", "left", "transition-duration", "transition-property", "text-decoration-color", "text-decoration-line", "animation-duration", "animation-composition",
-  "outline-width", "outline-style", "list-style-type"];
+  "top", "left", "transition-duration", "transition-property", "text-decoration-color", "text-decoration-line", "animation-timeline", "animation-range-start", "animation-range-end", "animation-duration", "animation-composition",
+  "view-timeline-name", "view-timeline-axis", "scroll-timeline-name", "scroll-timeline-axis", "outline-width", "outline-style", "list-style-type"];
 const shown = (element) => Object.fromEntries(looks.map((name) => [name, getComputedStyle(element).getPropertyValue(name)]));
 for (let seed = 1; seed <= 800; seed++) {
   let state = seed * 7919 + 13;

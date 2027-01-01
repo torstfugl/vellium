@@ -178,6 +178,9 @@ pub(crate) struct Output {
     removed: Vec<Arc<Fragment>>,
     /// Groups that moved across since the last `take_changes`.
     shifted: Vec<FragmentId>,
+    /// Whether anything but text came, went or is at another place since
+    /// someone took this.
+    pub moved: bool,
     ink: ink::BlockInk,
     pub references: References,
     pub late: Late,
@@ -287,6 +290,32 @@ impl Output {
         }
         self.document_caret = None;
     }
+}
+
+/// Whether a timeline finds a fragment and what is in it at the same place as
+/// before.
+fn stays(old: &Fragment, new: &Fragment) -> bool {
+    let place = |fragment: &Fragment| {
+        let Fragment { border_box, .. } = *fragment;
+        let stacking = &fragment.style.stacking;
+        let scroll = fragment.scroll.as_deref();
+        (
+            (fragment.owner, fragment.kind, fragment.parent),
+            fragment.containing_block,
+            border_box.origin,
+            // The end of a line goes with its text.
+            (fragment.kind != FragmentKind::Line).then_some(border_box.size),
+            (fragment.padding, fragment.border),
+            (stacking.position, stacking.display, stacking.floating),
+            scroll.map(|scroll| {
+                let scrolls = (scroll.scroll_x, scroll.scroll_y);
+                (scroll.scrollport, scroll.content, scroll.pixel, scrolls)
+            }),
+            fragment.sticky.as_deref().copied(),
+        )
+    };
+    // The shapes in an SVG have no fragments.
+    !matches!(new.content, FragmentContent::Svg(_)) && place(old) == place(new)
 }
 
 /// What a box takes from the box or line around it.
@@ -467,6 +496,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         for id in std::mem::take(&mut self.tree.boxes.dropped) {
             self.out.unmake(id);
             if let Some(fragment) = self.fragments.nodes.remove(&id) {
+                self.out.moved |= fragment.kind != FragmentKind::Text;
                 self.out.removed.push(fragment);
             }
         }
@@ -491,12 +521,20 @@ impl<'a, 'b> Emitter<'a, 'b> {
         for id in self.out.ids.unclaimed() {
             self.out.unmake(id);
             if let Some(fragment) = self.fragments.nodes.remove(&id) {
+                self.out.moved |= fragment.kind != FragmentKind::Text;
                 self.out.removed.push(fragment);
             }
         }
     }
 
+    fn note_place(&mut self, fragment: &Fragment) {
+        let old = self.fragments.nodes.get(&fragment.id);
+        self.out.moved |=
+            fragment.kind != FragmentKind::Text && !old.is_some_and(|old| stays(old, fragment));
+    }
+
     fn insert(&mut self, fragment: Fragment) {
+        self.note_place(&fragment);
         self.out.make(fragment.id, fragment.kind);
         self.fragments.nodes.insert(fragment.id, fragment);
     }
@@ -774,6 +812,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 if group.border_box.origin.x != rect.origin.x {
                     self.out.shifted.push(fragment);
                 }
+                self.out.moved = true;
                 let group = self.fragments.nodes.get_mut(&fragment).expect("a group");
                 group.border_box = rect;
                 group.parent = Some(parent);
