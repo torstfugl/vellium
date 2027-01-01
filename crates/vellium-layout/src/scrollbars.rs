@@ -3,6 +3,7 @@
 use std::rc::Rc;
 
 mod appearance;
+mod held;
 mod probe;
 
 use style::{
@@ -30,7 +31,7 @@ use crate::{
         length_of_max, length_of_size,
         stylo::{CSSPixelLength, FlexBasis, MaxSize, Overflow, Size as CssSize},
     },
-    tree::{BoxNode, BoxTree, Content, exceeds},
+    tree::{BoxNode, BoxTree, Boxes, Content, exceeds},
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -682,6 +683,63 @@ fn relayout(tree: &mut BoxTree<'_>, rebuilt: &[Id], anew: bool) {
     tree.settle();
 }
 
+/// Boxes by how deep they are in the tree, the deepest first.
+fn inner_first(boxes: &Boxes, mut ids: Vec<Id>) -> Vec<Id> {
+    if ids.len() < 2 {
+        return ids;
+    }
+    // Those around others are known from the way up from these.
+    let mut depths: FxHashMap<Id, usize> = ids.iter().map(|&id| (id, usize::MAX)).collect();
+    let mut passed = Vec::new();
+    for &id in &ids {
+        let (mut next, mut steps) = (Some(id), 0);
+        let above = loop {
+            let Some(id) = next else {
+                break 0;
+            };
+            match depths.get(&id) {
+                Some(&usize::MAX) => passed.push((id, steps)),
+                Some(&depth) => break depth,
+                None => {}
+            }
+            steps += 1;
+            next = boxes.layout_parent(id);
+        };
+        for (id, at) in passed.drain(..) {
+            depths.insert(id, above + steps - at);
+        }
+    }
+    ids.sort_unstable_by_key(|id| std::cmp::Reverse((depths[id], usize::from(*id))));
+    ids
+}
+
+/// Whether one of `around` is around a box. `known` has the answers for boxes that
+/// were asked about before.
+fn is_inside(
+    boxes: &Boxes,
+    id: Id,
+    around: &FxHashSet<Id>,
+    known: &mut FxHashMap<Id, bool>,
+) -> bool {
+    let mut passed = vec![id];
+    let mut next = boxes[id].parent;
+    let inside = loop {
+        let Some(id) = next else {
+            break false;
+        };
+        if around.contains(&id) {
+            break true;
+        }
+        if let Some(&inside) = known.get(&id) {
+            break inside;
+        }
+        passed.push(id);
+        next = boxes[id].parent;
+    };
+    known.extend(passed.into_iter().map(|id| (id, inside)));
+    inside
+}
+
 /// Lays the tree out. `fresh` lists the boxes that are new since the last
 /// layout, and `rebuilt` those of them that replaced one.
 ///
@@ -860,20 +918,20 @@ pub(crate) fn layout(
         remaining -= 1;
         // Settle inner scrollers before measuring ancestors. Those that were
         // not laid out again keep what they have.
-        let mut laid_out: Vec<_> = bars
-            .0
-            .values()
-            .filter(|bar| {
-                let emission = &tree[bar.id].emission;
-                let has_new = emission.touched && tree.counts.layouts_recomputed > 0;
-                emission.stale || emission.reached || bar.loose && has_new
-            })
-            .map(|bar| (tree.boxes.depth(bar.id), bar.id))
-            .collect();
-        laid_out.sort_unstable_by_key(|&(depth, id)| std::cmp::Reverse((depth, usize::from(id))));
+        let laid_out = bars.0.values().filter(|bar| {
+            let emission = &tree[bar.id].emission;
+            let has_new = emission.touched && tree.counts.layouts_recomputed > 0;
+            emission.stale || emission.reached || bar.loose && has_new
+        });
+        let laid_out = inner_first(&tree.boxes, laid_out.map(|bar| bar.id).collect());
+        // The boxes that need another layout, and those of them that can get another
+        // size or content from it.
         let mut dirty = FxHashSet::default();
-        for (_, id) in laid_out {
-            if dirty.contains(&id) {
+        let mut unsettled = FxHashSet::default();
+        let mut changed = FxHashSet::default();
+        let mut held = held::Held::default();
+        for id in laid_out {
+            if unsettled.contains(&id) {
                 continue;
             }
             let bar = &bars.0[&id];
@@ -906,20 +964,28 @@ pub(crate) fn layout(
                 continue;
             }
             bar.apply(tree, edges);
-            let outside = |inner: &Id| {
-                !std::iter::successors(tree[*inner].parent, |&above| tree[above].parent)
-                    .any(|above| above == id)
-            };
-            grown.retain(|inner, _| outside(inner));
-            narrowed.retain(outside);
+            changed.insert(id);
             if new != [false; 2] {
                 let kept = grown.entry(id).or_default();
                 *kept = [0, 1].map(|axis| kept[axis] || new[axis]);
             }
-            dirty.extend(std::iter::successors(Some(id), |&id| {
-                tree.boxes.layout_parent(id)
-            }));
+            let mark = |boxes: &mut FxHashSet<Id>| {
+                let around = std::iter::successors(Some(id), |&id| tree.boxes.layout_parent(id));
+                for id in around {
+                    if !boxes.insert(id) {
+                        break;
+                    }
+                }
+            };
+            mark(&mut dirty);
+            if tree.without_shortcuts || !held.keeps_answer(tree, id) {
+                mark(&mut unsettled);
+            }
         }
+        // What is in a box whose scrollbars changed starts over with it.
+        let mut inside = FxHashMap::default();
+        grown.retain(|&id, _| !is_inside(&tree.boxes, id, &changed, &mut inside));
+        narrowed.retain(|&id| !is_inside(&tree.boxes, id, &changed, &mut inside));
         if dirty.is_empty() {
             break;
         }

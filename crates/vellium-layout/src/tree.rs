@@ -74,6 +74,8 @@ pub(crate) struct BoxTree<'a> {
     /// Whether the fragments in segments can wait until something needs them.
     pub leaves_late: bool,
     pub alike: Alike,
+    /// See [`crate::StaticDocument::with_nesting_shortcuts`].
+    pub without_shortcuts: bool,
     styles: Styles,
 }
 
@@ -648,6 +650,7 @@ impl<'a> BoxTree<'a> {
             lists: None,
             leaves_late: false,
             alike: Alike::default(),
+            without_shortcuts: false,
             styles: Styles::default(),
         }
     }

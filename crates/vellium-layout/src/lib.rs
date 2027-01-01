@@ -106,6 +106,8 @@ pub struct LayoutEngine {
     hide_scrollbars: bool,
     /// Whether a scrollbar that is no longer needed stays.
     keep_scrollbars: bool,
+    /// Whether boxes in each other are laid out without the shortcuts for them.
+    without_shortcuts: bool,
     measure_timings: bool,
     /// Lets fragments wait until something needs them.
     late: bool,

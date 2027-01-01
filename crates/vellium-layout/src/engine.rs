@@ -896,6 +896,13 @@ impl<'pack> StaticDocument<'pack> {
         self.layout.start = Some(crate::scrollbars::Carried::new(bars));
     }
 
+    /// Settles the scrollbars of boxes in each other together, as by default, or with a
+    /// layout for each, to compare what both give.
+    pub fn with_nesting_shortcuts(mut self, shortcuts: bool) -> Self {
+        self.layout.without_shortcuts = !shortcuts;
+        self
+    }
+
     /// Lets other threads help to shape much new text, as by default, or not,
     /// to compare what both give.
     pub fn with_text_threads(mut self, threads: bool) -> Self {

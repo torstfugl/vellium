@@ -87,6 +87,7 @@ impl LayoutEngine {
         let mut tree = BoxTree::new(&mut self.fonts, &mut self.lines);
         tree.ahead = (!self.one_text_thread).then(|| Ahead::new(self.text_part));
         tree.lists = (!self.one_text_thread).then(Default::default);
+        tree.without_shortcuts = self.without_shortcuts;
         // Containers tell their size with their fragments.
         tree.leaves_late = self.late && !document.has_containers();
         let mut principals = Principals::default();
