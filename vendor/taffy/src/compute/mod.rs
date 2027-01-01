@@ -60,7 +60,7 @@ pub use self::float_shape::FloatShape;
 #[cfg(feature = "float_layout")]
 pub use self::float::{BfcSlot, FloatIntrinsicWidthCalculator, FloatMark, FloatRecord, LineSlot};
 
-use crate::geometry::{Line, Point, Size};
+use crate::geometry::{Line, Point, Size, transfer_limits};
 use crate::style::{AvailableSpace, ContainingBlockClaims, CoreStyle, Overflow, Position};
 use crate::tree::{
     AxisStaticAlign, AxisStaticEdge, AxisStaticPosition, Layout, LayoutInput, LayoutOutput, LayoutPartialTree,
@@ -230,13 +230,13 @@ fn compute_in_flow_root_layout(
             let min_size = style
                 .min_size()
                 .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
-                .maybe_apply_aspect_ratio(aspect_ratio)
                 .maybe_add(box_sizing_adjustment);
             let max_size = style
                 .max_size()
                 .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
-                .maybe_apply_aspect_ratio(aspect_ratio)
                 .maybe_add(box_sizing_adjustment);
+            let [min_size, max_size] =
+                transfer_limits([min_size, max_size], aspect_ratio, style.size(), box_sizing_adjustment);
             let clamped_style_size = style
                 .size()
                 .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))

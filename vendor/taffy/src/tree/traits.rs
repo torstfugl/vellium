@@ -216,6 +216,12 @@ pub trait LayoutPartialTree: TraversePartialTree {
         MinMax { min: false, max: false }
     }
 
+    /// Vellium: whether a box whose width or height comes from `aspect-ratio` is no smaller than its content
+    #[inline(always)]
+    fn grows_from_ratio(&self, _node_id: NodeId) -> Size<bool> {
+        Size { width: false, height: false }
+    }
+
     /// Vellium: whether the minimum and maximum sizes of a box are `stretch`
     #[inline(always)]
     fn stretch_limits(&self, _node_id: NodeId) -> MinMax<Size<bool>, Size<bool>> {

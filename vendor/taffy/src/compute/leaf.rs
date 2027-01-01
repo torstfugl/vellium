@@ -1,6 +1,6 @@
 //! Computes size using styles and measure functions
 
-use crate::geometry::Size;
+use crate::geometry::{Size, transfer_limits};
 #[cfg(feature = "content_size")]
 use crate::geometry::{Point, Rect};
 use crate::style::CalcHandle;
@@ -59,10 +59,11 @@ where
             let style_min_size = style
                 .min_size()
                 .maybe_resolve(parent_size, &resolve_calc_value)
-                .maybe_apply_aspect_ratio(aspect_ratio)
                 .maybe_add(box_sizing_adjustment);
             let style_max_size =
                 style.max_size().maybe_resolve(parent_size, &resolve_calc_value).maybe_add(box_sizing_adjustment);
+            let [style_min_size, _] =
+                transfer_limits([style_min_size, style_max_size], aspect_ratio, style.size(), box_sizing_adjustment);
 
             let node_size = known_dimensions.or(style_size);
             (node_size, style_min_size, style_max_size, aspect_ratio)

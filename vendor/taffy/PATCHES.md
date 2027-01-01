@@ -133,3 +133,17 @@ with `Vellium:` marks it. The tests are in
   takes a short way, `compute_around_line`, and `only_line` says which ones those are. With
   debug assertions it is compared with the general one. The items of a block are kept in
   place when there is one, and `Cargo.toml` turns `smallvec` on for blocks.
+- `geometry.rs`, `flexbox.rs`, `oof.rs`, `leaf.rs`, `block.rs`, `grid/`: the limits of a box
+  with `aspect-ratio` reach the other axis only where that has no size of its own, and a
+  minimum and a maximum from there do not undo those of the axis itself
+  (`transfer_limits`). A flex or grid box takes its width from a height that it is given
+  (`width_by_ratio`).
+- `flexbox.rs`, `grid/`, `oof.rs`: an item or an absolute box with `aspect-ratio` grows with
+  its content (`grows_from_ratio` in `traits.rs`). The cross size of a flex item goes by
+  the main size that it has in the end. The ratio of a stretched item goes by the size of
+  the line only where the container has that size.
+- `flexbox.rs`: an item as wide as `min-content` or `max-content` counts as that wide in the
+  least width of a row. A column in a space with a height is as high as its items, as one
+  without. The baseline of a reversed row is that of its last item.
+- `oof.rs`: the height of an absolute box that comes from its content is not definite.
+- `grid/mod.rs`: rows are aligned in the height that the content gives a grid with a ratio.

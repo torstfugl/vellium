@@ -3,7 +3,7 @@
 #[cfg(feature = "content_size")]
 use super::common::scrollable_overflow::{ScrollableOverflowContainer, finalize_scrollable_overflow};
 use crate::geometry::{AbsoluteAxis, AbstractAxis, InBothAbsAxis};
-use crate::geometry::{Line, Point, Rect, Size};
+use crate::geometry::{Line, Point, Rect, Size, transfer_limits, width_by_ratio};
 use crate::style::{AlignContent, AlignItems, AvailableSpace, Contain, ContainingBlockClaims, Overflow};
 use crate::tree::{
     AxisStaticPosition, Baselines, Layout, LayoutInput, LayoutOutput, LayoutPartialTreeExt, NodeId, OofCandidate,
@@ -128,13 +128,13 @@ fn compute_container_constants<Tree: LayoutGridContainer>(
     let min_size = style
         .min_size()
         .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
-        .maybe_apply_aspect_ratio(aspect_ratio)
         .maybe_add(box_sizing_adjustment);
     let max_size = style
         .max_size()
         .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
-        .maybe_apply_aspect_ratio(aspect_ratio)
         .maybe_add(box_sizing_adjustment);
+    let [min_size, max_size] =
+        transfer_limits([min_size, max_size], aspect_ratio, style.size(), box_sizing_adjustment);
     let preferred_size = if inputs.sizing_mode == SizingMode::InherentSize {
         style
             .size()
@@ -142,7 +142,7 @@ fn compute_container_constants<Tree: LayoutGridContainer>(
             .maybe_apply_aspect_ratio(style.aspect_ratio())
             .maybe_add(box_sizing_adjustment)
     } else {
-        Size::NONE
+        width_by_ratio(known_dimensions, aspect_ratio, box_sizing_adjustment)
     };
     // Vellium: the outer grid gives a subgrid its size.
     let own_size = |size| around.map_or(size, |around| around.without_own_size(size));
@@ -651,6 +651,7 @@ pub fn compute_grid_layout<Tree: LayoutGridContainer>(
     let around = tree.subgrid(node);
     let style = tree.get_grid_container_style(node);
     let constants = compute_container_constants(tree, &style, inputs, around.as_deref(), tree.scrollbars_in_border(node));
+    let has_ratio = style.aspect_ratio().is_some();
     let GridContainerConstants {
         direction,
         contain,
@@ -913,7 +914,9 @@ pub fn compute_grid_layout<Tree: LayoutGridContainer>(
     }
     // Align rows
     if !grid.has_placed(AbsoluteAxis::Vertical) {
-        align_rows(&constants, &mut grid.rows, container_content_box.height);
+        // What makes a box larger than its ratio says is also there to align in.
+        let grown = limited_height.filter(|_| has_ratio).maybe_sub(content_box_inset.vertical_axis_sum());
+        align_rows(&constants, &mut grid.rows, grown.unwrap_or(container_content_box.height));
     }
     if let Some(height) = limited_height {
         container_border_box.height = f32_max(height, padding_border_size.height);

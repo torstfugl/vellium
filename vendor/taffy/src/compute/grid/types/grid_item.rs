@@ -7,7 +7,7 @@ use crate::compute::common::sizing_keyword::{SizingKeywordResolution, resolve_si
 use crate::compute::common::table::{hold_table_height, hold_table_width};
 use crate::compute::grid::OriginZeroLine;
 use crate::geometry::AbstractAxis;
-use crate::geometry::{InBothAbsAxis, Line, Point, Rect, Size};
+use crate::geometry::{InBothAbsAxis, Line, Point, Rect, Size, transfer_limits};
 use crate::style::{CalcHandle, compressed_width};
 use crate::style::{AlignItems, AlignSelf, AvailableSpace, Dimension, LengthPercentageAuto, Overflow};
 use crate::style_helpers::{TaffyMinContent, TaffyZero};
@@ -482,7 +482,6 @@ impl GridItem {
         let mut min_size = self
             .min_size
             .maybe_resolve(grid_area_size, |val, basis| tree.calc(val, basis))
-            .maybe_apply_aspect_ratio(aspect_ratio)
             .maybe_add(box_sizing_adjustment)
             // The size of the item is floored by its padding and border
             .or(padding_border_size.map(Some))
@@ -490,8 +489,9 @@ impl GridItem {
         let max_size = self
             .max_size
             .maybe_resolve(grid_area_size, |val, basis| tree.calc(val, basis))
-            .maybe_apply_aspect_ratio(aspect_ratio)
             .maybe_add(box_sizing_adjustment);
+        let [mut min_size, max_size] =
+            transfer_limits([min_size, max_size], aspect_ratio, self.size, box_sizing_adjustment);
 
         let grid_area_minus_item_margins_size = grid_area_size.maybe_sub(margins).maybe_max(Size::ZERO);
 
@@ -572,7 +572,8 @@ impl GridItem {
 
         // Vellium: the content of the item can limit its height.
         let limits = tree.content_limits(self.node);
-        if (limits.min || limits.max) && size.height.is_some() {
+        let is_limited = limits.min || limits.max || tree.grows_from_ratio(self.node).height;
+        if is_limited && size.height.is_some() {
             let available_space =
                 grid_area_minus_item_margins_size.map(|size| size.map_or(AvailableSpace::MaxContent, Into::into));
             let height = limited_height(tree, self.node, size, grid_area_size, available_space);

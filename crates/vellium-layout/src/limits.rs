@@ -95,7 +95,6 @@ impl Limits {
         let limits = Self {
             grows_from_ratio: has_ratio
                 && matches!(content, Content::Container)
-                && !css.get_box().position.is_absolutely_positioned()
                 && matches!(position.width, CssSize::Auto)
                 && matches!(position.min_width, CssSize::Auto)
                 && !matches!(position.height, CssSize::Auto)
@@ -280,8 +279,12 @@ impl BoxTree<'_> {
             let slot = &mut widths[usize::from(space == AvailableSpace::MaxContent)];
             *slot.get_or_insert_with(|| (tree.content_width(id, space) - edges).max(0.0))
         };
-        let least =
-            (limits.grows_from_ratio && !is_item).then(|| width(self, AvailableSpace::MinContent));
+        let least = (limits.grows_from_ratio && !is_item).then(|| {
+            self[id].without_ratio = true;
+            let least = width(self, AvailableSpace::MinContent);
+            self[id].without_ratio = false;
+            least
+        });
         let mut width =
             |tree: &mut Self, space: AvailableSpace| by_ratio.unwrap_or_else(|| width(tree, space));
         let mut limit = |tree: &mut Self, keyword: Keyword| match keyword {

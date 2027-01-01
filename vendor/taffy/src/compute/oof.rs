@@ -4,7 +4,7 @@
 //! child's containing block). Instead they emit [`OofCandidate`] records which bubble up the tree
 //! via [`LayoutOutput::oof_candidates`](crate::LayoutOutput) until they reach the box's containing
 //! block, which lays the box out using the routine in this module.
-use crate::geometry::{Line, Point, Rect, Size};
+use crate::geometry::{Line, Point, Rect, Size, transfer_limits};
 use crate::style::{
     AlignItemsKeyword, AlignSelf, AlignmentSafety, AvailableSpace, ContainingBlockClaims, CoreStyle, OofItemStyle,
     Overflow,
@@ -629,15 +629,15 @@ pub(crate) fn layout_oof_box<Tree: LayoutContainingBlock>(
     let mut min_size = child_style
         .min_size()
         .maybe_resolve(area_size, |val, basis| tree.calc(val, basis))
-        .maybe_apply_aspect_ratio(aspect_ratio)
         .maybe_add(box_sizing_adjustment)
         .or(padding_border_sum.map(Some))
         .maybe_max(padding_border_sum);
     let mut max_size = child_style
         .max_size()
         .maybe_resolve(area_size, |val, basis| tree.calc(val, basis))
-        .maybe_apply_aspect_ratio(aspect_ratio)
         .maybe_add(box_sizing_adjustment);
+    let [mut min_size, mut max_size] =
+        transfer_limits([min_size, max_size], aspect_ratio, size_style, box_sizing_adjustment);
     let mut known_dimensions = style_size.maybe_clamp(min_size, max_size);
 
     let is_replaced = child_style.is_replaced();
@@ -782,6 +782,8 @@ pub(crate) fn layout_oof_box<Tree: LayoutContainingBlock>(
         known_dimensions = known_dimensions.maybe_clamp(min_size, max_size);
     }
 
+    // Vellium: a height that comes from the content is none that the content could go by.
+    let has_height = known_dimensions.height.is_some();
     let final_size = match (known_dimensions.width, known_dimensions.height) {
         (Some(width), Some(height)) => Size { width, height },
         _ => {
@@ -800,7 +802,7 @@ pub(crate) fn layout_oof_box<Tree: LayoutContainingBlock>(
     let known_dimensions = final_size.map(Some);
     // Vellium: the content of the box can limit its height.
     let limits = tree.content_limits(candidate.node);
-    let final_size = if limits.min || limits.max {
+    let final_size = if limits.min || limits.max || tree.grows_from_ratio(candidate.node).height {
         let parent_size = area_size.map(Some);
         let height = limited_height(tree, candidate.node, known_dimensions, parent_size, available_space);
         Size { height, ..final_size }
@@ -810,7 +812,7 @@ pub(crate) fn layout_oof_box<Tree: LayoutContainingBlock>(
 
     let layout_input = LayoutInput {
         known_dimensions,
-        known_dimensions_are_definite: Size { width: true, height: true },
+        known_dimensions_are_definite: Size { width: true, height: has_height },
         parent_size: area_size.map(Some),
         available_space,
         sizing_mode: SizingMode::ContentSize,

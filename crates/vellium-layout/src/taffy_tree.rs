@@ -188,6 +188,16 @@ impl LayoutPartialTree for BoxTree<'_> {
     fn content_limits(&self, id: Id) -> MinMax<bool, bool> {
         self[id].limits.map_or(NO_LIMITS, |limits| limits.height)
     }
+    fn grows_from_ratio(&self, id: Id) -> Size<bool> {
+        let node = &self[id];
+        let grows = node.style.aspect_ratio.is_some()
+            && !node.without_ratio
+            && matches!(node.content, Content::Container);
+        Size {
+            width: grows,
+            height: grows && self.has_height_by_ratio(id),
+        }
+    }
     fn stretch_limits(&self, id: Id) -> MinMax<Size<bool>, Size<bool>> {
         self[id]
             .limits
@@ -506,7 +516,7 @@ impl BoxTree<'_> {
             input.known_dimensions.width = Some(width);
             input.known_dimensions_are_definite.width = true;
         }
-        if let Some(height) = tree.height_by_ratio(id, &input) {
+        if let Some(height) = tree.height_by_ratio(id, &input, block.as_deref()) {
             input.known_dimensions.height = Some(height);
             input.known_dimensions_are_definite.height = true;
             limited = true;
@@ -800,10 +810,33 @@ impl BoxTree<'_> {
             })
     }
 
+    /// Whether a flex or grid item or an out-of-flow box has a height that `aspect-ratio` gives and its content
+    /// makes larger.
+    fn has_height_by_ratio(&self, id: Id) -> bool {
+        let node = &self[id];
+        let style = &node.style;
+        style.size.height.is_auto()
+            && style.min_size.height.is_auto()
+            && !style.overflow.y.is_scroll_container()
+            && node.limits.is_none_or(|limits| limits.height == NO_LIMITS)
+            && !self.fills_with_items(id)
+            && (style.position.is_out_of_flow()
+                || node.parent.is_some_and(|parent| {
+                    let parent = &self[parent];
+                    matches!(parent.content, Content::Container)
+                        && matches!(parent.style.display, Display::Flex | Display::Grid)
+                }))
+    }
+
     /// The height that `aspect-ratio` gives a container, which grows with what
     /// is in it unless it scrolls or has a `min-height` (CSS Sizing 4 § 4.3).
     /// Percentages in it are of the height before it grows.
-    fn height_by_ratio(&mut self, id: Id, input: &LayoutInput) -> Option<f32> {
+    fn height_by_ratio(
+        &mut self,
+        id: Id,
+        input: &LayoutInput,
+        block: Option<&BlockContext<'_>>,
+    ) -> Option<f32> {
         use taffy::{RequestedAxis, RunMode, SizingMode};
 
         let node = &self[id];
@@ -815,7 +848,6 @@ impl BoxTree<'_> {
                         node.style.size.height.expand(),
                         taffy::style::ExpandedDimension::Percent(_)
                     ))
-            || node.style.position.is_out_of_flow()
             || input.run_mode == RunMode::ComputeSize && input.axis == RequestedAxis::Horizontal
         {
             return None;
@@ -827,7 +859,9 @@ impl BoxTree<'_> {
             matches!(parent.content, Content::Container | Content::Segment(_))
                 && matches!(parent.style.display, Display::Block | Display::FlowRoot)
         });
-        if input.known_dimensions.height.is_some() && !in_flow_of_block {
+        let given = input.known_dimensions.height;
+        let given = given.filter(|_| !in_flow_of_block);
+        if given.is_some() && !self.has_height_by_ratio(id) {
             return None;
         }
         let calcs = Rc::clone(&self.calcs);
@@ -873,6 +907,10 @@ impl BoxTree<'_> {
             max,
         )
         .max(edges.height);
+        // One that stretches or shrinks has another height than that by its ratio.
+        if given.is_some_and(|given| (given - height).abs() > 1.0 / 32.0) {
+            return None;
+        }
         if style.overflow.y.is_scroll_container()
             || !style.size.height.is_auto()
             || !style.min_size.height.is_auto()
@@ -894,15 +932,19 @@ impl BoxTree<'_> {
             },
             ..*input
         };
+        let mut block = block.map(|block| BlockContext::again(&block.place()));
+        // Nothing gets its place here, whatever it is asked.
+        let placing = std::mem::replace(&mut self.placing, false);
         let content = if let Some(count) = self[id].clamps {
-            let content = self.compute_clamped(id, question, None, count);
+            let content = self.compute_clamped(id, question, block.as_mut(), count);
             self.clamp = Some(Clamp::new(self.lines_of(id, count)));
             content
         } else {
-            let content = self.compute_uncached(id, question, None);
+            let content = self.compute_uncached(id, question, block.as_mut());
             self.clamp = lines;
             content
         };
+        self.placing = placing;
         self[id].without_ratio = false;
         let grown = height.max(clamp(content.size.height, None, max));
         self[id].percentage_height = (grown != height).then_some(height);

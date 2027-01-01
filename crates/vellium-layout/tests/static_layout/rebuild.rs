@@ -6447,3 +6447,39 @@ fn a_cell_in_a_hidden_row_stays_hidden_after_an_edit() {
         Op::Frame(false, true),
     ]);
 }
+
+/// What is in a box with a ratio is measured without moving, here in a button that
+/// centers it.
+#[test]
+fn text_in_a_box_with_a_ratio_stays_in_the_middle() {
+    check_edits(&[
+        Op::Rule(
+            1,
+            0,
+            "",
+            ":only-child::before".into(),
+            vec![("content", "'x'")],
+        ),
+        Op::Rule(
+            1,
+            2,
+            "",
+            ":nth-child(2n + 1)".into(),
+            vec![("aspect-ratio", "2")],
+        ),
+        Op::Element(101, "button"),
+        Op::Insert(super::BODY, 101, 0),
+        Op::Element(102, "div"),
+        Op::Insert(101, 102, 0),
+        Op::Text(104, "block layout".into()),
+        Op::Insert(101, 104, 0),
+        Op::Element(105, "ul"),
+        Op::Element(107, "div"),
+        Op::Insert(101, 107, 0),
+        Op::Element(126, "li"),
+        Op::Insert(107, 126, 0),
+        Op::Frame(true, false),
+        Op::Insert(102, 105, 103),
+        Op::Frame(true, true),
+    ]);
+}

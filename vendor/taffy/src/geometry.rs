@@ -635,16 +635,51 @@ impl Size<Option<f32>> {
             None => self,
         }
     }
+}
 
-    /// Vellium: [`Self::maybe_apply_aspect_ratio`] for minimum and maximum sizes, which the ratio carries
-    /// over only to an axis without a size of its own.
-    pub(crate) fn transfer_limits(self, aspect_ratio: Option<f32>, size: Size<crate::Dimension>) -> Size<Option<f32>> {
-        let transferred = self.maybe_apply_aspect_ratio(aspect_ratio);
-        Size {
-            width: if size.width.is_auto() { transferred.width } else { self.width },
-            height: if size.height.is_auto() { transferred.height } else { self.height },
-        }
+/// Vellium: the width that the ratio of a box gives it in a height from the box around it. `around` is
+/// what the size has that the ratio does not count.
+pub(crate) fn width_by_ratio(
+    known: Size<Option<f32>>,
+    aspect_ratio: Option<f32>,
+    around: Size<f32>,
+) -> Size<Option<f32>> {
+    let width = |(height, ratio): (f32, f32)| f32_max(height - around.height, 0.0) * ratio + around.width;
+    Size { width: known.height.zip(aspect_ratio).filter(|_| known.width.is_none()).map(width), height: None }
+}
+
+/// Vellium: the minimum and maximum size of a box with the limits that its ratio carries over from the
+/// other axis to one without a size of its own. A minimum from there is no larger than the maximum here,
+/// and a maximum from there no smaller than the minimum. `around` is what the limits have that the ratio
+/// does not count.
+pub(crate) fn transfer_limits(
+    [min, max]: [Size<Option<f32>>; 2],
+    aspect_ratio: Option<f32>,
+    size: Size<crate::Dimension>,
+    around: Size<f32>,
+) -> [Size<Option<f32>>; 2] {
+    let Some(ratio) = aspect_ratio else {
+        return [min, max];
+    };
+    let carried = |from: Size<Option<f32>>| Size {
+        width: from.height.map(|height| f32_max(height - around.height, 0.0) * ratio + around.width),
+        height: from.width.map(|width| f32_max(width - around.width, 0.0) / ratio + around.height),
+    };
+    let (low, high) = (carried(min), carried(max));
+    let limits = |min: Option<f32>, max: Option<f32>, low: Option<f32>, high: Option<f32>| {
+        let low = low.map(|low| max.map_or(low, |max| f32_min(low, max)));
+        let high = high.map(|high| f32_max(high, f32_max(min.unwrap_or(0.0), low.unwrap_or(0.0))));
+        let min = low.map_or(min, |low| Some(min.map_or(low, |min| f32_max(min, low))));
+        (min, high.map_or(max, |high| Some(max.map_or(high, |max| f32_min(max, high)))))
+    };
+    let mut limited = [min, max];
+    if size.width.is_auto() {
+        (limited[0].width, limited[1].width) = limits(min.width, max.width, low.width, high.width);
     }
+    if size.height.is_auto() {
+        (limited[0].height, limited[1].height) = limits(min.height, max.height, low.height, high.height);
+    }
+    limited
 }
 
 impl<T> Size<Option<T>> {

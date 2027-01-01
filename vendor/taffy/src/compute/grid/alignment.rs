@@ -3,7 +3,7 @@ use super::types::GridTrack;
 use crate::compute::common::alignment::{
     apply_alignment_fallback, child_first_baseline, compute_alignment_offset, resolve_self_alignment_safety,
 };
-use crate::geometry::{InBothAbsAxis, Line, Point, Rect, Size};
+use crate::geometry::{InBothAbsAxis, Line, Point, Rect, Size, transfer_limits};
 use crate::style::{
     AlignContent, AlignItems, AlignItemsKeyword, AlignSelf, AvailableSpace, CoreStyle, GridItemStyle, Overflow,
     Position,
@@ -174,12 +174,12 @@ pub(super) fn align_and_position_item(
         .maybe_resolve(containing_block_size, |val, basis| tree.calc(val, basis))
         .maybe_add(box_sizing_adjustment)
         .or(padding_border_size.map(Some))
-        .maybe_max(padding_border_size)
-        .maybe_apply_aspect_ratio(aspect_ratio);
+        .maybe_max(padding_border_size);
     let max_size = fill_subgridded(style.max_size(), subgridded)
         .maybe_resolve(containing_block_size, |val, basis| tree.calc(val, basis))
-        .maybe_apply_aspect_ratio(aspect_ratio)
         .maybe_add(box_sizing_adjustment);
+    let [mut min_size, max_size] =
+        transfer_limits([min_size, max_size], aspect_ratio, size_style, box_sizing_adjustment);
 
     // Resolve `normal` alignment (the default if alignment is set on neither the parent or the node itself)
     // Note: if the child has a preferred aspect ratio but neither width or height are set, then the width is stretched
@@ -403,7 +403,7 @@ pub(super) fn align_and_position_item(
 
     // Resolve final size
     // Vellium: a table or a box with a limit by its content can have a height of its own.
-    let Size { width, height } = if is_table || limits.min || limits.max {
+    let Size { width, height } = if is_table || limits.min || limits.max || tree.grows_from_ratio(node).height {
         layout_output.size
     } else {
         size.unwrap_or(layout_output.size).maybe_clamp(min_size, max_size)
