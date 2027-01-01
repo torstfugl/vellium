@@ -52,3 +52,10 @@ changes: the text in one row or in each, a class on each, sorting, swapping,
 removing, appending and replacing. The rows are those of a table, flex boxes or
 lines of text. It takes several runtimes, and Chromium to compare with, and has them
 take turns. It runs headless on any system, and says at its top what each number is.
+
+## Boxes in each other
+
+`nesting/run.mjs` puts 5 to 400 panels, grids, flex boxes, clips or groups in each
+other and times their layout, their first frame and an edit in the innermost one. It
+takes several runtimes, and Chromium to compare with, and has them take turns. It runs
+headless on any system, and says at its top what each number is.
